@@ -39,6 +39,7 @@ import { Theme } from "@radix-ui/themes";
 import { GooeyToaster, gooeyToast } from "goey-toast";
 import "goey-toast/styles.css";
 import { SymbolPointPicker } from "../videoFlow/SymbolPointPicker";
+import { LeoDebugHud, type DebugJobSummary, type DebugLogEntry } from "./LeoDebugHud";
 import { LeoFaceCropDialog } from "./LeoFaceCropDialog";
 import { LeoMaskEditOverlay } from "./LeoMaskEditOverlay";
 import { finishAndPublishCard, runThroughMesh } from "./finishPublish";
@@ -559,10 +560,28 @@ export function LeoUiPage() {
   const [pendingStep, setPendingStep] = useState<string | null>(null);
   /** Wall-clock when pendingStep was set — timeout must not reset on every poll. */
   const pendingSinceRef = useRef(0);
+  /** Exact job id returned by /api/jobs/video-flow/step so retries ignore older jobs. */
+  const pendingJobIdRef = useRef<string | null>(null);
+  /** Step currently mid-enqueue (saveDraft + POST) — don't clear pendingStep yet. */
+  const enqueuingStepRef = useRef<string | null>(null);
   /** Failed job ids already shown as toasts — avoid re-firing on every poll. */
   const reportedFailRef = useRef<Set<string>>(new Set());
   const [uploading, setUploading] = useState(false);
+  const [confirmPeekOriginal, setConfirmPeekOriginal] = useState(false);
   const [error, setError] = useState("");
+  const [pollError, setPollError] = useState("");
+  const [debugLogs, setDebugLogs] = useState<DebugLogEntry[]>([]);
+  const debugLogSeqRef = useRef(0);
+  const jobStatusSeenRef = useRef<Map<string, string>>(new Map());
+  const pollErrRef = useRef("");
+  const pushDebug = useCallback((level: DebugLogEntry["level"], text: string) => {
+    const now = new Date();
+    const ts = [now.getHours(), now.getMinutes(), now.getSeconds()]
+      .map((n) => String(n).padStart(2, "0"))
+      .join(":");
+    const id = ++debugLogSeqRef.current;
+    setDebugLogs((prev) => [{ id, ts, level, text }, ...prev].slice(0, 60));
+  }, []);
   const [catalogReady, setCatalogReady] = useState(false);
   const [selectedExiting, setSelectedExiting] = useState(false);
   const [shownSelectedId, setShownSelectedId] = useState("");
@@ -879,7 +898,22 @@ export function LeoUiPage() {
     if (!cardId) return;
     let cancelled = false;
     const tick = () => {
-      void refresh().catch(() => undefined);
+      void refresh()
+        .then(() => {
+          if (pollErrRef.current) {
+            pollErrRef.current = "";
+            setPollError("");
+            pushDebug("info", "poll recovered");
+          }
+        })
+        .catch((caught) => {
+          const msg = errorText(caught);
+          if (pollErrRef.current !== msg) {
+            pollErrRef.current = msg;
+            setPollError(msg);
+            pushDebug("error", `poll failed: ${msg}`);
+          }
+        });
     };
     tick();
     const timer = window.setInterval(() => {
@@ -889,7 +923,7 @@ export function LeoUiPage() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [cardId, refresh]);
+  }, [cardId, pushDebug, refresh]);
 
   const cardJobs = useMemo(
     () => jobs.filter((job) => job.kind === "video-flow-step" && job.command[2] === cardId),
@@ -897,37 +931,63 @@ export function LeoUiPage() {
   );
   const runningJob = cardJobs.find((job) => job.status === "queued" || job.status === "running");
 
-  // Failed video-flow jobs for this card → Gooey error toast (via `error`).
+  // Failed video-flow jobs for this card → Gooey error toast (via `error`)
+  // and step back off the wait screen so the user isn't stranded.
   useEffect(() => {
     for (const job of cardJobs) {
       if (job.status !== "failed") continue;
       if (reportedFailRef.current.has(job.id)) continue;
       reportedFailRef.current.add(job.id);
       setError(jobFailToast(job.logs));
+      const step = job.command[1];
+      setScreen((current) => {
+        if (step === "picture" && current === "processing") return "swimwear";
+        if (step === "background" && current === "animating") return "confirm";
+        if (step === "dress" && current === "dressing") return "outfit";
+        if (
+          (step === "boomerang" ||
+            step === "card" ||
+            step === "compress" ||
+            step === "mesh") &&
+          current === "meshing"
+        ) {
+          return "dressed";
+        }
+        return current;
+      });
     }
   }, [cardJobs]);
 
   useEffect(() => {
     if (!pendingStep) {
       pendingSinceRef.current = 0;
+      pendingJobIdRef.current = null;
       return;
     }
     if (!pendingSinceRef.current) pendingSinceRef.current = Date.now();
-    const job = cardJobs.find((entry) => entry.command[1] === pendingStep);
+    // Wait until saveDraft + POST /api/jobs/video-flow/step finish so retries
+    // don't clear pendingStep against a prior succeeded job or stale status.
+    if (enqueuingStepRef.current === pendingStep) return;
+    const trackedId = pendingJobIdRef.current;
+    const job = trackedId
+      ? cardJobs.find((entry) => entry.id === trackedId)
+      : cardJobs.find((entry) => entry.command[1] === pendingStep);
     const status = flowState?.steps[pendingStep as VideoFlowStepKey]?.status;
     if (job?.status === "queued" || job?.status === "running") return;
     if (
       job?.status === "failed" ||
       job?.status === "succeeded" ||
       job?.status === "cancelled" ||
-      status === "review" ||
-      status === "approved" ||
-      // No live job and step already has artifacts — clear the busy flag.
-      (job == null &&
-        readyPaths(flowState?.steps[pendingStep as VideoFlowStepKey]?.artifacts)
-          .length > 0)
+      (!trackedId &&
+        (status === "review" ||
+          status === "approved" ||
+          // No live job and step already has artifacts — clear the busy flag.
+          (job == null &&
+            readyPaths(flowState?.steps[pendingStep as VideoFlowStepKey]?.artifacts)
+              .length > 0)))
     ) {
       pendingSinceRef.current = 0;
+      pendingJobIdRef.current = null;
       setPendingStep(null);
       return;
     }
@@ -940,6 +1000,7 @@ export function LeoUiPage() {
       );
       const timer = window.setTimeout(() => {
         pendingSinceRef.current = 0;
+        pendingJobIdRef.current = null;
         setPendingStep(null);
       }, remaining);
       return () => window.clearTimeout(timer);
@@ -958,12 +1019,15 @@ export function LeoUiPage() {
     async (step: VideoFlowStepKey, force: boolean) => {
       const id = fieldsRef.current.cardId.trim();
       if (!id) return;
+      enqueuingStepRef.current = step;
+      pendingJobIdRef.current = null;
       pendingSinceRef.current = Date.now();
       setPendingStep(step);
       setError("");
+      pushDebug("info", `enqueue ${step} (force=${force ? "1" : "0"})`);
       try {
         await saveDraft(id);
-        await api("/api/jobs/video-flow/step", {
+        const created = await api<JobInfo>("/api/jobs/video-flow/step", {
           method: "POST",
           body: JSON.stringify({
             ...liteRequestBody({ ...fieldsRef.current, cardId: id }),
@@ -971,15 +1035,23 @@ export function LeoUiPage() {
             force,
           }),
         });
+        if (created?.id) {
+          pendingJobIdRef.current = created.id;
+          pushDebug("info", `queued ${step} → #${created.id.slice(0, 8)}`);
+        }
+        if (enqueuingStepRef.current === step) enqueuingStepRef.current = null;
         await refresh().catch(() => undefined);
       } catch (caught) {
         // Don't leave the Confirm/Processing screens stuck on "Generating…".
+        if (enqueuingStepRef.current === step) enqueuingStepRef.current = null;
+        pendingJobIdRef.current = null;
         pendingSinceRef.current = 0;
         setPendingStep(null);
+        pushDebug("error", `enqueue ${step} failed: ${errorText(caught)}`);
         throw caught;
       }
     },
-    [refresh, saveDraft],
+    [pushDebug, refresh, saveDraft],
   );
 
   // Auto-start background once picture is approved.
@@ -1022,7 +1094,8 @@ export function LeoUiPage() {
     return () => window.clearInterval(timer);
   }, [flowState, pendingStep, runningJob, screen]);
 
-  // Leave dressing once the dress clip is ready.
+  // Leave dressing once the dress clip is ready. Wait for any in-flight
+  // outfit→dressing morph so the fly layer isn't left stranded.
   useEffect(() => {
     if (screen !== "dressing") return;
     const busy =
@@ -1032,7 +1105,16 @@ export function LeoUiPage() {
     if (status !== "review" && status !== "approved") return;
     const clip = readyPaths(flowState?.steps.dress?.artifacts)[0];
     if (!clip) return;
-    setScreen("dressed");
+    if (!photoShellGrowingRef.current) {
+      setScreen("dressed");
+      return;
+    }
+    const timer = window.setInterval(() => {
+      if (photoShellGrowingRef.current) return;
+      window.clearInterval(timer);
+      setScreen((current) => (current === "dressing" ? "dressed" : current));
+    }, 50);
+    return () => window.clearInterval(timer);
   }, [flowState, pendingStep, runningJob, screen]);
 
   // Drop custom confirm / outfit uploads when leaving those steps.
@@ -1040,6 +1122,7 @@ export function LeoUiPage() {
     if (screen !== "confirm") {
       setConfirmOverride("");
       setConfirmUploadExitSrc("");
+      setConfirmPeekOriginal(false);
     }
     if (
       screen !== "outfit" &&
@@ -3281,7 +3364,7 @@ export function LeoUiPage() {
         },
       });
     },
-    { dependencies: [screen], scope: rootRef },
+    { dependencies: [screen, viewScreen], scope: rootRef },
   );
 
   // Enter the newly swapped step.
@@ -3976,6 +4059,15 @@ export function LeoUiPage() {
     input?.click();
   }
 
+  async function isCardIdTaken(id: string): Promise<boolean> {
+    try {
+      await api(`/api/video-flow/${encodeURIComponent(id)}/draft`);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async function ensureCardAndRunPicture(force: boolean) {
     const girl = modelId.trim();
     const name = cardLabel.trim();
@@ -3991,14 +4083,7 @@ export function LeoUiPage() {
 
     let nextId = cardId.trim();
     if (!nextId) {
-      let taken = false;
-      try {
-        await api(`/api/video-flow/${encodeURIComponent(id)}/draft`);
-        taken = true;
-      } catch {
-        taken = false;
-      }
-      if (taken) throw new Error("That name is already used.");
+      if (await isCardIdTaken(id)) throw new Error("That name is already used.");
       await createMotionCardDraft(id, name, girl);
       nextId = id;
       setCardId(id);
@@ -4036,6 +4121,15 @@ export function LeoUiPage() {
         setCardLabel(formatted);
         if (!isCompleteCardName(formatted, theme)) {
           setError("Card name needs 3 digits, e.g. 001.");
+          return;
+        }
+        const id = slugifyProjectId(formatted).slice(0, 64).replace(/_+$/g, "");
+        if (!PROJECT_ID_PATTERN.test(id)) {
+          setError("Use a name with letters.");
+          return;
+        }
+        if (id !== cardId.trim() && (await isCardIdTaken(id))) {
+          setError("That name is already used.");
           return;
         }
         setScreen("photo");
@@ -4175,7 +4269,13 @@ export function LeoUiPage() {
         setError("");
         setScreen("dressing");
         leoHeld.delete(`${id}:dress`);
-        await enqueue("dress", false);
+        try {
+          await enqueue("dress", false);
+        } catch (caught) {
+          setPendingStep(null);
+          setScreen("outfit");
+          throw caught;
+        }
         return;
       }
       if (screen === "dressing") {
@@ -4215,6 +4315,7 @@ export function LeoUiPage() {
           } catch (caught) {
             leoHeld.delete(token);
             setPendingStep(null);
+            setScreen("dressed");
             throw caught;
           }
         }
@@ -5515,8 +5616,132 @@ export function LeoUiPage() {
     [],
   );
 
+  // Debugger event logging: screen transitions, job status changes, errors, uncaught exceptions.
+  useEffect(() => {
+    pushDebug("info", `screen → ${screen}`);
+  }, [screen, pushDebug]);
+
+  useEffect(() => {
+    if (error.trim()) pushDebug("error", error.trim());
+  }, [error, pushDebug]);
+
+  useEffect(() => {
+    const seen = jobStatusSeenRef.current;
+    for (const job of cardJobs) {
+      const prev = seen.get(job.id);
+      if (prev === job.status) continue;
+      seen.set(job.id, job.status);
+      const step = job.command[1] || job.kind;
+      const lvl =
+        job.status === "failed"
+          ? "error"
+          : job.status === "cancelled"
+            ? "warn"
+            : "info";
+      pushDebug(lvl, `job #${job.id.slice(0, 8)} (${step}): ${job.status}`);
+    }
+  }, [cardJobs, pushDebug]);
+
+  useEffect(() => {
+    const onErr = (ev: ErrorEvent) => {
+      pushDebug("error", `window error: ${ev.message || "unknown"}`);
+    };
+    const onRej = (ev: PromiseRejectionEvent) => {
+      pushDebug("error", `unhandled rejection: ${errorText(ev.reason)}`);
+    };
+    window.addEventListener("error", onErr);
+    window.addEventListener("unhandledrejection", onRej);
+    return () => {
+      window.removeEventListener("error", onErr);
+      window.removeEventListener("unhandledrejection", onRej);
+    };
+  }, [pushDebug]);
+
+  const debugWaiting: string[] = [];
+  if (enqueuingStepRef.current) {
+    debugWaiting.push(`enqueuing ${enqueuingStepRef.current} (draft + POST)`);
+  }
+  if (pendingStep) {
+    const idTag = pendingJobIdRef.current
+      ? ` (#${pendingJobIdRef.current.slice(0, 8)})`
+      : "";
+    debugWaiting.push(`pendingStep = ${pendingStep}${idTag}`);
+  }
+  if (runningJob) {
+    debugWaiting.push(
+      `running job: ${runningJob.command[1] || runningJob.kind} (#${runningJob.id.slice(0, 8)} ${runningJob.status})`,
+    );
+  }
+  if (uploading) debugWaiting.push("file upload");
+  if (navBusy) debugWaiting.push("screen transition (navBusy)");
+  if (photoShellGrowingRef.current) {
+    debugWaiting.push("morph animation (photoShellGrowing)");
+  }
+  if (screen === "influencer" && !catalogReady) {
+    debugWaiting.push("catalog (models / themes / health)");
+  } else if (screen === "processing") {
+    if (pictureArtifacts.length === 0) debugWaiting.push("picture artifacts");
+    if (!processingRevealed) debugWaiting.push("processing reveal timer");
+  } else if (screen === "animating") {
+    if (backgroundStatus !== "review" && backgroundStatus !== "approved") {
+      debugWaiting.push(
+        `background.status = ${backgroundStatus ?? "none"} (need review|approved)`,
+      );
+    }
+    if (!movingClip) debugWaiting.push("background clip artifact");
+  } else if (screen === "dressing") {
+    if (dressStatus !== "review" && dressStatus !== "approved") {
+      debugWaiting.push(
+        `dress.status = ${dressStatus ?? "none"} (need review|approved)`,
+      );
+    }
+    if (!dressClip) debugWaiting.push("dress clip artifact");
+  } else if (screen === "meshing") {
+    if (meshStatus !== "approved") {
+      debugWaiting.push(`mesh.status = ${meshStatus ?? "none"} (need approved)`);
+    }
+  } else if (screen === "symbols") {
+    if (!cardId.trim()) debugWaiting.push("cardId");
+    else if (symbolsStatus !== "approved") {
+      debugWaiting.push(
+        `symbols.status = ${symbolsStatus ?? "none"} (save symbols)`,
+      );
+    }
+  }
+
+  const latestRawJob = runningJob ?? cardJobs[0] ?? null;
+  const latestDebugJob: DebugJobSummary | null = latestRawJob
+    ? {
+        id: latestRawJob.id,
+        step: latestRawJob.command[1] || latestRawJob.kind,
+        status: latestRawJob.status,
+        lastLog:
+          [...(latestRawJob.logs ?? [])]
+            .reverse()
+            .find((line) => line.trim().length > 0)
+            ?.trim() || "",
+      }
+    : null;
+
   return (
     <main className="leo-ui" ref={rootRef}>
+      <LeoDebugHud
+        screen={screen}
+        viewScreen={viewScreen}
+        cardId={cardId}
+        pendingStep={pendingStep}
+        trackedJobId={pendingJobIdRef.current}
+        enqueuingStep={enqueuingStepRef.current}
+        navBusy={navBusy}
+        morphing={photoShellGrowingRef.current}
+        uploading={uploading}
+        error={error}
+        pollError={pollError}
+        waiting={debugWaiting}
+        latestJob={latestDebugJob}
+        logs={debugLogs}
+        onClear={() => setDebugLogs([])}
+      />
       <GooeyToaster
         position="top-center"
         theme="dark"
@@ -6049,6 +6274,15 @@ export function LeoUiPage() {
                             alt="Uploaded photo"
                           />
                         ) : null}
+                        {image.trim() ? (
+                          <img
+                            className={`leo-ui__confirm-hero-layer leo-ui__confirm-hero-layer--orig${
+                              confirmPeekOriginal ? " is-visible" : ""
+                            }`}
+                            src={previewSource(image)}
+                            alt="Original photo"
+                          />
+                        ) : null}
                         {confirmOverride ? (
                           <button
                             type="button"
@@ -6065,6 +6299,49 @@ export function LeoUiPage() {
                             <span className="leo-ui__preview-clear-mark" aria-hidden>
                               ×
                             </span>
+                          </button>
+                        ) : null}
+                        {image.trim() ? (
+                          <button
+                            type="button"
+                            className={`leo-ui__confirm-hero-view${
+                              confirmPeekOriginal ? " is-active" : ""
+                            }`}
+                            aria-label="Hold to compare original photo"
+                            aria-pressed={confirmPeekOriginal}
+                            onPointerDown={(e) => {
+                              e.currentTarget.setPointerCapture(e.pointerId);
+                              setConfirmPeekOriginal(true);
+                            }}
+                            onPointerUp={() => setConfirmPeekOriginal(false)}
+                            onPointerCancel={() => setConfirmPeekOriginal(false)}
+                            onLostPointerCapture={() => setConfirmPeekOriginal(false)}
+                            onKeyDown={(e) => {
+                              if (e.key === " " || e.key === "Enter") {
+                                e.preventDefault();
+                                setConfirmPeekOriginal(true);
+                              }
+                            }}
+                            onKeyUp={(e) => {
+                              if (e.key === " " || e.key === "Enter") {
+                                setConfirmPeekOriginal(false);
+                              }
+                            }}
+                            onBlur={() => setConfirmPeekOriginal(false)}
+                            onContextMenu={(e) => e.preventDefault()}
+                          >
+                            <svg
+                              width="24"
+                              height="24"
+                              viewBox="0 0 24 24"
+                              xmlns="http://www.w3.org/2000/svg"
+                              aria-hidden
+                            >
+                              <path
+                                fill="currentColor"
+                                d="M12 9a3 3 0 0 0-3 3a3 3 0 0 0 3 3a3 3 0 0 0 3-3a3 3 0 0 0-3-3m0 8a5 5 0 0 1-5-5a5 5 0 0 1 5-5a5 5 0 0 1 5 5a5 5 0 0 1-5 5m0-12.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5"
+                              />
+                            </svg>
                           </button>
                         ) : null}
                       </div>
