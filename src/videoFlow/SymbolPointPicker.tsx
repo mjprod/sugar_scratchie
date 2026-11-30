@@ -81,6 +81,7 @@ function SymbolPointPicker({
 }, ref) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const timeRef = useRef(0);
   const meshRef = useRef<TrackedMesh | null>(null);
   const [points, setPoints] = useState<SymbolPoint[]>([]);
   const [mesh, setMesh] = useState<TrackedMesh | null>(null);
@@ -186,10 +187,24 @@ function SymbolPointPicker({
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
-    const onTimeUpdate = () => setMeshTime(video.currentTime);
+    const onTimeUpdate = () => {
+      timeRef.current = video.currentTime;
+      setMeshTime(video.currentTime);
+    };
     video.addEventListener("timeupdate", onTimeUpdate);
     return () => video.removeEventListener("timeupdate", onTimeUpdate);
   }, [mesh]);
+
+  // Swapping the clip (e.g. the swimwear peek) restarts it; resume at the same point so the mesh stays in step.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    const resume = () => {
+      video.currentTime = timeRef.current;
+    };
+    video.addEventListener("loadedmetadata", resume);
+    return () => video.removeEventListener("loadedmetadata", resume);
+  }, [foregroundVideo]);
 
   function handleCanvasClick(event: React.MouseEvent<HTMLCanvasElement>) {
     if (points.length >= SYMBOL_POINT_COUNT) return;

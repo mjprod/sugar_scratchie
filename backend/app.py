@@ -212,6 +212,7 @@ from backend.services.video_flow import (
     list_flows,
     patch_flow_draft_model,
     read_flow_draft,
+    record_game_feedback,
     reject_flow_step,
     reset_boomerang_step,
     skip_boomerang_step,
@@ -402,6 +403,10 @@ class VideoFlowStepAction(BaseModel):
     step: VideoFlowStep
     mesh_tracker: Literal["bootstapir", "cotracker", "blend"] | None = None
     picture_choice: int | None = Field(default=None, ge=1, le=3)
+
+
+class VideoFlowFeedbackRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=2000)
 
 
 class VideoFlowBoomerangRequest(BaseModel):
@@ -2420,6 +2425,17 @@ def approve_video_flow_step(card_id: str, request: VideoFlowStepAction) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     cancel_stale_video_flow_jobs(card_id)
     return result
+
+
+@app.post("/api/video-flow/{card_id}/feedback")
+def post_video_flow_feedback(card_id: str, request: VideoFlowFeedbackRequest) -> dict:
+    if not re.fullmatch(r"[a-z0-9_]+", card_id):
+        raise HTTPException(status_code=400, detail="Invalid card id")
+    message = request.message.strip()
+    if not message:
+        raise HTTPException(status_code=400, detail="Feedback is empty")
+    record_game_feedback(card_id, message)
+    return {"ok": True}
 
 
 @app.post("/api/video-flow/{card_id}/reject")

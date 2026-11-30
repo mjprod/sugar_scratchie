@@ -1,7 +1,7 @@
 import { useGSAP } from "@gsap/react";
 import { DotLottieReact } from "@lottiefiles/dotlottie-react";
 import gsap from "gsap";
-import { Check, RotateCcw, SquarePen, Upload } from "lucide-react";
+import { Check, Minus, Plus, RotateCcw, SquarePen, Upload } from "lucide-react";
 import {
   lazy,
   Suspense,
@@ -38,6 +38,7 @@ import logoUrl from "./assets/logo-sugar-scratch.svg";
 import { Theme } from "@radix-ui/themes";
 import { GooeyToaster, gooeyToast } from "goey-toast";
 import "goey-toast/styles.css";
+import { SYMBOL_POINT_COUNT } from "../meshGeometry";
 import {
   SymbolPointPicker,
   type SymbolPickerMeta,
@@ -87,6 +88,7 @@ type LeoScreen =
   | "outfit"
   | "dressing"
   | "dressed"
+  | "boomerang"
   | "meshing"
   | "mask"
   | "symbols"
@@ -110,6 +112,14 @@ type LiteFlowState = {
   steps: Partial<Record<VideoFlowStepKey, LiteStepState>>;
   complete: boolean;
   timings?: { steps?: Partial<Record<VideoFlowStepKey, { ended_at?: number }>> };
+  /** Set once the boomerang step ran (applied) or was kept as-is (skipped). */
+  boomerang?: {
+    skipped?: boolean;
+    seconds?: number;
+    fps?: number;
+    forward_frames?: number;
+    frames_before?: number;
+  } | null;
 };
 
 type HealthResponse = {
@@ -134,7 +144,7 @@ type SavedDraft = {
 };
 
 /** Main nav sections (progress dots). Sub-screens share a parent phase. */
-const PHASE_COUNT = 9;
+const PHASE_COUNT = 10;
 const PHASE_DOT_PX = 8;
 const PHASE_PILL_W_PX = 30;
 const PHASE_PILL_DURATION = 0.5;
@@ -158,11 +168,16 @@ const SCREEN_ORDER: LeoScreen[] = [
   "outfit",
   "dressing",
   "dressed",
+  "boomerang",
   "meshing",
   "mask",
   "symbols",
   "created",
 ];
+/** Boomerang: forward seconds before the clip plays back in reverse (same range as the dashboard). */
+const BOOMERANG_DEFAULT_SECONDS = 5;
+const BOOMERANG_MIN_SECONDS = 1;
+const BOOMERANG_MAX_SECONDS = 30;
 const PROCESSING_MIN_DWELL_MS = 1200;
 /** Auto-advance past processing once the first picture exists (after the reveal beat). */
 const PROCESSING_AUTO_ADVANCE = true;
@@ -237,13 +252,15 @@ function phaseFor(screen: LeoScreen): number {
     case "dressing":
     case "dressed":
       return 5;
-    case "meshing":
+    case "boomerang":
       return 6;
+    case "meshing":
+      return 7;
     case "mask":
     case "symbols":
-      return 7;
-    case "created":
       return 8;
+    case "created":
+      return 9;
     default:
       return 0;
   }
@@ -257,6 +274,7 @@ const PHASE_SCREENS: LeoScreen[] = [
   "swimwear",
   "animated",
   "outfit",
+  "boomerang",
   "meshing",
   "symbols",
   "created",
@@ -268,6 +286,7 @@ const PHASE_LABELS = [
   "Swimwear",
   "Animating Image",
   "Choose Outfit",
+  "Boomerang",
   "Generating Mesh",
   "Place Symbols",
   "Game Created!",
@@ -287,6 +306,52 @@ function modelLocation(model: ModelInfo): string {
 
 function modelName(model: ModelInfo): string {
   return model.influencerName?.trim() || model.label;
+}
+
+/** Eye chip over a preview: while held (pointer, Space or Enter) `onHold(true)` fires. */
+function HoldEyeButton({
+  active,
+  label,
+  onHold,
+}: {
+  active: boolean;
+  label: string;
+  onHold: (held: boolean) => void;
+}) {
+  const isTrigger = (key: string) => key === " " || key === "Enter";
+  return (
+    <button
+      type="button"
+      className={`leo-ui__confirm-hero-view${active ? " is-active" : ""}`}
+      aria-label={label}
+      aria-pressed={active}
+      onPointerDown={(e) => {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        onHold(true);
+      }}
+      onPointerUp={() => onHold(false)}
+      onPointerCancel={() => onHold(false)}
+      onLostPointerCapture={() => onHold(false)}
+      onKeyDown={(e) => {
+        if (isTrigger(e.key)) {
+          e.preventDefault();
+          onHold(true);
+        }
+      }}
+      onKeyUp={(e) => {
+        if (isTrigger(e.key)) onHold(false);
+      }}
+      onBlur={() => onHold(false)}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      <svg width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden>
+        <path
+          fill="currentColor"
+          d="M12 9a3 3 0 0 0-3 3a3 3 0 0 0 3 3a3 3 0 0 0 3-3a3 3 0 0 0-3-3m0 8a5 5 0 0 1-5-5a5 5 0 0 1 5-5a5 5 0 0 1 5 5a5 5 0 0 1-5 5m0-12.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5"
+        />
+      </svg>
+    </button>
+  );
 }
 
 function errorText(caught: unknown): string {
@@ -430,6 +495,11 @@ export function LeoUiPage() {
   const dressingPreviewRef = useRef<HTMLDivElement | null>(null);
   /** Dressed preview — video fly docks here from dressing. */
   const dressedPreviewRef = useRef<HTMLDivElement | null>(null);
+  const boomerangPreviewRef = useRef<HTMLDivElement | null>(null);
+  const [boomerangSeconds, setBoomerangSeconds] = useState(BOOMERANG_DEFAULT_SECONDS);
+  // Length of the un-boomeranged clip, read from the video (a made boomerang is longer).
+  const [boomerangClipSeconds, setBoomerangClipSeconds] = useState<number | null>(null);
+  const [boomerangBusy, setBoomerangBusy] = useState(false);
   /** Meshing preview — video fly docks here from dressed (full color). */
   const meshingPreviewRef = useRef<HTMLDivElement | null>(null);
   /** Adjust Mask hero — video fly docks here from meshing. */
@@ -596,6 +666,8 @@ export function LeoUiPage() {
   const reportedFailRef = useRef<Set<string>>(new Set());
   const [uploading, setUploading] = useState(false);
   const [confirmPeekOriginal, setConfirmPeekOriginal] = useState(false);
+  /** Place Symbols: eye held → show the swimwear clip instead of the garment card. */
+  const [symbolsPeekSwimwear, setSymbolsPeekSwimwear] = useState(false);
   const [error, setError] = useState("");
   const [pollError, setPollError] = useState("");
   const [debugLogs, setDebugLogs] = useState<DebugLogEntry[]>([]);
@@ -702,9 +774,29 @@ export function LeoUiPage() {
     viewScreen === "animated" ||
     viewScreen === "outfit" ||
     viewScreen === "dressed" ||
+    viewScreen === "boomerang" ||
     viewScreen === "mask" ||
     viewScreen === "symbols" ||
     viewScreen === "created";
+  const boomerangReport = flowState?.boomerang;
+  const boomerangApplied = Boolean(
+    boomerangReport && !boomerangReport.skipped && boomerangReport.forward_frames,
+  );
+  const boomerangDecided = flowState?.steps.boomerang?.status === "approved";
+  // Forward seconds can't exceed the original clip: from the report once made, else the video.
+  const sourceSeconds =
+    boomerangApplied && boomerangReport?.frames_before && boomerangReport.fps
+      ? boomerangReport.frames_before / boomerangReport.fps
+      : boomerangClipSeconds;
+  const boomerangMax = sourceSeconds
+    ? Math.max(BOOMERANG_MIN_SECONDS, Math.min(BOOMERANG_MAX_SECONDS, Math.floor(sourceSeconds + 0.05)))
+    : BOOMERANG_MAX_SECONDS;
+  const boomerangShown = Math.min(boomerangSeconds, boomerangMax);
+  // Reopening a made boomerang shows the seconds it used.
+  const appliedSeconds = boomerangApplied ? boomerangReport?.seconds : undefined;
+  useEffect(() => {
+    if (appliedSeconds) setBoomerangSeconds(appliedSeconds);
+  }, [appliedSeconds]);
   const nextLabel =
     viewScreen === "confirm"
       ? "Use This Image"
@@ -714,13 +806,19 @@ export function LeoUiPage() {
           ? "Use This Outfit"
           : viewScreen === "dressed"
             ? "Use This Video"
-            : viewScreen === "mask"
-              ? "Approve Mesh"
-              : viewScreen === "symbols"
-                ? "Create Game"
-                : viewScreen === "created"
-                  ? "Try Motion Card"
-                  : "Next";
+            : viewScreen === "boomerang"
+              ? boomerangApplied
+                ? "Use This Boomerang"
+                : boomerangDecided
+                  ? "Next"
+                  : "Keep As Is"
+              : viewScreen === "mask"
+                ? "Approve Mesh"
+                : viewScreen === "symbols"
+                  ? "Create Game"
+                  : viewScreen === "created"
+                    ? "Try Motion Card"
+                    : "Next";
 
   useEffect(() => {
     if (!modelId) return;
@@ -979,7 +1077,7 @@ export function LeoUiPage() {
             step === "mesh") &&
           current === "meshing"
         ) {
-          return "dressed";
+          return "boomerang";
         }
         return current;
       });
@@ -1156,6 +1254,7 @@ export function LeoUiPage() {
       screen !== "outfit" &&
       screen !== "dressing" &&
       screen !== "dressed" &&
+      screen !== "boomerang" &&
       screen !== "meshing" &&
       screen !== "mask" &&
       screen !== "symbols" &&
@@ -3248,9 +3347,15 @@ export function LeoUiPage() {
           placeVideoFly(box, src, PROCESSING_PHOTO_FILTER);
           if (preview) gsap.set(preview, { opacity: 0 });
         }
-      } else if (viewScreen === "dressed" && screen === "meshing") {
-        // Clear Dressed clip morphs into center Meshing preview (stay full color).
-        const preview = dressedPreviewRef.current;
+      } else if (
+        (viewScreen === "dressed" || viewScreen === "boomerang") &&
+        screen === "meshing"
+      ) {
+        // Clear Dressed / Boomerang clip morphs into center Meshing preview (stay full color).
+        const preview =
+          viewScreen === "boomerang"
+            ? boomerangPreviewRef.current
+            : dressedPreviewRef.current;
         const video = preview?.querySelector("video");
         const box = preview?.getBoundingClientRect();
         const src =
@@ -4328,6 +4433,23 @@ export function LeoUiPage() {
           );
           commitState(data);
         }
+        setScreen("boomerang");
+        return;
+      }
+      if (screen === "boomerang") {
+        if (boomerangBusy) return;
+        setError("");
+        const id = cardId.trim();
+        if (id && flowState?.steps.boomerang?.status !== "approved") {
+          // Applied boomerang sits in review → approve it; otherwise keep the clips as-is.
+          const data = boomerangApplied
+            ? await api<LiteFlowState>(`/api/video-flow/${encodeURIComponent(id)}/approve`, {
+                method: "POST",
+                body: JSON.stringify({ step: "boomerang" }),
+              })
+            : await postBoomerang(id, { skip: true, seconds: BOOMERANG_DEFAULT_SECONDS });
+          commitState(data);
+        }
         setScreen("meshing");
         if (id) {
           const token = `${id}:mesh-prefix`;
@@ -4344,7 +4466,7 @@ export function LeoUiPage() {
           } catch (caught) {
             leoHeld.delete(token);
             setPendingStep(null);
-            setScreen("dressed");
+            setScreen("boomerang");
             throw caught;
           }
         }
@@ -4373,11 +4495,14 @@ export function LeoUiPage() {
         return;
       }
       if (screen === "symbols") {
-        if (flowState?.steps.symbols?.status !== "approved") {
-          setError("Save symbol points first.");
+        setError("");
+        if (symbolsMeta.count === SYMBOL_POINT_COUNT) {
+          // Save whatever is on screen (also persists edits made after an earlier save).
+          if (!(await symbolsPickerRef.current?.save())) return;
+        } else if (flowState?.steps.symbols?.status !== "approved") {
+          setError(`Place all ${SYMBOL_POINT_COUNT} points first (${symbolsMeta.count}/${SYMBOL_POINT_COUNT}).`);
           return;
         }
-        setError("");
         setScreen("created");
         return;
       }
@@ -4403,10 +4528,48 @@ export function LeoUiPage() {
     else if (screen === "outfit") setScreen("animated");
     else if (screen === "dressing") setScreen("outfit");
     else if (screen === "dressed") setScreen("dressing");
-    else if (screen === "meshing") setScreen("dressed");
+    else if (screen === "boomerang") setScreen("dressed");
+    else if (screen === "meshing") setScreen("boomerang");
     else if (screen === "mask") setScreen("meshing");
     else if (screen === "symbols") setScreen("mask");
     else if (screen === "created") setScreen("symbols");
+  }
+
+  function postBoomerang(id: string, body: { skip?: boolean; seconds: number }) {
+    return api<LiteFlowState>(`/api/video-flow/${encodeURIComponent(id)}/boomerang`, {
+      method: "POST",
+      body: JSON.stringify({ card_label: fieldsRef.current.cardLabel.trim() || id, ...body }),
+    });
+  }
+
+  /** Cut the clips to N seconds forward + reverse. Leaves the step in review until approved. */
+  async function makeBoomerang() {
+    const id = cardId.trim();
+    if (!id || boomerangBusy) return;
+    setError("");
+    setBoomerangBusy(true);
+    try {
+      commitState(await postBoomerang(id, { seconds: boomerangShown }));
+    } catch (caught) {
+      setError(errorText(caught));
+    } finally {
+      setBoomerangBusy(false);
+    }
+  }
+
+  /** Undo a made boomerang: restores the original clips and keeps them. */
+  async function undoBoomerang() {
+    const id = cardId.trim();
+    if (!id || boomerangBusy) return;
+    setError("");
+    setBoomerangBusy(true);
+    try {
+      commitState(await postBoomerang(id, { skip: true, seconds: BOOMERANG_DEFAULT_SECONDS }));
+    } catch (caught) {
+      setError(errorText(caught));
+    } finally {
+      setBoomerangBusy(false);
+    }
   }
 
   /** Jump to an unlocked main section via the progress dots. */
@@ -5577,8 +5740,16 @@ export function LeoUiPage() {
   const playClip = dressClip || movingClip;
   // Clip paths are stable across regenerations; key the URL on the step's end time so
   // the browser's media cache can't replay stale byte ranges of the old file.
-  const movingSrc = previewSource(movingClip, flowState?.timings?.steps?.background?.ended_at);
-  const dressSrc = previewSource(dressClip, flowState?.timings?.steps?.dress?.ended_at);
+  // Boomerang rewrites both clips in place, so its end time is part of the key.
+  const boomerangStamp = flowState?.timings?.steps?.boomerang?.ended_at ?? "";
+  const movingSrc = previewSource(
+    movingClip,
+    `${flowState?.timings?.steps?.background?.ended_at ?? ""}-${boomerangStamp}`,
+  );
+  const dressSrc = previewSource(
+    dressClip,
+    `${flowState?.timings?.steps?.dress?.ended_at ?? ""}-${boomerangStamp}`,
+  );
   const playSrc = dressClip ? dressSrc : movingSrc;
   const pictureStatus = flowState?.steps.picture?.status;
   const backgroundStatus = flowState?.steps.background?.status;
@@ -5617,7 +5788,10 @@ export function LeoUiPage() {
   const canLeaveMeshing = !meshBusy && Boolean(flowState && meshFinished(flowState));
   const canApproveMesh =
     !meshBusy && readyPaths(flowState?.steps.mesh?.artifacts).length > 0;
-  const canLeaveSymbols = symbolsStatus === "approved";
+  // Create Game saves the placed points itself; an earlier save also counts.
+  const canLeaveSymbols =
+    !symbolsMeta.saving &&
+    (symbolsMeta.count === SYMBOL_POINT_COUNT || symbolsStatus === "approved");
   const nextDisabled =
     navBusy ||
     (screen === "influencer" && !canNextInfluencer) ||
@@ -5631,6 +5805,7 @@ export function LeoUiPage() {
     (screen === "animating" && !canLeaveAnimating) ||
     (screen === "outfit" && (!outfitOverride.trim() || uploading)) ||
     (screen === "dressing" && !canLeaveDressing) ||
+    (screen === "boomerang" && (boomerangBusy || !dressClip)) ||
     (screen === "meshing" && !canLeaveMeshing) ||
     (screen === "mask" && !canApproveMesh) ||
     (screen === "symbols" && !canLeaveSymbols);
@@ -5797,15 +5972,18 @@ export function LeoUiPage() {
       );
     }
     if (!dressClip) debugWaiting.push("dress clip artifact");
+  } else if (screen === "boomerang") {
+    if (boomerangBusy) debugWaiting.push("boomerang clips being made");
+    if (!dressClip) debugWaiting.push("dress clip artifact");
   } else if (screen === "meshing") {
     if (!flowState || !meshFinished(flowState)) {
       debugWaiting.push(`mesh not created yet (mesh.status = ${meshStatus ?? "none"})`);
     }
   } else if (screen === "symbols") {
     if (!cardId.trim()) debugWaiting.push("cardId");
-    else if (symbolsStatus !== "approved") {
+    else if (!canLeaveSymbols) {
       debugWaiting.push(
-        `symbols.status = ${symbolsStatus ?? "none"} (save symbols)`,
+        `points ${symbolsMeta.count}/${SYMBOL_POINT_COUNT}, symbols.status = ${symbolsStatus ?? "none"}`,
       );
     }
   }
@@ -6403,47 +6581,11 @@ export function LeoUiPage() {
                           </button>
                         ) : null}
                         {image.trim() ? (
-                          <button
-                            type="button"
-                            className={`leo-ui__confirm-hero-view${
-                              confirmPeekOriginal ? " is-active" : ""
-                            }`}
-                            aria-label="Hold to compare original photo"
-                            aria-pressed={confirmPeekOriginal}
-                            onPointerDown={(e) => {
-                              e.currentTarget.setPointerCapture(e.pointerId);
-                              setConfirmPeekOriginal(true);
-                            }}
-                            onPointerUp={() => setConfirmPeekOriginal(false)}
-                            onPointerCancel={() => setConfirmPeekOriginal(false)}
-                            onLostPointerCapture={() => setConfirmPeekOriginal(false)}
-                            onKeyDown={(e) => {
-                              if (e.key === " " || e.key === "Enter") {
-                                e.preventDefault();
-                                setConfirmPeekOriginal(true);
-                              }
-                            }}
-                            onKeyUp={(e) => {
-                              if (e.key === " " || e.key === "Enter") {
-                                setConfirmPeekOriginal(false);
-                              }
-                            }}
-                            onBlur={() => setConfirmPeekOriginal(false)}
-                            onContextMenu={(e) => e.preventDefault()}
-                          >
-                            <svg
-                              width="24"
-                              height="24"
-                              viewBox="0 0 24 24"
-                              xmlns="http://www.w3.org/2000/svg"
-                              aria-hidden
-                            >
-                              <path
-                                fill="currentColor"
-                                d="M12 9a3 3 0 0 0-3 3a3 3 0 0 0 3 3a3 3 0 0 0 3-3a3 3 0 0 0-3-3m0 8a5 5 0 0 1-5-5a5 5 0 0 1 5-5a5 5 0 0 1 5 5a5 5 0 0 1-5 5m0-12.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5"
-                              />
-                            </svg>
-                          </button>
+                          <HoldEyeButton
+                            active={confirmPeekOriginal}
+                            label="Hold to compare original photo"
+                            onHold={setConfirmPeekOriginal}
+                          />
                         ) : null}
                       </div>
                       <aside className="leo-ui__confirm-side">
@@ -6795,6 +6937,84 @@ export function LeoUiPage() {
               </>
             ) : null}
 
+            {viewScreen === "boomerang" ? (
+              <>
+                <h1 className="leo-ui__title">Boomerang</h1>
+                <p className="leo-ui__sub">
+                  {boomerangApplied
+                    ? "Plays forward, then in reverse. Happy with the loop?"
+                    : "Loop the clip forward and back, or keep it as it is."}
+                </p>
+                <div
+                  className="leo-ui__preview leo-ui__preview--animated leo-ui__preview--boomerang"
+                  ref={boomerangPreviewRef}
+                >
+                  {dressClip ? (
+                    <video
+                      src={dressSrc}
+                      autoPlay
+                      loop
+                      muted
+                      playsInline
+                      onLoadedMetadata={(event) => {
+                        // A made boomerang is longer; its source length comes from the report.
+                        if (!boomerangApplied && Number.isFinite(event.currentTarget.duration)) {
+                          setBoomerangClipSeconds(event.currentTarget.duration);
+                        }
+                      }}
+                    />
+                  ) : null}
+                  <div className="leo-ui__preview-overlay leo-ui__preview-overlay--boomerang">
+                    <div
+                      className="leo-ui__boomerang-stepper"
+                      role="group"
+                      aria-label="Forward seconds"
+                    >
+                      <button
+                        type="button"
+                        aria-label="Fewer seconds"
+                        disabled={boomerangBusy || boomerangShown <= BOOMERANG_MIN_SECONDS}
+                        onClick={() =>
+                          setBoomerangSeconds(Math.max(BOOMERANG_MIN_SECONDS, boomerangShown - 1))
+                        }
+                      >
+                        <Minus size={16} />
+                      </button>
+                      <span aria-live="polite">{boomerangShown}s</span>
+                      <button
+                        type="button"
+                        aria-label="More seconds"
+                        disabled={boomerangBusy || boomerangShown >= boomerangMax}
+                        onClick={() => setBoomerangSeconds(Math.min(boomerangMax, boomerangShown + 1))}
+                      >
+                        <Plus size={16} />
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      className="leo-ui__ghost-btn"
+                      disabled={boomerangBusy}
+                      onClick={() => void makeBoomerang()}
+                    >
+                      <RotateCcw size={16} />
+                      {boomerangBusy ? "Making…" : boomerangApplied ? "Re-make" : "Make Boomerang"}
+                    </button>
+                    {boomerangApplied ? (
+                      <button
+                        type="button"
+                        className="leo-ui__ghost-btn leo-ui__boomerang-undo"
+                        aria-label="Undo boomerang"
+                        disabled={boomerangBusy}
+                        onClick={() => void undoBoomerang()}
+                      >
+                        Undo
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              </>
+            ) : null}
+
             {viewScreen === "meshing" ? (
               <>
                 <h1 className="leo-ui__title">Generating Mesh</h1>
@@ -6918,7 +7138,7 @@ export function LeoUiPage() {
               <>
                 <h1 className="leo-ui__title">Place Symbols</h1>
                 <p className="leo-ui__sub">
-                  Place all points on the garment, then save before continuing.
+                  Place all points on the garment, then create the game.
                 </p>
                 <div className="leo-ui__confirm leo-ui__confirm--solo">
                   <div className="leo-ui__symbols-stage" ref={symbolsHeroRef}>
@@ -6927,7 +7147,15 @@ export function LeoUiPage() {
                         ref={symbolsPickerRef}
                         embedded
                         cardId={cardId.trim()}
-                        foregroundVideo={`/cards/${encodeURIComponent(cardId.trim())}/foreground.mp4`}
+                        // Eye held → swimwear clip under the same mesh and symbols.
+                        foregroundVideo={
+                          symbolsPeekSwimwear
+                            ? previewSource(
+                                `/cards/${encodeURIComponent(cardId.trim())}/background.mp4`,
+                                `${flowState?.timings?.steps?.card?.ended_at ?? ""}-${boomerangStamp}`,
+                              )
+                            : `/cards/${encodeURIComponent(cardId.trim())}/foreground.mp4`
+                        }
                         meshJsonPath={`/mesh/${encodeURIComponent(cardId.trim())}.json`}
                         onMeta={setSymbolsMeta}
                         onSaved={() => {
@@ -6939,6 +7167,11 @@ export function LeoUiPage() {
                         }}
                       />
                     ) : null}
+                    <HoldEyeButton
+                      active={symbolsPeekSwimwear}
+                      label="Hold to view swimwear video"
+                      onHold={setSymbolsPeekSwimwear}
+                    />
                     {/* Figma EditSymbols 425:1909 — chevron + drawer over the stage. */}
                     <div className={`leo-ui__symbols-tools${symbolsToolsOpen ? " is-open" : ""}`}>
                       <button

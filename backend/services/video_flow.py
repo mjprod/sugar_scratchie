@@ -284,6 +284,13 @@ def work_dir(card_id: str) -> Path:
     return work
 
 
+def record_game_feedback(card_id: str, message: str) -> None:
+    """Append a "not happy with this game" note to the flow's work folder (one JSON per line)."""
+    entry = {"at": int(time.time() * 1000), "message": message}
+    with (work_dir(card_id) / "feedback.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(entry) + "\n")
+
+
 def mesh_candidate_path(work: Path, tracker: MeshTracker) -> Path:
     return work / f"mesh-{tracker}.json"
 
