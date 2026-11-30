@@ -5,6 +5,8 @@ from __future__ import annotations
 import uuid
 
 import backend.app as app_module
+from backend.bubbles import MAX_BUBBLE_BYTES
+from backend.theme_sessions_store import running_symbol_group_id
 
 
 LOTTIE = b'{"v":"5.7.0","layers":[]}'
@@ -51,6 +53,14 @@ def test_symbol_group_seeds_bubbles_and_rejects_a_bad_slot(client, dashboard_hea
     assert replaced.status_code == 200, replaced.text
     assert _slot(replaced.json(), "blue")["ready"] is True
 
+    huge = b'{"layers":[]}' + b" " * (MAX_BUBBLE_BYTES + 1)
+    oversized = client.post(
+        f"/api/symbol-groups/{group['id']}/bubbles/blue",
+        headers=dashboard_headers,
+        files={"file": ("big.json", huge, "application/json")},
+    )
+    assert oversized.status_code == 400
+
 
 def test_theme_reuses_a_group_or_owns_a_bubble(client, dashboard_headers, monkeypatch, tmp_path):
     _patch_dirs(monkeypatch, tmp_path)
@@ -96,3 +106,21 @@ def test_theme_reuses_a_group_or_owns_a_bubble(client, dashboard_headers, monkey
     finally:
         client.delete(f"/api/themes/{theme_id}", headers=dashboard_headers)
         client.delete(f"/api/symbol-groups/{group_id}", headers=dashboard_headers)
+
+
+def test_theme_list_looks_up_the_live_pack_once(client, monkeypatch, tmp_path):
+    _patch_dirs(monkeypatch, tmp_path)
+    calls = {"n": 0}
+
+    def wrapped(db, now=None):
+        calls["n"] += 1
+        return running_symbol_group_id(db, now)
+
+    monkeypatch.setattr("backend.themes_store.running_symbol_group_id", wrapped)
+    listed = client.get("/api/themes")
+    assert listed.status_code == 200, listed.text
+    themes = listed.json()["themes"]
+    assert themes
+    needs_live = any(not theme.get("bubble_group_id") for theme in themes)
+    assert calls["n"] == (1 if needs_live else 0)
+    assert all(theme["bubbles"] for theme in themes)

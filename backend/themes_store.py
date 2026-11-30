@@ -14,8 +14,7 @@ from sqlalchemy.orm import Session
 
 from backend.bubbles import (
     BubbleSlotInfo,
-    fallback_group_id,
-    group_bubble_slots,
+    group_bubble_dir,
     merge_bubble_slots,
     read_bubble_slots,
     save_bubble_upload,
@@ -23,6 +22,7 @@ from backend.bubbles import (
 )
 from backend.cards import versioned_public_url
 from backend.db.models import SymbolGroup, Theme
+from backend.theme_sessions_store import running_symbol_group_id
 
 THEME_COLOR_KEYS = (
     "cardOverlayColorStart",
@@ -155,29 +155,56 @@ def _created_at_unix(value: datetime | None) -> float | None:
     return value.timestamp()
 
 
-def _theme_bubbles(
-    db: Session | None,
-    themes_dir: Path,
-    lotties_dir: Path | None,
-    row: Theme,
-) -> list[BubbleSlotInfo]:
+class _BubbleCatalog:
+    """One live-pack lookup and one disk read per group, shared across a theme list."""
+
+    def __init__(self, db: Session, lotties_dir: Path) -> None:
+        self._db = db
+        self._lotties_dir = lotties_dir
+        self._live: str | None = None
+        self._live_ready = False
+        self._slots: dict[str, list[BubbleSlotInfo]] = {}
+
+    def live_group_id(self) -> str | None:
+        if not self._live_ready:
+            running = running_symbol_group_id(self._db)
+            self._live = running or self._db.scalar(
+                select(SymbolGroup.id).where(SymbolGroup.is_default.is_(True)).limit(1)
+            )
+            self._live_ready = True
+        return self._live
+
+    def group_slots(self, group_id: str) -> list[BubbleSlotInfo]:
+        cached = self._slots.get(group_id)
+        if cached is None:
+            cached = read_bubble_slots(
+                group_bubble_dir(self._lotties_dir, group_id),
+                f"lotties/{group_id}/bubbles",
+            )
+            self._slots[group_id] = cached
+        return cached
+
+    def for_theme(self, themes_dir: Path, row: Theme) -> list[BubbleSlotInfo]:
+        mode = row.bubble_mode if row.bubble_mode in ("reuse", "own") else "reuse"
+        group_id = row.bubble_group_id or self.live_group_id()
+        fallback = self.group_slots(group_id) if group_id else []
+        if mode != "own":
+            return fallback
+        own = read_bubble_slots(theme_bubble_dir(themes_dir, row.id), f"themes/{row.id}/bubbles")
+        return merge_bubble_slots(own, fallback)
+
+
+def _bubble_catalog(db: Session | None, lotties_dir: Path | None) -> _BubbleCatalog | None:
     if db is None or lotties_dir is None:
-        return []
-    mode = row.bubble_mode if row.bubble_mode in ("reuse", "own") else "reuse"
-    fallback_id = fallback_group_id(db, row.bubble_group_id)
-    fallback = group_bubble_slots(lotties_dir, fallback_id) if fallback_id else []
-    if mode != "own":
-        return fallback
-    own = read_bubble_slots(theme_bubble_dir(themes_dir, row.id), f"themes/{row.id}/bubbles")
-    return merge_bubble_slots(own, fallback)
+        return None
+    return _BubbleCatalog(db, lotties_dir)
 
 
 def _row_to_info(
     row: Theme,
     themes_dir: Path,
     *,
-    db: Session | None = None,
-    lotties_dir: Path | None = None,
+    catalog: _BubbleCatalog | None = None,
 ) -> ThemeInfo:
     mode = row.bubble_mode if row.bubble_mode in ("reuse", "own") else "reuse"
     return ThemeInfo(
@@ -193,7 +220,7 @@ def _row_to_info(
         cardLightColor2=row.card_light_color_2,
         bubble_mode=mode,
         bubble_group_id=row.bubble_group_id,
-        bubbles=_theme_bubbles(db, themes_dir, lotties_dir, row),
+        bubbles=catalog.for_theme(themes_dir, row) if catalog is not None else [],
     )
 
 
@@ -300,7 +327,8 @@ def list_themes(
     rows = db.scalars(select(Theme).order_by(Theme.sort_order, Theme.label, Theme.id)).all()
     if ensure_defaults and not rows:
         return ensure_themes_bootstrapped(db, themes_dir, lotties_dir=lotties_dir)
-    return [_row_to_info(row, themes_dir, db=db, lotties_dir=lotties_dir) for row in rows]
+    catalog = _bubble_catalog(db, lotties_dir)
+    return [_row_to_info(row, themes_dir, catalog=catalog) for row in rows]
 
 
 def get_theme(
@@ -314,7 +342,7 @@ def get_theme(
     row = db.get(Theme, slug)
     if row is None:
         raise HTTPException(status_code=404, detail=f"Theme “{slug}” not found")
-    return _row_to_info(row, themes_dir, db=db, lotties_dir=lotties_dir)
+    return _row_to_info(row, themes_dir, catalog=_bubble_catalog(db, lotties_dir))
 
 
 def create_theme(
@@ -353,7 +381,7 @@ def create_theme(
     )
     db.add(row)
     db.flush()
-    return _row_to_info(row, themes_dir, db=db, lotties_dir=lotties_dir)
+    return _row_to_info(row, themes_dir, catalog=_bubble_catalog(db, lotties_dir))
 
 
 def _require_bubble_group(db: Session, group_id: str | None) -> str | None:
@@ -408,7 +436,7 @@ def update_theme(
 
     row.updated_at = datetime.now(timezone.utc)
     db.flush()
-    return _row_to_info(row, themes_dir, db=db, lotties_dir=lotties_dir)
+    return _row_to_info(row, themes_dir, catalog=_bubble_catalog(db, lotties_dir))
 
 
 def delete_theme(db: Session, themes_dir: Path, theme_id: str) -> None:
@@ -449,7 +477,8 @@ def reorder_themes(
         row.sort_order = index
         row.updated_at = now
     db.flush()
-    return [_row_to_info(row, themes_dir, db=db, lotties_dir=lotties_dir) for row in ordered]
+    catalog = _bubble_catalog(db, lotties_dir)
+    return [_row_to_info(row, themes_dir, catalog=catalog) for row in ordered]
 
 
 async def upload_theme_intro(
@@ -575,7 +604,7 @@ async def upload_theme_bubble(
     row.bubble_mode = "own"
     row.updated_at = datetime.now(timezone.utc)
     db.flush()
-    return _row_to_info(row, themes_dir, db=db, lotties_dir=lotties_dir)
+    return _row_to_info(row, themes_dir, catalog=_bubble_catalog(db, lotties_dir))
 
 
 def resolve_theme_id(db: Session, theme_or_label: str) -> str | None:

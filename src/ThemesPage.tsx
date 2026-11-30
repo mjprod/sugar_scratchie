@@ -40,7 +40,15 @@ import {
 } from "./shared/themes";
 import { labelFromProjectId, PROJECT_ID_PATTERN, slugifyProjectId } from "./videoFlow/projects";
 
+const LIVE_BUBBLE_PACK = "live";
+const OWN_BUBBLES = "own";
 const iconProps = { size: 16, strokeWidth: 2 } as const;
+
+function bubbleChoiceValue(theme: ThemeInfo): string {
+  if (theme.bubble_mode === "own") return OWN_BUBBLES;
+  if (theme.bubble_group_id) return `group:${theme.bubble_group_id}`;
+  return LIVE_BUBBLE_PACK;
+}
 
 function normalizeHexColor(value: string): string {
   const raw = value.trim();
@@ -464,11 +472,11 @@ export function ThemesPage() {
     setError("");
     try {
       const updated =
-        value === "own"
+        value === OWN_BUBBLES
           ? await updateTheme(theme.id, { bubble_mode: "own" })
           : await updateTheme(theme.id, {
               bubble_mode: "reuse",
-              bubble_group_id: value === "live" ? null : value,
+              bubble_group_id: value.startsWith("group:") ? value.slice("group:".length) : null,
             });
       patchTheme(updated);
     } catch (caught) {
@@ -821,7 +829,7 @@ export function ThemesPage() {
                           <select
                             id={`bubbles-${theme.id}`}
                             disabled={busy}
-                            value={theme.bubble_mode === "own" ? "own" : theme.bubble_group_id || "live"}
+                            value={bubbleChoiceValue(theme)}
                             onChange={(event) => void handleBubbleChoice(theme, event.currentTarget.value)}
                             style={{
                               maxWidth: 280,
@@ -832,13 +840,13 @@ export function ThemesPage() {
                               color: "inherit",
                             }}
                           >
-                            <option value="live">Reuse live pack</option>
+                            <option value={LIVE_BUBBLE_PACK}>Reuse live pack</option>
                             {symbolGroups.map((group) => (
-                              <option key={group.id} value={group.id}>
+                              <option key={group.id} value={`group:${group.id}`}>
                                 Reuse {group.label}
                               </option>
                             ))}
-                            <option value="own">This theme</option>
+                            <option value={OWN_BUBBLES}>This theme</option>
                           </select>
                           <Text as="p" color="gray" mt="2" size="1">
                             {theme.bubble_mode === "own"

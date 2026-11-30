@@ -8,12 +8,8 @@ from pathlib import Path
 
 from fastapi import HTTPException, UploadFile
 from pydantic import BaseModel
-from sqlalchemy import select
-from sqlalchemy.orm import Session
 
 from backend.cards import versioned_public_url
-from backend.db.models import SymbolGroup
-from backend.theme_sessions_store import running_symbol_group_id
 
 # slot id, filename, operator label
 BUBBLE_SLOTS: tuple[tuple[str, str, str], ...] = (
@@ -25,6 +21,8 @@ BUBBLE_SLOTS: tuple[tuple[str, str, str], ...] = (
     ("pop_error", "lottieScratchieBubblePopError.json", "Pop error"),
 )
 SEED_DIR_NAME = "_bubbles"
+# Seed files are about 14KB. Keep the cap small so a huge JSON cannot be parsed.
+MAX_BUBBLE_BYTES = 256 * 1024
 
 
 class BubbleSlotInfo(BaseModel):
@@ -112,15 +110,6 @@ def merge_bubble_slots(
     return merged
 
 
-def fallback_group_id(db: Session, explicit: str | None) -> str | None:
-    if explicit:
-        return explicit
-    running = running_symbol_group_id(db)
-    if running:
-        return running
-    return db.scalar(select(SymbolGroup.id).where(SymbolGroup.is_default.is_(True)).limit(1))
-
-
 def group_bubble_slots(lotties_dir: Path, group_id: str) -> list[BubbleSlotInfo]:
     ensure_group_bubbles(lotties_dir, group_id)
     return read_bubble_slots(
@@ -134,9 +123,11 @@ async def save_bubble_upload(directory: Path, slot: str, upload: UploadFile) -> 
     original = Path(upload.filename or "").name
     if Path(original).suffix.lower() != ".json":
         raise HTTPException(status_code=400, detail="File must be a .json Lottie")
-    data = await upload.read()
+    data = await upload.read(MAX_BUBBLE_BYTES + 1)
     if not data:
         raise HTTPException(status_code=400, detail="Uploaded bubble is empty")
+    if len(data) > MAX_BUBBLE_BYTES:
+        raise HTTPException(status_code=400, detail="Bubble file is too large")
     try:
         payload = json.loads(data)
     except json.JSONDecodeError as exc:
