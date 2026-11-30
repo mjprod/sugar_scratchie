@@ -285,22 +285,24 @@ export function tripleBubbleColors(body: readonly number[]): Map<number, string>
 }
 
 export type ColorSequence = {
-  /** Color currently being tapped, or null when the player may start any set. */
-  color: string | null;
-  /** How many of that color have been tapped in order. */
+  /** Symbol type in play, or null when any set may start. Colors can repeat. */
+  typeId: number | null;
+  /** How many copies of that symbol have been tapped. */
   step: number;
-  done: readonly string[];
+  /** Symbol types whose three copies are finished. */
+  done: readonly number[];
 };
 
 export const EMPTY_COLOR_SEQUENCE: ColorSequence = {
-  color: null,
+  typeId: null,
   step: 0,
   done: [],
 };
 
 /**
- * Tap any remaining copy of the color in play. A different color does not
- * advance. Returns null when the tap is not that color.
+ * Tap any remaining copy of the symbol in play. A different symbol does not
+ * advance, even when it wears the same bubble color. Returns null when the
+ * tap does not count. That copy stays in its set.
  */
 export function clickColorSequence(
   body: readonly number[],
@@ -310,16 +312,15 @@ export function clickColorSequence(
 ): ColorSequence | null {
   const typeId = body[index];
   if (typeId === undefined) return null;
-  const color = colors.get(typeId);
-  if (!color || sequence.done.includes(color)) return null;
-  if (sequence.color && sequence.color !== color) return null;
-  const step = sequence.color === color ? sequence.step + 1 : 1;
+  if (!colors.has(typeId) || sequence.done.includes(typeId)) return null;
+  if (sequence.typeId !== null && sequence.typeId !== typeId) return null;
+  const step = sequence.typeId === typeId ? sequence.step + 1 : 1;
   let copies = 0;
   for (const id of body) if (id === typeId) copies += 1;
   if (step >= copies) {
-    return { color: null, step: 0, done: [...sequence.done, color] };
+    return { typeId: null, step: 0, done: [...sequence.done, typeId] };
   }
-  return { color, step, done: sequence.done };
+  return { typeId, step, done: sequence.done };
 }
 
 export function outcomeForColorSets(completed: number): MatchGameOutcome {

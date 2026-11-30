@@ -2001,11 +2001,15 @@ export function PhotoScratchTest() {
     const color = typeId === undefined ? undefined : matchBubbleColorsRef.current.get(typeId);
     const sequence = colorSequenceRef.current;
     const wrong =
+      typeId === undefined ||
       color === undefined ||
-      sequence.done.includes(color) ||
-      (sequence.color !== null && sequence.color !== color);
+      sequence.done.includes(typeId) ||
+      (sequence.typeId !== null && sequence.typeId !== typeId);
     if (wrong) {
-      lockWrongBubble(index);
+      // A colored copy is still required for its set. Pop error only.
+      // A transparent bubble is not part of a set, so it stays locked.
+      if (color === undefined) lockWrongBubble(index);
+      else showPopError(index);
       return;
     }
     const next = clickColorSequence(
@@ -2015,7 +2019,8 @@ export function PhotoScratchTest() {
       index,
     );
     if (!next) {
-      lockWrongBubble(index);
+      if (color === undefined) lockWrongBubble(index);
+      else showPopError(index);
       return;
     }
     const clicked = clickedBubblesRef.current.slice();
@@ -2507,7 +2512,7 @@ export function PhotoScratchTest() {
                     : null;
                   const picked = Boolean(color && clickedBubbles[index]);
                   const finished =
-                    color !== undefined && colorSequence.done.includes(color);
+                    color !== undefined && colorSequence.done.includes(typeId);
                   const markerClass = [
                     "body-symbol-marker",
                     color ? "is-color" : revealed ? "is-plain" : "",
