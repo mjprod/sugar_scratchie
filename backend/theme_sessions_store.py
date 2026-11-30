@@ -43,6 +43,8 @@ class CreateThemeSessionRequest(BaseModel):
     id: str = Field(min_length=1, max_length=64)
     label: str = Field(min_length=1, max_length=120)
     acronym: str = Field(min_length=2, max_length=2)
+    # Omit or empty to follow the game default pack. Set in the same insert as the season.
+    symbol_group_id: str | None = Field(default=None, max_length=64)
 
 
 class UpdateThemeSessionRequest(BaseModel):
@@ -378,8 +380,20 @@ def create_theme_session(db: Session, request: CreateThemeSessionRequest) -> The
         raise HTTPException(status_code=400, detail="Season name is required")
     acronym = safe_acronym(request.acronym)
     _reject_acronym_clash(db, acronym)
+    # Validate the pack before insert so a bad id does not leave a season behind.
+    group_id = (
+        _resolve_symbol_group(db, request.symbol_group_id)
+        if "symbol_group_id" in request.model_fields_set
+        else None
+    )
     max_sort = db.scalar(select(func.max(ThemeSession.sort_order))) or 0
-    row = ThemeSession(id=session_id, label=label, acronym=acronym, sort_order=int(max_sort) + 1)
+    row = ThemeSession(
+        id=session_id,
+        label=label,
+        acronym=acronym,
+        symbol_group_id=group_id,
+        sort_order=int(max_sort) + 1,
+    )
     db.add(row)
     db.flush()
     return _info_for(db, row, [], utcnow())

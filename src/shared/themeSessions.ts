@@ -28,10 +28,16 @@ export async function createThemeSession(
   id: string,
   label: string,
   acronym: string,
+  symbolGroupId?: string | null,
 ): Promise<ThemeSessionInfo> {
   return api<ThemeSessionInfo>("/api/theme-sessions", {
     method: "POST",
-    body: JSON.stringify({ id, label, acronym }),
+    body: JSON.stringify({
+      id,
+      label,
+      acronym,
+      ...(symbolGroupId ? { symbol_group_id: symbolGroupId } : {}),
+    }),
   });
 }
 

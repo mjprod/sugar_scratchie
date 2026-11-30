@@ -320,15 +320,7 @@ export function SessionsPage() {
                         applySessions(next, updated.id);
                         return;
                       }
-                      const created = await createThemeSession(id, label, acronym);
-                      if (symbolGroupId) {
-                        await updateThemeSession(created.id, {
-                          id: created.id,
-                          label,
-                          acronym,
-                          symbol_group_id: symbolGroupId,
-                        });
-                      }
+                      const created = await createThemeSession(id, label, acronym, symbolGroupId);
                       setCreating(false);
                       const next = await fetchThemeSessions();
                       applySessions(next, created.id);

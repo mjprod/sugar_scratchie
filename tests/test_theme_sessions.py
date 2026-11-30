@@ -739,3 +739,41 @@ def test_set_default_keeps_explicit_season_pins(
     restored = client.post(f"/api/symbol-groups/{original}/default", headers=dashboard_headers)
     assert restored.status_code == 200, restored.text
     assert pack_of(season) == alpha
+
+
+def test_create_season_sets_pack_in_one_step(
+    client: TestClient,
+    dashboard_headers: dict[str, str],
+    symbol_groups: tuple[str, str, str],
+):
+    alpha, _beta, _original = symbol_groups
+    suffix = uuid.uuid4().hex[:8]
+    season = f"createpack_{suffix}"
+    acronym = _free_acronym(client)
+
+    missing = client.post(
+        "/api/theme-sessions",
+        headers=dashboard_headers,
+        json={
+            "id": season,
+            "label": "Create pack",
+            "acronym": acronym,
+            "symbol_group_id": "no_such_group",
+        },
+    )
+    assert missing.status_code == 400
+    assert all(session["id"] != season for session in _sessions(client))
+
+    created = client.post(
+        "/api/theme-sessions",
+        headers=dashboard_headers,
+        json={
+            "id": season,
+            "label": "Create pack",
+            "acronym": acronym,
+            "symbol_group_id": alpha,
+        },
+    )
+    assert created.status_code == 200, created.text
+    assert created.json()["symbol_group_id"] == alpha
+    assert created.json()["effective_symbol_group_id"] == alpha
