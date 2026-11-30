@@ -152,11 +152,13 @@ def top_up_symbol_points(
     if not points or len(points) >= target:
         return 0
 
-    cells: list[tuple[float, float, float, float]] = []
-    for erosion in (2, 1, 0):
-        cells = _body_cells(data, erosion)
-        if len(cells) >= max(12, target * 2) or (erosion == 0 and cells):
-            break
+    # Same fallback ladder as `randomSymbolPoints` in src/meshGeometry.ts: eroded
+    # interior first, relax one ring only when the garment is too thin.
+    cells = _body_cells(data, 2)
+    if len(cells) < max(12, target * 2):
+        cells = _body_cells(data, 1)
+    if len(cells) < max(8, target):
+        cells = _body_cells(data, 0)
     if not cells:
         return 0
 

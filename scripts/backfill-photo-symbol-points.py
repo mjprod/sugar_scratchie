@@ -31,6 +31,7 @@ def main() -> int:
 
     meshes = sorted(Path(args.cards_dir).glob("*/photo-scratch/*/mesh.json"))
     upgraded = skipped = 0
+    failed: list[Path] = []
     for path in meshes:
         have = len(read_symbol_points(path))
         if have == 0 or have >= PHOTO_SYMBOL_POINT_COUNT:
@@ -38,12 +39,19 @@ def main() -> int:
             continue
         if args.dry_run:
             print(f"would upgrade {path} ({have} -> {PHOTO_SYMBOL_POINT_COUNT})")
+            upgraded += 1
+            continue
+        top_up_symbol_points(path, PHOTO_SYMBOL_POINT_COUNT, seed=str(path.relative_to(args.cards_dir)))
+        now = len(read_symbol_points(path))
+        if now >= PHOTO_SYMBOL_POINT_COUNT:
+            print(f"upgraded {path} ({have} -> {now})")
+            upgraded += 1
         else:
-            top_up_symbol_points(path, PHOTO_SYMBOL_POINT_COUNT, seed=str(path.relative_to(args.cards_dir)))
-            print(f"upgraded {path} ({have} -> {PHOTO_SYMBOL_POINT_COUNT})")
-        upgraded += 1
-    print(f"{upgraded} upgraded, {skipped} skipped, {len(meshes)} meshes")
-    return 0
+            # No garment cells to place points on; re-place symbols in the photo picker.
+            print(f"FAILED {path} (still {now}/{PHOTO_SYMBOL_POINT_COUNT} points)", file=sys.stderr)
+            failed.append(path)
+    print(f"{upgraded} upgraded, {skipped} skipped, {len(failed)} failed, {len(meshes)} meshes")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
