@@ -767,7 +767,7 @@ export const MaskEditor = forwardRef<MaskEditorHandle, MaskEditorProps>(function
       }),
       save: () => save(),
     }),
-    [],
+    // No deps: save() closes over meshFile / meshSavePath / onSaved from the latest render.
   );
 
   const coveragePct = coverage.total > 0 ? Math.round((coverage.on / coverage.total) * 100) : 0;

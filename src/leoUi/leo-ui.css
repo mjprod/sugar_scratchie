@@ -144,6 +144,37 @@
   text-shadow: 2px 2px 0 rgba(0, 0, 0, 0.25);
 }
 
+/* Game Created title + close X (shown once sent for review). */
+.leo-ui__title-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.leo-ui__title-close {
+  margin-left: 0;
+  animation: leo-title-close-in 0.38s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+@keyframes leo-title-close-in {
+  from {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .leo-ui__title-close {
+    animation: none;
+  }
+}
+
 .leo-ui__sub {
   margin: 0;
   color: var(--leo-muted);
@@ -2478,6 +2509,27 @@
   /* Match .leo-ui__symbols-stage width so the FLIP lands 1∶1. */
   width: min(100%, calc(100% - 6.9375rem - 0.75rem));
   border-radius: 11px;
+}
+
+/* "Not Happy?" text link under the Game Created preview. */
+.leo-ui__feedback-link {
+  display: block;
+  margin: 0.75rem auto 0;
+  padding: 0.25rem 0.5rem;
+  border: none;
+  background: none;
+  color: var(--leo-muted);
+  font: inherit;
+  font-size: 0.875rem;
+  letter-spacing: 0.02em;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.leo-ui__feedback-link:hover,
+.leo-ui__feedback-link:focus-visible {
+  color: #fff;
 }
 
 .leo-ui__preview--try:focus-visible {

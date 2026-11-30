@@ -301,7 +301,7 @@ class MeshInfo(BaseModel):
 class GenerateMeshRequest(BaseModel):
     input_video: str
     output_json: str
-    tracker: Literal["cotracker", "bootstapir", "blend"] = "blend"
+    tracker: Literal["cotracker", "bootstapir", "blend"] = "bootstapir"
     debug_overlay: bool = False
     compare_trackers: bool = False
     fps: float | None = Field(default=None, gt=0)
@@ -358,7 +358,7 @@ class VideoFlowRequest(BaseModel):
     model_id: str = ""
     resolution: str = "720p"
     enhance_dress_prompt: bool = True
-    tracker: Literal["cotracker", "bootstapir", "blend", "all"] = "blend"
+    tracker: Literal["cotracker", "bootstapir", "blend", "all"] = "all"
     write_webm: bool = False
     compress_preset: Literal["mobile", "hd", "master"] = "mobile"
     mesh_tune: MeshTuneOptions = Field(default_factory=MeshTuneOptions)
@@ -2437,7 +2437,10 @@ def post_video_flow_feedback(card_id: str, request: VideoFlowFeedbackRequest) ->
     message = request.message.strip()
     if not message:
         raise HTTPException(status_code=400, detail="Feedback is empty")
-    record_game_feedback(card_id, message)
+    try:
+        record_game_feedback(card_id, message)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"ok": True}
 
 

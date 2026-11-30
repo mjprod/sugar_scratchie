@@ -16,7 +16,14 @@ import { fetchOperatorSession, operatorLogin, operatorLogout } from "./shared/ap
 const iconProps = { size: 16, strokeWidth: 2 } as const;
 
 /** Same-origin operator routes OperatorGate may stash in `?next=` (incl. short aliases). */
-const OPERATOR_NEXT_ROOTS = ["/dashboard", "/symbols", "/picture-flow", "/video-flow"] as const;
+const OPERATOR_NEXT_ROOTS = [
+  "/dashboard",
+  "/symbols",
+  "/picture-flow",
+  "/video-flow",
+  "/leo-ui",
+  "/backend-leo-ui",
+] as const;
 
 function nextPath(): string {
   const params = new URLSearchParams(window.location.search);

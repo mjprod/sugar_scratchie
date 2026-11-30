@@ -225,7 +225,7 @@ export function readStoredVideoFlowDraft(): StoredVideoFlowDraft | null {
       writeWebm: parsed.writeWebm ?? false,
       compressPreset: parseCompressPreset(parsed.compressPreset),
       resolution: parsed.resolution ?? "720p",
-      tracker: parsed.tracker ?? "blend",
+      tracker: parsed.tracker ?? "all",
       meshTune: meshTuneFromApi(parsed.meshTune),
       sourceMode: parsed.sourceMode ?? "upload",
       sourcePrompt: isStockPortraitPrompt(parsed.sourcePrompt ?? "")
@@ -344,7 +344,7 @@ export function storedDraftFromApi(draft?: {
     writeWebm: draft.write_webm ?? false,
     compressPreset: parseCompressPreset(draft.compress_preset),
     resolution: draft.resolution ?? "720p",
-    tracker: (draft.tracker as StoredVideoFlowDraft["tracker"]) ?? "blend",
+    tracker: (draft.tracker as StoredVideoFlowDraft["tracker"]) ?? "all",
     meshTune: meshTuneFromApi(draft.mesh_tune),
     // Clamp to known modes for backward compatibility.
     sourceMode:

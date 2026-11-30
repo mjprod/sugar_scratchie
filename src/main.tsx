@@ -77,6 +77,7 @@ const GatedVideoFlowRunPage = withOperatorGate(VideoFlowRunPage);
 const GatedVideoFlowLitePage = withOperatorGate(LiteFlowPage);
 const GatedVideoFlowHubPage = withOperatorGate(VideoFlowHubPage);
 const GatedSugarDressPage = withOperatorGate(SugarDressPage);
+const GatedLeoUiPage = withOperatorGate(LeoUiPage);
 const DashboardPlayerGame = lazy(() =>
   import("./dashGame/DashboardPlayerGame").then((m) => ({
     default: m.DashboardPlayerGame,
@@ -155,7 +156,7 @@ function pickApp(pathname: string) {
   if (path === "/dashboard") return RedirectHome;
   if (path === "/photo-scratch") return PhotoScratchTest;
   if (path === "/video-transition") return VideoTransitionPlaygroundRoute;
-  if (path === "/leo-ui" || path === "/backend-leo-ui") return LeoUiPage;
+  if (path === "/leo-ui" || path === "/backend-leo-ui") return GatedLeoUiPage;
   if (path === "/game") return GamePage;
   return HomePage;
 }

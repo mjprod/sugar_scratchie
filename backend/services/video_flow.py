@@ -54,19 +54,9 @@ from backend.services.grok import (
 )
 from backend.services.garment_mask import generate_garment_mask
 from backend.services.mesh_boomerang import mirror_mesh_in_time
-from backend.services.mesh_symbols import (
-    SYMBOL_POINT_COUNT,
-    clear_symbol_points,
-    read_symbol_points,
-    symbol_points_complete,
-    write_symbol_points,
-)
+from backend.services.mesh_symbols import clear_symbol_points, symbol_points_complete
 from backend.services.mesh_tracking import generate_mesh
-from backend.services.mesh_tune import (
-    MeshTuneOptions,
-    build_mesh_tracking_env,
-    mesh_tune_from_dict,
-)
+from backend.services.mesh_tune import build_mesh_tracking_env, mesh_tune_from_dict
 from backend.services.video_prep import (
     BOOMERANG_DEFAULT_SECONDS,
     align_clip_to_reference,
@@ -286,6 +276,8 @@ def work_dir(card_id: str) -> Path:
 
 def record_game_feedback(card_id: str, message: str) -> None:
     """Append a "not happy with this game" note to the flow's work folder (one JSON per line)."""
+    if not (WORK_DIR / card_id).is_dir():
+        raise RuntimeError("Unknown card — no flow to attach feedback to.")
     entry = {"at": int(time.time() * 1000), "message": message}
     with (work_dir(card_id) / "feedback.jsonl").open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(entry) + "\n")
@@ -326,55 +318,17 @@ def mesh_candidates_ready(work: Path) -> bool:
     return all(mesh_candidate_path(work, tracker).exists() for tracker in MESH_TRACKERS)
 
 
-def rebuild_mesh_for_delivery(
-    *,
-    card_id: str,
-    tracker: str,
-    tune: MeshTuneOptions,
-) -> Path:
-    """Re-track the published delivery foreground so UV holes match the player clip.
+# shortcut: duration match is a weak "same clip" proxy; upgrade to a content hash if it misfires.
+MESH_DURATION_TOLERANCE_S = 0.1
 
-    Mesh often runs on the pre-VideoSquash 720p dress clip. Compress replaces
-    ``foreground.mp4`` with a HandBrake/VideoSquash frame that is already
-    canvas-aspect; without a rebuild the cover-crop lattice from the 720p source
-    no longer lines up. Preserves ``symbolPoints`` when a full set was already saved.
-    """
-    mesh_out = MESH_DIR / f"{card_id}.json"
-    fg_dst = CARDS_DIR / card_id / "foreground.mp4"
-    if not output_video_ready(fg_dst):
-        raise RuntimeError("Delivery foreground missing — finalize card videos first.")
 
-    saved_points = read_symbol_points(mesh_out) if mesh_out.exists() else []
-    existing = read_mesh_tracker(mesh_out)
-    use_tracker: str
-    if existing in MESH_TRACKERS:
-        use_tracker = existing
-    elif tracker in MESH_TRACKERS:
-        use_tracker = tracker
-    else:
-        use_tracker = "blend"
-
-    print(
-        f"Rebuilding mesh from delivery foreground ({fg_dst.name}) "
-        f"with tracker={use_tracker}"
-    )
-    generate_mesh(
-        build_mesh_tracking_env(
-            input_video=str(fg_dst.relative_to(ROOT)),
-            output_json=str(mesh_out.relative_to(ROOT)),
-            tracker=use_tracker,
-            tune=tune,
-        )
-    )
-    print(f"Delivery mesh written: {mesh_out.name}")
+def mesh_tracked_on(mesh_path: Path, clip: Path) -> bool:
+    """True when the mesh was tracked on a clip of the same length as `clip`."""
     try:
-        generate_garment_mask(mesh_out)
-    except Exception as exc:
-        print(f"Auto garment mask skipped for {mesh_out.name}: {exc}")
-    if len(saved_points) == SYMBOL_POINT_COUNT:
-        write_symbol_points(mesh_out, saved_points)
-        print(f"Restored {SYMBOL_POINT_COUNT} symbol points onto delivery mesh")
-    return mesh_out
+        tracked = float(json.loads(mesh_path.read_text(encoding="utf-8"))["durationSeconds"])
+        return abs(tracked - float(probe_video(clip)["duration"])) <= MESH_DURATION_TOLERANCE_S
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        return False
 
 
 def publish_mesh_choice(work: Path, card_id: str, tracker: MeshTracker) -> Path:
@@ -893,8 +847,8 @@ def approve_flow_step(
             if mesh_out.exists():
                 clear_symbol_points(mesh_out)
             _invalidate_after_mesh_switch(state)
-            for stale_step in ("symbols", "compress"):
-                clear_step_timing(work, stale_step)
+            # Compress is upstream of mesh and did not re-run; keep its timing.
+            clear_step_timing(work, "symbols")
         if step not in state["approved"]:
             state["approved"].append(step)
         record_step_approved(work, step)
@@ -970,6 +924,9 @@ def step_status(
 ) -> str:
     if not step_unlocked(state, step):
         return "locked"
+    # A review step still being written must not look finished: size > 0 is not playable.
+    if step in REVIEW_STEPS and step not in state["approved"]:
+        probe_videos = True
     if step in state["approved"]:
         if not step_artifact_ready(work, card_id, step, state, probe_videos=probe_videos):
             return "ready"
@@ -1081,14 +1038,18 @@ def import_manual_clips(
     state = read_state(work)
     state["approved"] = ["picture", "background", "dress", "boomerang", "card"]
     _write_boomerang_report(work, _skipped_boomerang_report())
-    # Keep compress / mesh / symbols when those artifacts already exist.
+    # Keep mesh + symbols only if tracked on this delivery clip; otherwise drop the
+    # old mesh so nobody thinks its symbols are still saved.
     mesh_out = MESH_DIR / f"{card_id}.json"
-    if (work / "compress-report.json").exists():
+    keep_mesh = mesh_out.exists() and mesh_tracked_on(mesh_out, foreground_src)
+    if mesh_out.exists() and not keep_mesh:
+        clear_step_outputs(work, card_id, "mesh")
+    if keep_mesh or (work / "compress-report.json").exists():
         state["approved"].append("compress")
-        if mesh_out.exists():
-            state["approved"].append("mesh")
-            if symbol_points_complete(mesh_out):
-                state["approved"].append("symbols")
+    if keep_mesh:
+        state["approved"].append("mesh")
+        if symbol_points_complete(mesh_out):
+            state["approved"].append("symbols")
     write_state(work, state)
     for approved_step in state["approved"]:
         record_step_approved(work, approved_step)
@@ -1414,6 +1375,14 @@ def flow_state(card_id: str, *, probe_videos: bool = True) -> dict:
         ensure_active_mesh_snapshotted(work, card_id)
     write_state(work, state)
     previews = preview_paths(work, card_id, state, probe_videos=probe_videos)
+    if not probe_videos:
+        # Same rule as step_status: unapproved review steps list only playable clips.
+        strict = None
+        for step in REVIEW_STEPS:
+            if step in state["approved"]:
+                continue
+            strict = strict or preview_paths(work, card_id, state)
+            previews[step] = strict[step]
     steps = {
         step: {
             "status": step_status(work, card_id, step, state, probe_videos=probe_videos),
@@ -2662,10 +2631,12 @@ def _clear_boomerang_backups(work: Path, card_id: str) -> None:
 
 def _invalidate_compress(work: Path, card_id: str) -> None:
     state = read_state(work)
-    if "compress" in state["approved"]:
-        state["approved"].remove("compress")
-    clear_step_outputs(work, card_id, "compress")
-    clear_step_timing(work, "compress")
+    # Mesh/symbols were tracked on the old delivery clip; compress re-run must re-track.
+    for step in downstream_steps("compress"):
+        if step in state["approved"]:
+            state["approved"].remove(step)
+        clear_step_outputs(work, card_id, step)
+        clear_step_timing(work, step)
     write_state(work, state)
 
 
@@ -3460,7 +3431,7 @@ def run_video_flow_step(
     endpoint: str,
     video_field: str,
     enhance_dress_prompt: bool = True,
-    tracker: str = "blend",
+    tracker: str = "bootstapir",
     write_webm: bool = False,
     dress_reference_image: str = "",
     mesh_tune: dict | None = None,
@@ -3841,7 +3812,7 @@ def video_flow(
     endpoint: str,
     video_field: str,
     enhance_dress_prompt: bool = True,
-    tracker: str = "blend",
+    tracker: str = "bootstapir",
     write_webm: bool = False,
 ) -> None:
     """Run every step sequentially (CLI / legacy full pipeline)."""

@@ -15,6 +15,7 @@ def work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
     root = tmp_path.resolve() / ".tmp" / "video-flow"
     monkeypatch.setattr(video_flow, "WORK_DIR", root)
+    (root / CARD_ID).mkdir(parents=True)
     return root / CARD_ID
 
 
@@ -31,3 +32,13 @@ def test_blank_feedback_is_rejected(client, work, dashboard_headers):
     response = client.post(URL, json={"message": "   "}, headers=dashboard_headers)
     assert response.status_code == 400
     assert not (work / "feedback.jsonl").exists()
+
+
+def test_feedback_for_unknown_card_is_404_and_creates_nothing(client, work, dashboard_headers):
+    response = client.post(
+        "/api/video-flow/no_such_card/feedback",
+        json={"message": "hello"},
+        headers=dashboard_headers,
+    )
+    assert response.status_code == 404
+    assert not (work.parent / "no_such_card").exists()

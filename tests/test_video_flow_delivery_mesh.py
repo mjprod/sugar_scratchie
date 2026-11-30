@@ -2,17 +2,13 @@ from __future__ import annotations
 
 import json
 import uuid
-from pathlib import Path
-
 import pytest
 
 from backend.services import video_flow
-from backend.services.mesh_tune import DEFAULT_MESH_TUNE
 from backend.services.video_flow import (
     STEP_DEPS,
     STEP_ORDER,
     WORK_DIR,
-    rebuild_mesh_for_delivery,
     work_dir,
     write_state,
 )
@@ -30,76 +26,6 @@ def test_pipeline_tracks_delivery_clip_once():
     assert STEP_DEPS["mesh"] == ["compress"]
     assert STEP_DEPS["symbols"] == ["mesh"]
     assert STEP_ORDER[-1] == "symbols"
-
-
-def test_rebuild_mesh_for_delivery_restores_symbol_points(card_id, monkeypatch, tmp_path):
-    work = work_dir(card_id)
-    cards_dir = work / "fixture-cards"
-    mesh_dir = work / "fixture-mesh"
-    monkeypatch.setattr(video_flow, "CARDS_DIR", cards_dir)
-    monkeypatch.setattr(video_flow, "MESH_DIR", mesh_dir)
-    monkeypatch.setattr(video_flow, "ROOT", work)
-
-    card_dir = cards_dir / card_id
-    card_dir.mkdir(parents=True)
-    fg = card_dir / "foreground.mp4"
-    fg.write_bytes(b"delivery-fg")
-    monkeypatch.setattr(
-        video_flow,
-        "output_video_ready",
-        lambda path: path == fg and path.is_file(),
-    )
-
-    mesh_dir.mkdir(parents=True)
-    mesh_out = mesh_dir / f"{card_id}.json"
-    points = [{"u": round(i / 11, 4), "v": 0.4} for i in range(12)]
-    mesh_out.write_text(
-        json.dumps(
-            {
-                "tracker": "bootstapir",
-                "symbolPoints": points,
-                "frames": [{"t": 0, "verts": [[0, 0]], "vis": [1]}],
-            }
-        )
-    )
-
-    captured: dict[str, str] = {}
-
-    def fake_generate_mesh(env: dict[str, str]) -> None:
-        captured.update(env)
-        out = Path(env["OUTPUT_JSON"])
-        if not out.is_absolute():
-            out = work / out
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(
-            json.dumps(
-                {
-                    "tracker": env["TRACKER"],
-                    "source": env["INPUT_VIDEO"],
-                    "frames": [{"t": 0, "verts": [[1, 1]], "vis": [1]}],
-                }
-            )
-        )
-
-    monkeypatch.setattr(video_flow, "generate_mesh", fake_generate_mesh)
-    monkeypatch.setattr(
-        video_flow,
-        "generate_garment_mask",
-        lambda path: {"ok": True},
-    )
-
-    result = rebuild_mesh_for_delivery(
-        card_id=card_id,
-        tracker="blend",
-        tune=DEFAULT_MESH_TUNE,
-    )
-
-    assert result == mesh_out
-    assert captured["TRACKER"] == "bootstapir"
-    assert "foreground.mp4" in captured["INPUT_VIDEO"]
-    data = json.loads(mesh_out.read_text())
-    assert data["tracker"] == "bootstapir"
-    assert data["symbolPoints"] == points
 
 
 def test_force_compress_clears_downstream_mesh(card_id, monkeypatch):
@@ -125,3 +51,44 @@ def test_force_compress_clears_downstream_mesh(card_id, monkeypatch):
     assert "mesh" not in approved
     assert "symbols" not in approved
     assert "card" in approved
+
+
+def _import_fixture(card_id, monkeypatch, *, tracked_seconds):
+    work = work_dir(card_id)
+    mesh_dir = work / "fixture-mesh"
+    mesh_dir.mkdir(parents=True)
+    mesh = mesh_dir / f"{card_id}.json"
+    mesh.write_text(
+        json.dumps(
+            {
+                "durationSeconds": tracked_seconds,
+                "symbolPoints": [{"u": i / 11, "v": 0.4} for i in range(12)],
+            }
+        )
+    )
+    clip = work / "clip.mp4"
+    clip.write_bytes(b"clip")
+    monkeypatch.setattr(video_flow, "MESH_DIR", mesh_dir)
+    monkeypatch.setattr(video_flow, "ROOT", work)
+    monkeypatch.setattr(video_flow, "CARDS_DIR", work / "fixture-cards")
+    monkeypatch.setattr(video_flow, "output_video_ready", lambda path: True)
+    monkeypatch.setattr(video_flow, "probe_video", lambda path: {"duration": 5.0})
+    monkeypatch.setattr(video_flow, "_publish_card", lambda **kwargs: None)
+    video_flow.import_manual_clips(
+        card_id=card_id, card_label="T", background=clip, foreground=clip
+    )
+    return work, mesh
+
+
+def test_manual_import_keeps_mesh_tracked_on_same_clip(card_id, monkeypatch):
+    work, mesh = _import_fixture(card_id, monkeypatch, tracked_seconds=5.0)
+    approved = video_flow.read_state(work)["approved"]
+    assert {"compress", "mesh", "symbols"} <= set(approved)
+    assert mesh.exists()
+
+
+def test_manual_import_drops_mesh_from_other_clip(card_id, monkeypatch):
+    work, mesh = _import_fixture(card_id, monkeypatch, tracked_seconds=9.0)
+    approved = video_flow.read_state(work)["approved"]
+    assert "mesh" not in approved and "symbols" not in approved
+    assert not mesh.exists()

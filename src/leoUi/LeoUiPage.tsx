@@ -531,6 +531,8 @@ export function LeoUiPage() {
   const tryMotionStageRef = useRef<HTMLDivElement | null>(null);
   const tryMotionCoverRef = useRef<HTMLDivElement | null>(null);
   const tryMotionBusyRef = useRef(false);
+  /** Check pressed — publish is running; ignore repeat taps. */
+  const publishingRef = useRef(false);
   /** True after dialog is parked at preview scale, waiting for game videos. */
   const tryMotionAwaitingReadyRef = useRef(false);
   const tryMotionReadyFallbackRef = useRef(0);
@@ -579,6 +581,12 @@ export function LeoUiPage() {
   const [promptDraft, setPromptDraft] = useState("");
   const promptDialogRef = useRef<HTMLDialogElement | null>(null);
   const promptDialogBusyRef = useRef(false);
+  const feedbackDialogRef = useRef<HTMLDialogElement | null>(null);
+  const feedbackDialogBusyRef = useRef(false);
+  const [feedbackDraft, setFeedbackDraft] = useState("");
+  const [feedbackSending, setFeedbackSending] = useState(false);
+  /** Cards flagged "Not Happy" — their Try Motion Card button stays disabled. */
+  const [reviewSentFor, setReviewSentFor] = useState<string[]>([]);
   /** Image→video / dress model for Try Again dialog. */
   const [backgroundVideoModel, setBackgroundVideoModel] = useState("");
   const [dressVideoModel, setDressVideoModel] = useState("");
@@ -797,6 +805,7 @@ export function LeoUiPage() {
   useEffect(() => {
     if (appliedSeconds) setBoomerangSeconds(appliedSeconds);
   }, [appliedSeconds]);
+  const reviewSent = reviewSentFor.includes(cardId.trim());
   const nextLabel =
     viewScreen === "confirm"
       ? "Use This Image"
@@ -817,7 +826,9 @@ export function LeoUiPage() {
                 : viewScreen === "symbols"
                   ? "Create Game"
                   : viewScreen === "created"
-                    ? "Try Motion Card"
+                    ? reviewSent
+                      ? "Sent for Review"
+                      : "Try Motion Card"
                     : "Next";
 
   useEffect(() => {
@@ -4921,23 +4932,40 @@ export function LeoUiPage() {
     });
   }
 
-  /** Check: accept card, kick publish pipeline, go to that model's Models page. */
-  function acceptTryMotionCard() {
+  function modelsHref() {
+    const girl = modelId.trim() || fieldsRef.current.modelId.trim();
+    return girl ? `/dashboard/models?model=${encodeURIComponent(girl)}` : "/dashboard/models";
+  }
+
+  /** Check: publish the card, then go to that model's Models page — only if it worked. */
+  async function acceptTryMotionCard() {
+    if (publishingRef.current) return;
     const id = cardId.trim() || fieldsRef.current.cardId.trim();
     const girl = modelId.trim() || fieldsRef.current.modelId.trim();
+    const next = modelsHref();
+
     if (id) {
-      void finishAndPublishCard(id, {
+      publishingRef.current = true;
+      const publish = finishAndPublishCard(id, {
         ...fieldsRef.current,
         cardId: id,
         modelId: girl || fieldsRef.current.modelId,
-      }).catch((caught) => {
-        console.error(errorText(caught));
       });
+      gooeyToast.promise(publish, {
+        loading: "Publishing your card…",
+        success: "Card published",
+        error: (caught) => errorText(caught),
+        showTimestamp: false,
+        sound: false,
+      });
+      try {
+        await publish;
+      } catch {
+        // The toast above shows the failure; stay on this page so Leo can retry Check.
+        publishingRef.current = false;
+        return;
+      }
     }
-
-    const next = girl
-      ? `/dashboard/models?model=${encodeURIComponent(girl)}`
-      : "/dashboard/models";
     // Hard navigate so we leave /leo-ui cleanly and Models reads ?model=.
     window.location.assign(next);
   }
@@ -5004,6 +5032,84 @@ export function LeoUiPage() {
 
   function savePromptDialog() {
     closePromptDialog(() => setPicturePromptExtra(promptDraft.trim()));
+  }
+
+  function openFeedbackDialog() {
+    const dialog = feedbackDialogRef.current;
+    if (!dialog || feedbackDialogBusyRef.current) return;
+    setFeedbackDraft("");
+    setError("");
+    dialog.showModal();
+    const panel = dialog.querySelector<HTMLElement>(".leo-ui__prompt-dialog-panel");
+    requestAnimationFrame(() => dialog.classList.add("is-open"));
+    if (!panel || preferReducedMotion()) return;
+    gsap.killTweensOf(panel);
+    gsap.fromTo(
+      panel,
+      { y: 56, opacity: 0, filter: "blur(14px)" },
+      { y: 0, opacity: 1, filter: "blur(0px)", duration: 0.42, ease: "power3.out", overwrite: true },
+    );
+  }
+
+  function closeFeedbackDialog(after?: () => void) {
+    const dialog = feedbackDialogRef.current;
+    if (!dialog?.open || feedbackDialogBusyRef.current) {
+      after?.();
+      return;
+    }
+    const panel = dialog.querySelector<HTMLElement>(".leo-ui__prompt-dialog-panel");
+    const finish = () => {
+      feedbackDialogBusyRef.current = false;
+      dialog.classList.remove("is-open");
+      gsap.set(panel, { clearProps: "transform,opacity,filter" });
+      dialog.close();
+      after?.();
+    };
+    dialog.classList.remove("is-open");
+    if (!panel || preferReducedMotion()) {
+      finish();
+      return;
+    }
+    feedbackDialogBusyRef.current = true;
+    gsap.killTweensOf(panel);
+    gsap.to(panel, {
+      y: 56,
+      opacity: 0,
+      filter: "blur(14px)",
+      duration: 0.32,
+      ease: "power2.in",
+      overwrite: true,
+      onComplete: finish,
+    });
+  }
+
+  async function sendFeedback() {
+    const message = feedbackDraft.trim();
+    const id = cardId.trim() || fieldsRef.current.cardId.trim();
+    if (!message) {
+      setError("Tell us what's wrong first.");
+      return;
+    }
+    if (!id) {
+      setError("Missing card.");
+      return;
+    }
+    setFeedbackSending(true);
+    setError("");
+    try {
+      await api(`/api/video-flow/${encodeURIComponent(id)}/feedback`, {
+        method: "POST",
+        body: JSON.stringify({ message }),
+      });
+      setReviewSentFor((sent) => (sent.includes(id) ? sent : [...sent, id]));
+      closeFeedbackDialog(() => {
+        gooeyToast.success("Thanks — feedback sent", { showTimestamp: false, sound: false });
+      });
+    } catch (caught) {
+      setError(errorText(caught));
+    } finally {
+      setFeedbackSending(false);
+    }
   }
 
   function openRetryModelDialog(role: GenerationModelRole) {
@@ -5808,7 +5914,8 @@ export function LeoUiPage() {
     (screen === "boomerang" && (boomerangBusy || !dressClip)) ||
     (screen === "meshing" && !canLeaveMeshing) ||
     (screen === "mask" && !canApproveMesh) ||
-    (screen === "symbols" && !canLeaveSymbols);
+    (screen === "symbols" && !canLeaveSymbols) ||
+    (screen === "created" && reviewSent);
 
   // Status / busy copy → toast under the header (replaces inline leo-ui__busy).
   useEffect(() => {
@@ -7264,7 +7371,19 @@ export function LeoUiPage() {
 
             {viewScreen === "created" ? (
               <>
-                <h1 className="leo-ui__title">Game Created!</h1>
+                <div className="leo-ui__title-row">
+                  <h1 className="leo-ui__title">Game Created!</h1>
+                  {reviewSent ? (
+                    <button
+                      type="button"
+                      className="leo-ui__clear leo-ui__title-close"
+                      aria-label="Close and go to the dashboard"
+                      onClick={() => window.location.assign(modelsHref())}
+                    >
+                      ×
+                    </button>
+                  ) : null}
+                </div>
                 <p className="leo-ui__sub">
                   Give it a go by tapping the video below to start.
                 </p>
@@ -7284,6 +7403,13 @@ export function LeoUiPage() {
                       playsInline
                     />
                   ) : null}
+                </button>
+                <button
+                  type="button"
+                  className="leo-ui__feedback-link"
+                  onClick={openFeedbackDialog}
+                >
+                  Not Happy? Let us know why.
                 </button>
               </>
             ) : null}
@@ -7568,6 +7694,60 @@ export function LeoUiPage() {
               >
                 <span className="leo-cta-css__title-row">
                   <span className="leo-cta-css__label">Save</span>
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </dialog>
+
+      <dialog
+        ref={feedbackDialogRef}
+        className="leo-ui__prompt-dialog"
+        aria-labelledby="leo-feedback-title"
+        onCancel={(e) => {
+          e.preventDefault();
+          closeFeedbackDialog();
+        }}
+      >
+        <div className="leo-ui__prompt-dialog-panel">
+          <button
+            type="button"
+            className="leo-ui__clear leo-ui__prompt-dialog-close"
+            aria-label="Close"
+            onClick={() => closeFeedbackDialog()}
+          >
+            ×
+          </button>
+          <h2 id="leo-feedback-title" className="leo-ui__prompt-dialog-title">
+            Not Happy?
+          </h2>
+          <p className="leo-ui__prompt-dialog-sub">Tell us what's wrong with this game.</p>
+          <textarea
+            className="leo-ui__prompt-dialog-input"
+            value={feedbackDraft}
+            onChange={(e) => setFeedbackDraft(e.target.value)}
+            rows={5}
+            maxLength={2000}
+            placeholder="e.g. the symbols are hard to see, the mesh slips on the arm…"
+          />
+          <div className="leo-ui__prompt-dialog-actions">
+            <button
+              type="button"
+              className="leo-ui__btn leo-ui__btn--back"
+              onClick={() => closeFeedbackDialog()}
+            >
+              Cancel
+            </button>
+            <div className="leo-cta-css-wrap leo-cta-css-wrap--fill">
+              <button
+                type="button"
+                className="leo-cta-css leo-cta-css--fill"
+                disabled={feedbackSending || !feedbackDraft.trim()}
+                onClick={() => void sendFeedback()}
+              >
+                <span className="leo-cta-css__title-row">
+                  <span className="leo-cta-css__label">Send for Review</span>
                 </span>
               </button>
             </div>

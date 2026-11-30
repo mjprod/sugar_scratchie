@@ -30,14 +30,15 @@ type LiteFlowState = {
  */
 export function meshFinished(state: {
   steps: { mesh?: { status: string; artifacts: string[] } };
-  timings?: { steps?: { mesh?: { ended_at?: number } } };
+  timings?: { steps?: { mesh?: { ended_at?: number }; compress?: { ended_at?: number } } };
 }): boolean {
   const mesh = state.steps.mesh;
   if (!mesh) return false;
-  return (
-    mesh.status === "approved" ||
-    (Boolean(state.timings?.steps?.mesh?.ended_at) && mesh.artifacts.length > 0)
-  );
+  if (mesh.status === "approved") return true;
+  const meshEnd = state.timings?.steps?.mesh?.ended_at;
+  const compressEnd = state.timings?.steps?.compress?.ended_at ?? 0;
+  // A mesh tracked before the latest compress is stale (wrong delivery clip).
+  return Boolean(meshEnd) && meshEnd! >= compressEnd && mesh.artifacts.length > 0;
 }
 
 /** Finalize delivery, then track once — Mask/Symbols edit that lattice. */
@@ -48,7 +49,7 @@ type MeshPrefixStep = (typeof MESH_PREFIX_STEPS)[number];
 type FinishStep = (typeof FINISH_STEPS)[number];
 
 /** Survives leaving /leo-ui so publish can finish after navigating to Models. */
-const running = new Set<string>();
+const running = new Map<string, Promise<void>>();
 /** In-page mesh prefix (boomerang → card → mesh) — separate from background publish. */
 const meshPrefixRunning = new Set<string>();
 
@@ -84,6 +85,8 @@ async function placeSymbols(cardId: string): Promise<LiteFlowState> {
     await sleep(1000);
   }
   if (!mesh) throw new Error("Mesh not ready for symbols.");
+  // Hand-placed points win: only approve them, never overwrite with a random set.
+  if (mesh.symbolPoints?.length === SYMBOL_POINT_COUNT) return approveStep(cardId, "symbols");
   const points = randomSymbolPoints(
     sampleTrackedMesh(mesh, 0),
     SYMBOL_POINT_COUNT,
@@ -119,7 +122,7 @@ async function enqueueStep(
  * Enqueuing again would run the step twice — the second run republishes the mesh and
  * keeps the card "busy" long after the first finished.
  */
-async function stepInFlight(cardId: string, step: FinishStep): Promise<boolean> {
+async function stepInFlight(cardId: string, step: VideoFlowStepKey): Promise<boolean> {
   const { jobs } = await api<{
     jobs: { kind: string; status: string; command: string[] }[];
   }>("/api/jobs");
@@ -130,6 +133,21 @@ async function stepInFlight(cardId: string, step: FinishStep): Promise<boolean> 
       job.command[2] === cardId &&
       (job.status === "queued" || job.status === "running"),
   );
+}
+
+/**
+ * Approve a review step only once its job is done. `/state` skips ffprobe, so a clip
+ * ffmpeg is still writing can already look like "review".
+ */
+async function approveWhenIdle(
+  cardId: string,
+  step: VideoFlowStepKey,
+): Promise<LiteFlowState> {
+  for (let i = 0; i < 180; i += 1) {
+    if (!(await stepInFlight(cardId, step))) return approveStep(cardId, step);
+    await sleep(2000);
+  }
+  throw new Error(`Timed out waiting for ${step} to finish.`);
 }
 
 /**
@@ -169,7 +187,7 @@ export async function runThroughMesh(
 
     for (const step of ["picture", "background", "dress"] as const) {
       if (state.steps[step]?.status === "review") {
-        state = await approveStep(id, step);
+        state = await approveWhenIdle(id, step);
         opts?.onState?.(state);
       }
     }
@@ -209,7 +227,7 @@ async function waitApproved(
     if (returnWhenMeshFinished && step === "mesh" && meshFinished(state)) return state;
     if (status === "review") {
       // Finish steps shouldn't review, but clear the gate if they do.
-      return approveStep(cardId, step);
+      return approveWhenIdle(cardId, step);
     }
     await sleep(2000);
   }
@@ -225,10 +243,12 @@ export function finishAndPublishCard(
   fields: LiteDraftInput,
 ): Promise<void> {
   const id = cardId.trim();
-  if (!id || running.has(id)) return Promise.resolve();
-  running.add(id);
+  if (!id) return Promise.resolve();
+  // Already publishing: hand back that run so callers wait for the real result.
+  const inFlight = running.get(id);
+  if (inFlight) return inFlight;
 
-  return (async () => {
+  const run = (async () => {
     try {
       await api(`/api/video-flow/${encodeURIComponent(id)}/draft`, {
         method: "POST",
@@ -241,7 +261,7 @@ export function finishAndPublishCard(
       // Unlock the finish chain if dress/background are still sitting in review.
       for (const step of ["picture", "background", "dress"] as const) {
         if (state.steps[step]?.status === "review") {
-          state = await approveStep(id, step);
+          state = await approveWhenIdle(id, step);
         }
       }
 
@@ -262,4 +282,6 @@ export function finishAndPublishCard(
       running.delete(id);
     }
   })();
+  running.set(id, run);
+  return run;
 }

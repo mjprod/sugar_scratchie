@@ -230,7 +230,6 @@ def test_boomerang_apply_and_undo(card_id, published_card):
     work = published_card["work"]
     cards_dir = published_card["cards_dir"]
     mesh = published_card["mesh"]
-    original_mesh = published_card["original_mesh"]
 
     flow = video_flow.apply_boomerang_step(card_id, card_label="Test", seconds=2)
 
@@ -238,18 +237,16 @@ def test_boomerang_apply_and_undo(card_id, published_card):
     assert flow["boomerang"]["frames_after"] == 2 * forward - 1
     assert flow["boomerang"]["mesh_mirrored"] is True
     assert probe_video_timing(cards_dir / card_id / "foreground.mp4")["frames"] == 2 * forward - 1
-    mirrored = json.loads(mesh.read_text())
-    assert len(mirrored["frames"]) == 2 * forward - 1
-    assert mirrored["frames"][-1]["verts"] == mirrored["frames"][0]["verts"]
-    assert mirrored["symbolPoints"] == original_mesh["symbolPoints"]
-    candidate = json.loads(video_flow.mesh_candidate_path(work, "blend").read_text())
-    assert len(candidate["frames"]) == 2 * forward - 1
     approved = read_state(work)["approved"]
-    # Compress cleared; mesh/symbols drop with it (they depend on delivery).
+    # Compress is invalidated, so the stale mesh (file, candidates, timing) goes with it
+    # and the next run must re-track the new delivery clip.
     assert "compress" not in approved
     assert "mesh" not in approved
     assert "symbols" not in approved
     assert "card" in approved
+    assert not mesh.exists()
+    assert not video_flow.mesh_candidate_path(work, "blend").exists()
+    assert "mesh" not in video_flow.read_timings(work)["steps"]
 
     # Re-running starts from the originals instead of stacking boomerangs.
     video_flow.apply_boomerang_step(card_id, card_label="Test", seconds=1)
@@ -259,7 +256,7 @@ def test_boomerang_apply_and_undo(card_id, published_card):
 
     assert flow["boomerang"] is None
     assert probe_video_timing(cards_dir / card_id / "background.mp4")["frames"] == SOURCE_SECONDS * FPS
-    assert json.loads(mesh.read_text())["frames"] == original_mesh["frames"]
+    assert not mesh.exists()
     assert not (work / "background-pre-boomerang.mp4").exists()
     assert not (work / "mesh-pre-boomerang.json").exists()
 
@@ -359,3 +356,15 @@ def test_existing_boomerang_cut_survives_flow_state(card_id):
     assert flow["boomerang"]["frames_after"] == 2 * forward - 1
     assert flow["steps"]["boomerang"]["status"] == "review"
     assert flow["steps"]["card"]["status"] == "locked"
+
+
+def test_state_poll_does_not_review_partial_clip(card_id):
+    """probe_videos=False must not promote a half-written mp4 to review."""
+    work = work_dir(card_id)
+    (work / "background-raw.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42")  # no moov yet
+    write_state(work, {"approved": ["picture"]})
+
+    flow = video_flow.flow_state(card_id, probe_videos=False)
+
+    assert flow["steps"]["background"]["status"] == "ready"
+    assert flow["steps"]["background"]["artifacts"] == []
