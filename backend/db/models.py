@@ -204,7 +204,10 @@ class Theme(Base):
     """Admin catalog of motion-card / photo-scratch themes (metadata only; intros stay on disk)."""
 
     __tablename__ = "themes"
-    __table_args__ = (Index("themes_sort_order_idx", "sort_order"),)
+    __table_args__ = (
+        Index("themes_sort_order_idx", "sort_order"),
+        CheckConstraint("bubble_mode IN ('reuse', 'own')", name="themes_bubble_mode_chk"),
+    )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     label: Mapped[str] = mapped_column(Text, nullable=False)
@@ -215,6 +218,12 @@ class Theme(Base):
     card_overlay_color_end: Mapped[str | None] = mapped_column(Text, nullable=True)
     card_light_color_1: Mapped[str | None] = mapped_column(Text, nullable=True)
     card_light_color_2: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # reuse: play bubble_group_id, or the live season pack when that is null.
+    # own: play files under public/themes/{id}/bubbles, falling back per slot.
+    bubble_mode: Mapped[str] = mapped_column(Text, nullable=False, default="reuse", server_default=text("'reuse'"))
+    bubble_group_id: Mapped[str | None] = mapped_column(
+        Text, ForeignKey("symbol_groups.id", ondelete="SET NULL"), nullable=True
+    )
 
 
 class ThemeSession(Base):
@@ -228,6 +237,10 @@ class ThemeSession(Base):
     acronym: Mapped[str | None] = mapped_column(Text, nullable=True)
     starts_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Symbol pack shown while this season is live. NULL follows the game default pack.
+    symbol_group_id: Mapped[str | None] = mapped_column(
+        Text, ForeignKey("symbol_groups.id", ondelete="SET NULL"), nullable=True
+    )
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)

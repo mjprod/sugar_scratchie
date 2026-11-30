@@ -1,5 +1,6 @@
+import { DotLottieReact } from "@lottiefiles/dotlottie-react";
 import { Volume2, VolumeX } from "lucide-react";
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   GarmentGLRenderer,
   MAX_PIXEL_RATIO,
@@ -17,27 +18,26 @@ import {
   type GameSession,
 } from "./game/gameSession";
 import {
-  applyBodyFindHits,
   buildBodySymbols,
   buildTopSymbols,
-  claimNextTopSlot,
+  clickColorSequence,
+  EMPTY_COLOR_SEQUENCE,
   loadSymbolTypes,
-  matchedTopSlots,
-  resolveMatchGame,
+  outcomeForColorSets,
+  photoHuntSymbolCount,
+  tripleBubbleColors,
   SYMBOL_TYPE_COUNT,
-  TOP_SYMBOL_COUNT,
+  type ColorSequence,
   type MatchGameOutcome,
 } from "./game/matchGame";
 import {
   isCountdownSoundUnlocked,
-  TOP_BAR_DOCK_MS,
   unlockCountdownSound,
 } from "./game/InitialCountdown";
 import {
   resolveStageCoachPhase,
   StageCoachHint,
 } from "./game/StageCoachHint";
-import { TopSymbolBar, TOP_BAR_SHOWCASE_MS, type TopBarPhase } from "./game/TopSymbolBar";
 import {
   CANVAS_HEIGHT,
   CANVAS_WIDTH,
@@ -52,6 +52,8 @@ import {
 } from "./meshGeometry";
 import { playThemeIntro, releaseMediaElement } from "./shared/media";
 import { fetchCatalogPhotoCards, type CatalogPhotoCard } from "./shared/catalog";
+import type { BubbleSlotInfo } from "./shared/symbols";
+import { fetchThemeCatalog } from "./shared/themes";
 import { useDeviceParallax, type ParallaxState } from "./useDeviceParallax";
 
 const BACK_LAYER_SRC = "/photo-scratch/background.jpg";
@@ -121,23 +123,37 @@ const SYMBOL_SCRATCH_REVEAL_THRESHOLD = 0.55;
 /** Lottie backing store matches the CSS marker so the find-bounce doesn't
  * upscale a soft 42px canvas. */
 const BODY_SYMBOL_ICON_PX = 44;
+/** Three copies of one symbol share a color. One or two copies stay plain. */
+const PLAIN_BUBBLE_SLOT = "bubble";
+/** Played on a successful tap once that file is in the bubble set. */
+const AFTER_CLICK_SLOT = "after_click";
+/** Played on a tap that is not the color in play. */
+const POP_ERROR_SLOT = "pop_error";
+const POP_ERROR_MS = 900;
 
-type FlyingMatch = {
-  id: number;
-  typeId: number;
-  fromX: number;
-  fromY: number;
-  toX: number;
-  toY: number;
-  midX: number;
-  midY: number;
-  delayMs: number;
-  bodyIndex: number;
-  topSlot: number;
-};
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
 
-const MATCH_FLIGHT_DURATION_MS = 1250;
-const MATCH_FLIGHT_STAGGER_MS = 90;
+function bubbleSlotSrc(
+  slots: readonly BubbleSlotInfo[],
+  slot: string,
+): string | null {
+  const found = slots.find((entry) => entry.slot === slot && entry.ready && entry.src);
+  return found?.src ?? null;
+}
+
+/** A set of three uses its color. One or two copies use the plain bubble. */
+function findBubbleSrc(
+  slots: readonly BubbleSlotInfo[],
+  colorSlot: string | undefined,
+): string | null {
+  if (colorSlot) return bubbleSlotSrc(slots, colorSlot) ?? bubbleSlotSrc(slots, PLAIN_BUBBLE_SLOT);
+  return bubbleSlotSrc(slots, PLAIN_BUBBLE_SLOT);
+}
 
 function clamp(value: number, lo: number, hi: number) {
   return value < lo ? lo : value > hi ? hi : value;
@@ -301,22 +317,18 @@ function playMatchFindSound(
   scheduleTone(ctx, t + 0.11, 1174.66, 0.14, 0.12, "sine");
 }
 
-/** Per newly revealed body icon: ding only when it claims a top-bar slot. */
+/** Ding when a revealed symbol is one of a colored set of three. */
 function playBodyFindSounds(
   state: SymbolAudioState,
-  top: number[],
-  body: number[],
-  revealedBefore: readonly boolean[],
+  colors: ReadonlyMap<number, string>,
+  body: readonly number[],
   newlyRevealed: readonly number[],
   enabled: boolean,
 ) {
   if (!enabled || newlyRevealed.length === 0) return;
-  const revealed = revealedBefore.slice();
   newlyRevealed.forEach((index, i) => {
-    const before = matchedTopSlots(top, body, revealed).filter(Boolean).length;
-    revealed[index] = true;
-    const after = matchedTopSlots(top, body, revealed).filter(Boolean).length;
-    if (after > before) {
+    const typeId = body[index];
+    if (typeId !== undefined && colors.has(typeId)) {
       playMatchFindSound(state, true, i * 0.07);
     }
   });
@@ -842,14 +854,14 @@ export function PhotoScratchTest() {
   const [topSymbols, setTopSymbols] = useState(() => buildTopSymbols("photo"));
   const topSymbolsRef = useRef(topSymbols);
   topSymbolsRef.current = topSymbols;
-  const [topBarPhase, setTopBarPhase] = useState<TopBarPhase>("center");
-  const topBarPhaseRef = useRef(topBarPhase);
-  topBarPhaseRef.current = topBarPhase;
-  const [topBarRound, setTopBarRound] = useState(0);
-  const [introGateActive, setIntroGateActive] = useState(false);
-  const introGateActiveRef = useRef(introGateActive);
-  introGateActiveRef.current = introGateActive;
-  const introDockTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [matchBubbleColors, setMatchBubbleColors] = useState<ReadonlyMap<number, string>>(
+    () => new Map(),
+  );
+  const matchBubbleColorsRef = useRef(matchBubbleColors);
+  matchBubbleColorsRef.current = matchBubbleColors;
+  const [colorSequence, setColorSequence] = useState<ColorSequence>(EMPTY_COLOR_SEQUENCE);
+  const colorSequenceRef = useRef(colorSequence);
+  colorSequenceRef.current = colorSequence;
   const [matchOutcome, setMatchOutcome] = useState<MatchGameOutcome | null>(
     null,
   );
@@ -858,23 +870,27 @@ export function PhotoScratchTest() {
   const [bodyRevealed, setBodyRevealed] = useState<boolean[]>(() =>
     Array.from({ length: PHOTO_SYMBOL_POINT_COUNT }, () => false),
   );
+  const [clickedBubbles, setClickedBubbles] = useState<boolean[]>(() =>
+    Array.from({ length: PHOTO_SYMBOL_POINT_COUNT }, () => false),
+  );
+  const clickedBubblesRef = useRef(clickedBubbles);
+  clickedBubblesRef.current = clickedBubbles;
+  const [wrongBubbles, setWrongBubbles] = useState<boolean[]>(() =>
+    Array.from({ length: PHOTO_SYMBOL_POINT_COUNT }, () => false),
+  );
+  const wrongBubblesRef = useRef(wrongBubbles);
+  wrongBubblesRef.current = wrongBubbles;
+  const [popError, setPopError] = useState<{ index: number; token: number } | null>(null);
+  const popErrorTimerRef = useRef<number | null>(null);
   const [bodyFindHits, setBodyFindHits] = useState<boolean[]>(() =>
     Array.from({ length: PHOTO_SYMBOL_POINT_COUNT }, () => false),
   );
   const bodyFindHitsRef = useRef(bodyFindHits);
   bodyFindHitsRef.current = bodyFindHits;
-  const [litTopSlots, setLitTopSlots] = useState<boolean[]>(() =>
-    Array.from({ length: TOP_SYMBOL_COUNT }, () => false),
-  );
-  const [flyingMatches, setFlyingMatches] = useState<FlyingMatch[]>([]);
-  const claimedTopSlotsRef = useRef<boolean[]>(
-    Array.from({ length: TOP_SYMBOL_COUNT }, () => false),
-  );
-  const topBarSlotElsRef = useRef<(HTMLDivElement | null)[]>(
-    Array.from({ length: TOP_SYMBOL_COUNT }, () => null),
-  );
-  const matchFlightIdRef = useRef(0);
   const [hasBodySymbols, setHasBodySymbols] = useState(false);
+  /** Points on the loaded mesh that this round actually hunts. 0 = no hunt. */
+  const [huntTotal, setHuntTotal] = useState(0);
+  const huntTotalRef = useRef(0);
   const [soundEnabled, setSoundEnabled] = useState(loadSoundEnabled);
   const soundEnabledRef = useRef(soundEnabled);
   soundEnabledRef.current = soundEnabled;
@@ -917,6 +933,9 @@ export function PhotoScratchTest() {
   const pendingIntroEntryRef = useRef<{
     entry: PhotoScratchCardEntry | undefined;
   } | null>(null);
+  const [themeBubbles, setThemeBubbles] = useState<ReadonlyMap<string, BubbleSlotInfo[]>>(
+    () => new Map(),
+  );
 
   function trackObjectUrl(url: string) {
     objectUrlsRef.current.push(url);
@@ -939,20 +958,15 @@ export function PhotoScratchTest() {
     }
   }
 
-  function clearIntroDockTimer() {
-    if (introDockTimerRef.current !== null) {
-      window.clearTimeout(introDockTimerRef.current);
-      introDockTimerRef.current = null;
-    }
+  function photoHuntComplete(found: number) {
+    const total = huntTotalRef.current;
+    return total > 0 && found >= total;
   }
 
   function isBodyScratchLocked() {
     if (!entryReadyRef.current) return true;
     if (introActiveRef.current) return true;
-    return (
-      hasBodySymbolsRef.current &&
-      (topBarPhaseRef.current === "center" || introGateActiveRef.current)
-    );
+    return false;
   }
 
   function onMatchEntryTap() {
@@ -1009,29 +1023,31 @@ export function PhotoScratchTest() {
   }
 
   function resetMatchRound() {
-    clearIntroDockTimer();
+    const symbols = buildBodySymbols(
+      "photo",
+      huntTotalRef.current > 0
+        ? huntTotalRef.current
+        : PHOTO_SYMBOL_POINT_COUNT,
+    );
+    sessionSymbolsRef.current = symbols;
+    setSessionSymbols(symbols);
+    const colors = tripleBubbleColors(symbols);
+    matchBubbleColorsRef.current = colors;
+    setMatchBubbleColors(colors);
+    colorSequenceRef.current = EMPTY_COLOR_SEQUENCE;
+    setColorSequence(EMPTY_COLOR_SEQUENCE);
+    if (popErrorTimerRef.current !== null) {
+      window.clearTimeout(popErrorTimerRef.current);
+      popErrorTimerRef.current = null;
+    }
+    setPopError(null);
+    const blankBubbles = Array.from({ length: PHOTO_SYMBOL_POINT_COUNT }, () => false);
+    clickedBubblesRef.current = blankBubbles;
+    setClickedBubbles(blankBubbles);
+    wrongBubblesRef.current = blankBubbles.slice();
+    setWrongBubbles(blankBubbles.slice());
     setTopSymbols(buildTopSymbols("photo"));
-    setTopBarPhase("center");
-    topBarPhaseRef.current = "center";
-    setIntroGateActive(false);
-    introGateActiveRef.current = false;
-    setTopBarRound((n) => n + 1);
-    setSessionSymbols(buildBodySymbols("photo"));
     setMatchOutcome(null);
-  }
-
-  function onTopBarAllRevealed() {
-    setTopBarPhase("docked");
-    topBarPhaseRef.current = "docked";
-    setIntroGateActive(true);
-    introGateActiveRef.current = true;
-    clearIntroDockTimer();
-    // Photo scratch has no 3-2-1 — unlock body play after the bar docks.
-    introDockTimerRef.current = window.setTimeout(() => {
-      introDockTimerRef.current = null;
-      setIntroGateActive(false);
-      introGateActiveRef.current = false;
-    }, TOP_BAR_DOCK_MS);
   }
 
   function applyMesh(mesh: TrackedMesh) {
@@ -1051,6 +1067,10 @@ export function PhotoScratchTest() {
     autoPathProgressRef.current = 0;
     claimedRef.current = false;
     setClaimed(false);
+    const huntCount = photoHuntSymbolCount(mesh.symbolPoints?.length ?? 0);
+    huntTotalRef.current = huntCount;
+    setHuntTotal(huntCount);
+    hasBodySymbolsRef.current = huntCount > 0;
     resetGameOutcome();
     resetMatchRound();
     setRevealedSymbols(0);
@@ -1060,13 +1080,7 @@ export function PhotoScratchTest() {
       { length: PHOTO_SYMBOL_POINT_COUNT },
       () => false,
     );
-    setLitTopSlots(Array.from({ length: TOP_SYMBOL_COUNT }, () => false));
-    claimedTopSlotsRef.current = Array.from(
-      { length: TOP_SYMBOL_COUNT },
-      () => false,
-    );
-    setFlyingMatches([]);
-    setHasBodySymbols(mesh.symbolPoints?.length === PHOTO_SYMBOL_POINT_COUNT);
+    setHasBodySymbols(huntCount > 0);
     setAutoScratch((current) =>
       current.enabled ? { ...current, enabled: false } : current,
     );
@@ -1324,7 +1338,7 @@ export function PhotoScratchTest() {
       const autoSettings = autoScratchRef.current;
       const huntComplete =
         !hasBodySymbolsRef.current ||
-        revealedSymbolsRef.current >= PHOTO_SYMBOL_POINT_COUNT;
+        photoHuntComplete(revealedSymbolsRef.current);
       if (
         autoSettings.enabled &&
         huntComplete &&
@@ -1421,7 +1435,7 @@ export function PhotoScratchTest() {
       const autoMode = autoScratchRef.current.enabled;
       const canClaim =
         !hasBodySymbolsRef.current ||
-        revealedSymbolsRef.current >= PHOTO_SYMBOL_POINT_COUNT;
+        photoHuntComplete(revealedSymbolsRef.current);
       const hideClothes =
         claimedRef.current ||
         (canClaim &&
@@ -1453,16 +1467,16 @@ export function PhotoScratchTest() {
       const stage = stageRef.current;
       if (
         bodyPoints &&
-        bodyPoints.length === PHOTO_SYMBOL_POINT_COUNT &&
+        photoHuntSymbolCount(bodyPoints.length) > 0 &&
         sample &&
         stage
       ) {
         const frontCam = fgRenderer.getFrontPresentCamera();
-        for (let index = 0; index < PHOTO_SYMBOL_POINT_COUNT; index += 1) {
+        for (let index = 0; index < bodyPoints.length; index += 1) {
           const marker = bodyMarkerRefs.current[index];
           if (!marker) continue;
           const revealed = revealedPointsRef.current[index];
-          const visible = revealed && !bodyFindHitsRef.current[index];
+          const visible = Boolean(revealed);
           const world = sampleMeshUvToWorld(
             sample,
             bodyPoints[index].u,
@@ -1553,7 +1567,7 @@ export function PhotoScratchTest() {
     }
 
     const bodyPoints = trackedMeshRef.current?.symbolPoints;
-    if (bodyPoints && bodyPoints.length === PHOTO_SYMBOL_POINT_COUNT) {
+    if (bodyPoints && photoHuntSymbolCount(bodyPoints.length) > 0) {
       const newlyRevealed: number[] = [];
       const revealedBefore = revealedPointsRef.current.slice();
       const renderer = fgRendererRef.current;
@@ -1581,27 +1595,14 @@ export function PhotoScratchTest() {
         revealedSymbolsRef.current = nextSymbolCount;
         setRevealedSymbols(nextSymbolCount);
         setBodyRevealed(revealedPointsRef.current.slice());
-        setBodyFindHits((prev) => {
-          const next = applyBodyFindHits(
-            topSymbolsRef.current,
-            sessionSymbolsRef.current,
-            revealedBefore,
-            newlyRevealed,
-            prev,
-          );
-          bodyFindHitsRef.current = next;
-          return next;
-        });
         playBodyFindSounds(
           symbolAudioRef.current,
-          topSymbolsRef.current,
+          matchBubbleColorsRef.current,
           sessionSymbolsRef.current,
-          revealedBefore,
           newlyRevealed,
           soundEnabledRef.current,
         );
-        spawnBodyMatchFlights(newlyRevealed);
-        if (nextSymbolCount >= PHOTO_SYMBOL_POINT_COUNT) {
+        if (nextSymbolCount >= bodyPoints.length) {
           beginFinishAutoScratch();
         }
       }
@@ -1609,7 +1610,7 @@ export function PhotoScratchTest() {
 
     const canClaim =
       !hasBodySymbolsRef.current ||
-      revealedSymbolsRef.current >= PHOTO_SYMBOL_POINT_COUNT;
+      photoHuntComplete(revealedSymbolsRef.current);
     if (
       canClaim &&
       isGarmentFullyRevealed(
@@ -1626,110 +1627,6 @@ export function PhotoScratchTest() {
     }
   }
   applyScratchAtUvRef.current = applyScratchAtUv;
-
-  function removeFlyingMatch(id: number) {
-    setFlyingMatches((current) => {
-      const coin = current.find((entry) => entry.id === id);
-      const rest = current.filter((entry) => entry.id !== id);
-      if (coin && coin.topSlot >= 0) {
-        const slot = coin.topSlot;
-        queueMicrotask(() => {
-          setLitTopSlots((prev) => {
-            if (prev[slot]) return prev;
-            const next = prev.slice();
-            next[slot] = true;
-            return next;
-          });
-        });
-      }
-      return rest;
-    });
-  }
-
-  function spawnBodyMatchFlights(newlyRevealed: readonly number[]) {
-    const stage = stageRef.current;
-    const sample = trackedSampleRef.current;
-    const bodyPoints = trackedMeshRef.current?.symbolPoints;
-    const fgCanvas = fgCanvasRef.current;
-    if (
-      !stage ||
-      !sample ||
-      !bodyPoints ||
-      !fgCanvas ||
-      newlyRevealed.length === 0
-    ) {
-      return;
-    }
-
-    const reduceMotion =
-      typeof window !== "undefined" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const stageRect = stage.getBoundingClientRect();
-    const frontCam = fgRendererRef.current?.getFrontPresentCamera() ?? {
-      x: 0,
-      y: 0,
-    };
-    const top = topSymbolsRef.current;
-    const body = sessionSymbolsRef.current;
-    const claimed = claimedTopSlotsRef.current.slice();
-    const coins: FlyingMatch[] = [];
-    let flightIndex = 0;
-
-    for (const bodyIndex of newlyRevealed) {
-      const typeId = body[bodyIndex];
-      if (typeId === undefined) continue;
-      const topSlot = claimNextTopSlot(top, typeId, claimed);
-      if (topSlot < 0) continue;
-      claimed[topSlot] = true;
-
-      if (reduceMotion) {
-        setLitTopSlots((prev) => {
-          if (prev[topSlot]) return prev;
-          const next = prev.slice();
-          next[topSlot] = true;
-          return next;
-        });
-        continue;
-      }
-
-      const point = bodyPoints[bodyIndex];
-      const world = sampleMeshUvToWorld(sample, point.u, point.v);
-      const from = worldPointToStage(world, fgCanvas, stage, frontCam);
-      const slotEl = topBarSlotElsRef.current[topSlot];
-      if (!slotEl) {
-        setLitTopSlots((prev) => {
-          if (prev[topSlot]) return prev;
-          const next = prev.slice();
-          next[topSlot] = true;
-          return next;
-        });
-        continue;
-      }
-
-      const slotRect = slotEl.getBoundingClientRect();
-      const toX = slotRect.left - stageRect.left + slotRect.width / 2;
-      const toY = slotRect.top - stageRect.top + slotRect.height / 2;
-      coins.push({
-        id: (matchFlightIdRef.current += 1),
-        typeId,
-        fromX: from.x,
-        fromY: from.y,
-        toX,
-        toY,
-        midX: from.x + (toX - from.x) * 0.28,
-        midY: Math.min(from.y - 28, toY + (from.y - toY) * 0.55) - 36,
-        delayMs: flightIndex * MATCH_FLIGHT_STAGGER_MS,
-        bodyIndex,
-        topSlot,
-      });
-      flightIndex += 1;
-    }
-
-    claimedTopSlotsRef.current = claimed;
-    if (coins.length > 0) {
-      setFlyingMatches((current) => [...current, ...coins]);
-    }
-  }
 
   function addScratch(clientX: number, clientY: number) {
     const point = getCanvasPoint(clientX, clientY);
@@ -1770,7 +1667,7 @@ export function PhotoScratchTest() {
       patch.enabled &&
       (isBodyScratchLocked() ||
         (hasBodySymbolsRef.current &&
-          revealedSymbolsRef.current < PHOTO_SYMBOL_POINT_COUNT))
+          !photoHuntComplete(revealedSymbolsRef.current)))
     ) {
       return;
     }
@@ -1804,17 +1701,18 @@ export function PhotoScratchTest() {
     }
     if (
       hasBodySymbolsRef.current &&
-      revealedSymbolsRef.current < PHOTO_SYMBOL_POINT_COUNT
+      !photoHuntComplete(revealedSymbolsRef.current)
     ) {
       return;
     }
+    if (gameResultPendingRef.current !== null) return;
     let outcome: GameResult;
     let match: MatchGameOutcome | null = null;
     if (hasBodySymbolsRef.current) {
-      match = resolveMatchGame(
-        topSymbolsRef.current,
-        sessionSymbolsRef.current,
-      );
+      const sets = matchBubbleColorsRef.current.size;
+      const done = colorSequenceRef.current.done.length;
+      if (sets > 0 && done < sets) return;
+      match = outcomeForColorSets(done);
       outcome = match.result;
     } else {
       const LEGACY_WIN_MATCH_COUNT = 3;
@@ -1841,21 +1739,6 @@ export function PhotoScratchTest() {
       soundEnabledRef.current,
     );
     clearGameResultTimer();
-    if (hasBodySymbolsRef.current) {
-      setTopBarPhase("showcase");
-      topBarPhaseRef.current = "showcase";
-      const reduceMotion =
-        typeof window !== "undefined" &&
-        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      const showcaseMs = reduceMotion
-        ? Math.min(advanceDelayMs, 600)
-        : Math.max(advanceDelayMs, TOP_BAR_SHOWCASE_MS);
-      gameResultTimerRef.current = window.setTimeout(() => {
-        gameResultTimerRef.current = null;
-        advanceAfterScratchRef.current();
-      }, showcaseMs);
-      return;
-    }
     gameResultTimerRef.current = window.setTimeout(() => {
       gameResultTimerRef.current = null;
       advanceAfterScratchRef.current();
@@ -1953,18 +1836,31 @@ export function PhotoScratchTest() {
       { length: PHOTO_SYMBOL_POINT_COUNT },
       () => false,
     );
-    setLitTopSlots(Array.from({ length: TOP_SYMBOL_COUNT }, () => false));
-    claimedTopSlotsRef.current = Array.from(
-      { length: TOP_SYMBOL_COUNT },
-      () => false,
-    );
-    setFlyingMatches([]);
     setAutoScratch((current) => ({ ...current, enabled: false }));
   }
 
   useEffect(() => () => {
     clearGameResultTimer();
-    clearIntroDockTimer();
+    if (popErrorTimerRef.current !== null) window.clearTimeout(popErrorTimerRef.current);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchThemeCatalog()
+      .then((catalog) => {
+        if (cancelled) return;
+        const next = new Map<string, BubbleSlotInfo[]>();
+        for (const theme of catalog.themes) {
+          if (theme.id && theme.bubbles?.length) next.set(theme.id, theme.bubbles);
+        }
+        setThemeBubbles(next);
+      })
+      .catch(() => {
+        // A missing catalog still lets the round play; finds fall back to the symbol icon.
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -2078,24 +1974,87 @@ export function PhotoScratchTest() {
     parallax.releaseFinger();
   }
 
+  function showPopError(index: number) {
+    if (popErrorTimerRef.current !== null) {
+      window.clearTimeout(popErrorTimerRef.current);
+    }
+    setPopError((current) => ({ index, token: (current?.token ?? 0) + 1 }));
+    popErrorTimerRef.current = window.setTimeout(() => {
+      popErrorTimerRef.current = null;
+      setPopError((current) => (current?.index === index ? null : current));
+    }, POP_ERROR_MS);
+  }
+
+  function lockWrongBubble(index: number) {
+    if (wrongBubblesRef.current[index]) return;
+    const next = wrongBubblesRef.current.slice();
+    next[index] = true;
+    wrongBubblesRef.current = next;
+    setWrongBubbles(next);
+    showPopError(index);
+  }
+
+  function onBubbleClick(index: number) {
+    if (wrongBubblesRef.current[index] || clickedBubblesRef.current[index]) return;
+    const body = sessionSymbolsRef.current;
+    const typeId = body[index];
+    const color = typeId === undefined ? undefined : matchBubbleColorsRef.current.get(typeId);
+    const sequence = colorSequenceRef.current;
+    const wrong =
+      typeId === undefined ||
+      color === undefined ||
+      sequence.done.includes(typeId) ||
+      (sequence.typeId !== null && sequence.typeId !== typeId);
+    if (wrong) {
+      // A colored copy is still required for its set. Pop error only.
+      // A transparent bubble is not part of a set, so it stays locked.
+      if (color === undefined) lockWrongBubble(index);
+      else showPopError(index);
+      return;
+    }
+    const next = clickColorSequence(
+      body,
+      matchBubbleColorsRef.current,
+      sequence,
+      index,
+    );
+    if (!next) {
+      if (color === undefined) lockWrongBubble(index);
+      else showPopError(index);
+      return;
+    }
+    const clicked = clickedBubblesRef.current.slice();
+    clicked[index] = true;
+    clickedBubblesRef.current = clicked;
+    setClickedBubbles(clicked);
+    const completed = next.done.length > sequence.done.length;
+    colorSequenceRef.current = next;
+    setColorSequence(next);
+    playMatchFindSound(symbolAudioRef.current, soundEnabledRef.current);
+    if (completed) tryResolveGameRef.current();
+  }
+
   const parallaxState = parallaxStateRef.current;
   const symbolsHuntComplete =
-    hasBodySymbols && revealedSymbols >= PHOTO_SYMBOL_POINT_COUNT;
+    hasBodySymbols && huntTotal > 0 && revealedSymbols >= huntTotal;
+  const setsLeft = matchBubbleColors.size - colorSequence.done.length;
   const stageCoachPhase = resolveStageCoachPhase({
     active:
       hasBodySymbols &&
       entryReady &&
       !introActive &&
-      !introGateActive &&
-      !gameResult,
-    topBarPhase,
+      !gameResult &&
+      !matchOutcome,
     found: revealedSymbols,
-    total: PHOTO_SYMBOL_POINT_COUNT,
+    total: huntTotal,
+    awaitingSequence: claimed && setsLeft > 0,
   });
   const autoScratchLocked =
-    introActive ||
-    (hasBodySymbols &&
-      (!symbolsHuntComplete || topBarPhase === "center" || introGateActive));
+    introActive || (hasBodySymbols && !symbolsHuntComplete);
+  const activeThemeId =
+    playlist.find((entry) => entry.id === selectedCardId)?.theme_id?.trim() ?? "";
+  const activeBubbles = themeBubbles.get(activeThemeId) ?? [];
+  const reducedMotion = prefersReducedMotion();
   const remainingCards = playlist.filter(
     (entry) => !completedCardIds.includes(entry.id),
   );
@@ -2377,7 +2336,7 @@ export function PhotoScratchTest() {
             <span className="photo-scratch-count">Marks: {scratchCount}</span>
             {hasBodySymbols ? (
               <span className="photo-scratch-count">
-                Symbols: {revealedSymbols}/{PHOTO_SYMBOL_POINT_COUNT}
+                Symbols: {revealedSymbols}/{huntTotal}
               </span>
             ) : null}
             {playlist.length > 0 ? (
@@ -2406,11 +2365,7 @@ export function PhotoScratchTest() {
             <legend>Auto scratch</legend>
             {autoScratchLocked ? (
               <p className="auto-scratch-hint">
-                {topBarPhase === "center"
-                  ? "Scratch the foil, then match symbols on her — auto scratch finishes the reveal."
-                  : introGateActive
-                    ? "Get ready — play starts when the top bar docks."
-                    : `Find all ${PHOTO_SYMBOL_POINT_COUNT} matches first — auto scratch finishes the reveal.`}
+                {`Find all ${huntTotal} matches first — auto scratch finishes the reveal.`}
               </p>
             ) : null}
             <label className="checkbox-label">
@@ -2473,11 +2428,7 @@ export function PhotoScratchTest() {
           ref={stageRef}
           className={`stage photo-scratch-stage${ready ? " is-ready" : ""}${isScratching ? " is-finger-dragging is-scratching" : ""}${showLayerBg ? "" : " is-bg-hidden"}${
             gameResult ? " is-game-over" : ""
-          }${topBarPhase === "showcase" ? " is-showcase-phase" : ""}${
-            hasBodySymbols && !introActive && topBarPhase === "center"
-              ? " is-bar-phase"
-              : ""
-          }${hasBodySymbols && introGateActive ? " is-countdown-phase" : ""}${introActive ? " is-intro-video-phase" : ""}`}
+          }${introActive ? " is-intro-video-phase" : ""}`}
         >
           {!entryReady ? (
             <div
@@ -2510,21 +2461,11 @@ export function PhotoScratchTest() {
               />
             </div>
           ) : null}
-          {hasBodySymbols ? (
-            <TopSymbolBar
-              symbols={topSymbols}
-              phase={topBarPhase}
-              roundKey={topBarRound}
-              matchedSlots={litTopSlots}
-              slotElsOutRef={topBarSlotElsRef}
-              onAllRevealed={onTopBarAllRevealed}
-            />
-          ) : null}
           <StageCoachHint
             key={stageCoachPhase}
             phase={stageCoachPhase}
             found={revealedSymbols}
-            total={PHOTO_SYMBOL_POINT_COUNT}
+            total={huntTotal}
           />
           <div
             className={`bg-drag-scale${isScratching ? " is-bg-blurred" : ""}`}
@@ -2563,64 +2504,87 @@ export function PhotoScratchTest() {
               onPointerCancel={onPointerUp}
             />
             {hasBodySymbols
-              ? sessionSymbols.map((typeId, index) => (
-                  <div
-                    key={`body-symbol-${index}`}
-                    ref={(el) => {
-                      bodyMarkerRefs.current[index] = el;
-                    }}
-                    className={`body-symbol-marker${
-                      bodyRevealed[index] && !bodyFindHits[index]
-                        ? " is-missed"
-                        : ""
-                    }`}
-                    style={{ display: "none" }}
-                  >
-                    {bodyRevealed[index] && !bodyFindHits[index] ? (
-                      <span className="body-symbol-icon">
-                        <GameSymbolIcon
-                          typeId={typeId}
-                          size={BODY_SYMBOL_ICON_PX}
-                          paused
+              ? sessionSymbols.map((typeId, index) => {
+                  const revealed = Boolean(bodyRevealed[index]);
+                  const color = revealed ? matchBubbleColors.get(typeId) : undefined;
+                  const bubbleSrc = revealed
+                    ? findBubbleSrc(activeBubbles, color)
+                    : null;
+                  const picked = Boolean(color && clickedBubbles[index]);
+                  const finished =
+                    color !== undefined && colorSequence.done.includes(typeId);
+                  const markerClass = [
+                    "body-symbol-marker",
+                    color ? "is-color" : revealed ? "is-plain" : "",
+                    picked ? "is-picked" : "",
+                    finished ? "is-done" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ");
+                  const afterSrc = bubbleSlotSrc(activeBubbles, AFTER_CLICK_SLOT);
+                  const popSrc = bubbleSlotSrc(activeBubbles, POP_ERROR_SLOT);
+                  const showPop = popError?.index === index && Boolean(popSrc) && !reducedMotion;
+                  const showAfter =
+                    Boolean(clickedBubbles[index] && afterSrc && !reducedMotion && !showPop);
+                  const overlaySrc = showPop ? popSrc : showAfter ? afterSrc : bubbleSrc;
+                  const bubbleFace =
+                    overlaySrc && !reducedMotion ? (
+                      <span className="body-symbol-bubble" aria-hidden="true">
+                        <DotLottieReact
+                          key={showPop ? `pop-${index}-${popError?.token}` : showAfter ? `after-${index}` : `bubble-${index}`}
+                          src={overlaySrc}
+                          autoplay
+                          loop={false}
+                          style={{ width: "100%", height: "100%" }}
                         />
                       </span>
-                    ) : null}
-                  </div>
-                ))
+                    ) : (
+                      <span
+                        className="bubble-ring"
+                        data-color={showPop ? "pop" : color ?? "plain"}
+                        aria-hidden="true"
+                      />
+                    );
+                  return (
+                    <div
+                      key={`body-symbol-${index}`}
+                      ref={(el) => {
+                        bodyMarkerRefs.current[index] = el;
+                      }}
+                      className={markerClass}
+                      style={{ display: "none" }}
+                    >
+                      {revealed ? (
+                        <span className="body-symbol-icon">
+                          <GameSymbolIcon
+                            typeId={typeId}
+                            size={BODY_SYMBOL_ICON_PX}
+                            paused
+                          />
+                        </span>
+                      ) : null}
+                      {claimed && revealed ? (
+                        <button
+                          type="button"
+                          className="bubble-hit"
+                          aria-disabled={
+                            clickedBubbles[index] || wrongBubbles[index] || undefined
+                          }
+                          aria-label={
+                            color
+                              ? `${color.charAt(0).toUpperCase()}${color.slice(1)} bubble`
+                              : "Transparent bubble"
+                          }
+                          onPointerDown={(event) => event.stopPropagation()}
+                          onClick={() => onBubbleClick(index)}
+                        >
+                          {bubbleFace}
+                        </button>
+                      ) : null}
+                    </div>
+                  );
+                })
               : null}
-            {flyingMatches.map((coin) => (
-              <div
-                key={coin.id}
-                className="flying-coin is-match-fly"
-                style={
-                  {
-                    "--coin-from-x": `${coin.fromX}px`,
-                    "--coin-from-y": `${coin.fromY}px`,
-                    "--coin-mid-x": `${coin.midX}px`,
-                    "--coin-mid-y": `${coin.midY}px`,
-                    "--coin-to-x": `${coin.toX}px`,
-                    "--coin-to-y": `${coin.toY}px`,
-                    animationDuration: `${MATCH_FLIGHT_DURATION_MS}ms`,
-                    animationDelay: `${coin.delayMs}ms`,
-                  } as CSSProperties
-                }
-                onAnimationEnd={(event) => {
-                  if (event.target !== event.currentTarget) return;
-                  removeFlyingMatch(coin.id);
-                }}
-                aria-hidden="true"
-              >
-                <span className="flying-coin-spin">
-                  <span
-                    className="flying-coin-plane flying-coin-plane--back"
-                    aria-hidden="true"
-                  />
-                  <span className="flying-coin-face flying-coin-plane flying-coin-plane--mid">
-                    <GameSymbolIcon typeId={coin.typeId} size={68} paused />
-                  </span>
-                </span>
-              </div>
-            ))}
           </div>
           <div className="mobile-sound-wrap">
             <button

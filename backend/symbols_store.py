@@ -11,10 +11,19 @@ from urllib.parse import quote
 
 from fastapi import HTTPException, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from backend.bubbles import (
+    BubbleSlotInfo,
+    copy_bubble_dir,
+    ensure_group_bubbles,
+    group_bubble_dir,
+    group_bubble_slots,
+    save_bubble_upload,
+)
 from backend.db.models import Symbol, SymbolGroup
+from backend.theme_sessions_store import running_symbol_group_id, set_default_season_symbol_group
 
 # Motion cards use slots 01-12; photo scratch uses all 16.
 SYMBOL_COUNT = 16
@@ -52,6 +61,7 @@ class SymbolGroupInfo(BaseModel):
     label: str
     is_default: bool = False
     sort_order: int = 0
+    bubbles: list[BubbleSlotInfo] = Field(default_factory=list)
 
 
 class SymbolInfo(BaseModel):
@@ -170,12 +180,16 @@ def _row_to_info(row: Symbol, lotties_dir: Path | None = None) -> SymbolInfo:
     )
 
 
-def _group_to_info(row: SymbolGroup) -> SymbolGroupInfo:
+def _group_to_info(row: SymbolGroup, lotties_dir: Path | None = None) -> SymbolGroupInfo:
+    bubbles: list[BubbleSlotInfo] = []
+    if lotties_dir is not None:
+        bubbles = group_bubble_slots(lotties_dir, row.id)
     return SymbolGroupInfo(
         id=row.id,
         label=row.label,
         is_default=bool(row.is_default),
         sort_order=int(row.sort_order),
+        bubbles=bubbles,
     )
 
 
@@ -215,6 +229,16 @@ def resolve_group_id(db: Session, group_id: str | None) -> str:
     if group_id is None or not group_id.strip():
         return get_default_group(db).id
     return _require_group(db, group_id.strip()).id
+
+
+def resolve_live_group_id(db: Session, group_id: str | None) -> str:
+    """Explicit group wins. Otherwise the running season's pack, then the game default."""
+    if group_id is not None and group_id.strip():
+        return resolve_group_id(db, group_id)
+    season_group = running_symbol_group_id(db)
+    if season_group is not None and db.get(SymbolGroup, season_group) is not None:
+        return season_group
+    return get_default_group(db).id
 
 
 def write_symbols_index(db: Session, lotties_dir: Path) -> list[SymbolInfo]:
@@ -347,6 +371,8 @@ def ensure_symbols_bootstrapped(db: Session, lotties_dir: Path) -> list[SymbolIn
     )
     legacy = _read_legacy_index(lotties_dir) if symbol_count == 0 and default_id == DEFAULT_GROUP_ID else {}
     _ensure_group_slots(db, lotties_dir, default_id, legacy=legacy)
+    for group_id in db.scalars(select(SymbolGroup.id)).all():
+        ensure_group_bubbles(lotties_dir, group_id)
     return write_symbols_index(db, lotties_dir)
 
 
@@ -356,7 +382,7 @@ def list_symbol_groups(db: Session, lotties_dir: Path) -> list[SymbolGroupInfo]:
     rows = db.scalars(
         select(SymbolGroup).order_by(SymbolGroup.sort_order, SymbolGroup.id)
     ).all()
-    return [_group_to_info(row) for row in rows]
+    return [_group_to_info(row, lotties_dir) for row in rows]
 
 
 def create_symbol_group(
@@ -419,7 +445,8 @@ def create_symbol_group(
             )
         )
     db.flush()
-    return _group_to_info(group)
+    copy_bubble_dir(group_bubble_dir(lotties_dir, source_id), group_bubble_dir(lotties_dir, group_id))
+    return _group_to_info(group, lotties_dir)
 
 
 def update_symbol_group(
@@ -434,16 +461,15 @@ def update_symbol_group(
         raise HTTPException(status_code=400, detail="Label is required")
     row.label = label
     db.flush()
-    return _group_to_info(row)
+    return _group_to_info(row, lotties_dir)
 
 
 def set_default_symbol_group(db: Session, lotties_dir: Path, group_id: str) -> SymbolGroupInfo:
     row = _require_group(db, group_id)
-    db.execute(update(SymbolGroup).where(SymbolGroup.id != row.id).values(is_default=False))
-    row.is_default = True
-    db.flush()
+    set_default_season_symbol_group(db, row.id)
+    db.refresh(row)
     write_symbols_index(db, lotties_dir)
-    return _group_to_info(row)
+    return _group_to_info(row, lotties_dir)
 
 
 def delete_symbol_group(db: Session, lotties_dir: Path, group_id: str) -> None:
@@ -486,7 +512,7 @@ def list_symbols(
     if _group_count(db) == 0:
         ensure_symbols_bootstrapped(db, lotties_dir)
 
-    resolved = resolve_group_id(db, group_id)
+    resolved = resolve_live_group_id(db, group_id)
     _ensure_group_slots(db, lotties_dir, resolved)
 
     rows = db.scalars(
@@ -741,3 +767,15 @@ async def upload_symbol_lottie(
                 pass
 
     return _touch_symbol(db, lotties_dir, row, new_rel)
+
+
+async def upload_group_bubble(
+    db: Session,
+    lotties_dir: Path,
+    group_id: str,
+    slot: str,
+    upload: UploadFile,
+) -> SymbolGroupInfo:
+    row = _require_group(db, group_id)
+    await save_bubble_upload(group_bubble_dir(lotties_dir, row.id), slot, upload)
+    return _group_to_info(row, lotties_dir)

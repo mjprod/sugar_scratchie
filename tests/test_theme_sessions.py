@@ -452,3 +452,328 @@ def test_deleting_the_last_live_theme_keeps_the_catalog(
     assert sessions["default"]["is_running"] is True
     assert sessions[session_id]["is_running"] is False
     assert sessions[session_id]["theme_ids"] == []
+
+
+def _symbol_group_ids(client: TestClient) -> list[str]:
+    symbols = client.get("/api/symbols")
+    assert symbols.status_code == 200, symbols.text
+    return sorted({symbol["group_id"] for symbol in symbols.json()["symbols"]})
+
+
+@pytest.fixture
+def symbol_groups(
+    client: TestClient,
+    dashboard_headers: dict[str, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    restore_default: None,
+):
+    """Two fresh symbol packs. The original game default comes back afterwards."""
+    del restore_default
+    import backend.app as app_module
+
+    monkeypatch.setattr(app_module, "LOTTIES_DIR", tmp_path / "lotties")
+    (tmp_path / "lotties").mkdir()
+    groups = client.get("/api/symbol-groups").json()["groups"]
+    original = next(group["id"] for group in groups if group["is_default"])
+    suffix = uuid.uuid4().hex[:8]
+    created: list[str] = []
+    for name in ("alpha", "beta"):
+        group_id = f"{name}_{suffix}"
+        response = client.post(
+            "/api/symbol-groups",
+            headers=dashboard_headers,
+            json={"id": group_id, "label": name.title(), "copy_from": original},
+        )
+        assert response.status_code == 200, response.text
+        created.append(group_id)
+    yield created[0], created[1], original
+    client.post(f"/api/symbol-groups/{original}/default", headers=dashboard_headers)
+    for group_id in created:
+        client.delete(f"/api/symbol-groups/{group_id}", headers=dashboard_headers)
+
+
+def _run_season(
+    client: TestClient,
+    headers: dict[str, str],
+    season_id: str,
+    theme_id: str,
+    *,
+    group_id: str | None,
+    live: bool,
+) -> None:
+    created = client.post(
+        "/api/theme-sessions",
+        headers=headers,
+        json={"id": season_id, "label": season_id, "acronym": _free_acronym(client)},
+    )
+    assert created.status_code == 200, created.text
+    assert created.json()["symbol_group_id"] is None
+    if group_id is not None:
+        updated = client.put(
+            f"/api/theme-sessions/{season_id}",
+            headers=headers,
+            json={
+                "id": season_id,
+                "label": season_id,
+                "acronym": created.json()["acronym"],
+                "symbol_group_id": group_id,
+            },
+        )
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["symbol_group_id"] == group_id
+    themes = client.put(
+        f"/api/theme-sessions/{season_id}/themes",
+        headers=headers,
+        json={"theme_ids": [theme_id]},
+    )
+    assert themes.status_code == 200, themes.text
+    now = datetime.now(timezone.utc)
+    start, end = (
+        (now - timedelta(hours=1), now + timedelta(hours=1))
+        if live
+        else (now - timedelta(hours=3), now - timedelta(hours=1))
+    )
+    window = client.put(
+        f"/api/theme-sessions/{season_id}/schedule",
+        headers=headers,
+        json={"starts_at": _iso(start), "ends_at": _iso(end)},
+    )
+    assert window.status_code == 200, window.text
+
+
+def test_live_season_picks_the_symbol_group(
+    client: TestClient,
+    dashboard_headers: dict[str, str],
+    symbol_groups: tuple[str, str, str],
+):
+    alpha, beta, original = symbol_groups
+    suffix = uuid.uuid4().hex[:8]
+    theme_id = f"symtheme_{suffix}"
+    with Session(get_engine()) as db:
+        db.add(Theme(id=theme_id, label=f"Symbol theme {suffix}", sort_order=20))
+        db.commit()
+
+    assert _symbol_group_ids(client) == [original]
+
+    season = f"symlive_{suffix}"
+    _run_season(client, dashboard_headers, season, theme_id, group_id=alpha, live=True)
+    assert _symbol_group_ids(client) == [alpha]
+    by_id = {session["id"]: session for session in _sessions(client)}
+    assert by_id[season]["effective_symbol_group_id"] == alpha
+    assert by_id["default"]["symbol_group_id"] == original
+
+    explicit = client.get(f"/api/symbols?group_id={beta}")
+    assert {symbol["group_id"] for symbol in explicit.json()["symbols"]} == {beta}
+
+    unknown = client.put(
+        f"/api/theme-sessions/{season}",
+        headers=dashboard_headers,
+        json={
+            "id": season,
+            "label": season,
+            "acronym": by_id[season]["acronym"],
+            "symbol_group_id": "no_such_group",
+        },
+    )
+    assert unknown.status_code == 400
+
+    deleted = client.delete(f"/api/symbol-groups/{alpha}", headers=dashboard_headers)
+    assert deleted.status_code == 200, deleted.text
+    assert _symbol_group_ids(client) == [original]
+    by_id = {session["id"]: session for session in _sessions(client)}
+    assert by_id[season]["symbol_group_id"] is None
+    assert by_id[season]["effective_symbol_group_id"] == original
+
+
+def test_symbol_group_outside_the_window_and_default_season(
+    client: TestClient,
+    dashboard_headers: dict[str, str],
+    symbol_groups: tuple[str, str, str],
+):
+    alpha, beta, original = symbol_groups
+    suffix = uuid.uuid4().hex[:8]
+    theme_id = f"symtheme_{suffix}"
+    with Session(get_engine()) as db:
+        db.add(Theme(id=theme_id, label=f"Symbol theme {suffix}", sort_order=20))
+        db.commit()
+
+    season = f"symended_{suffix}"
+    _run_season(client, dashboard_headers, season, theme_id, group_id=alpha, live=False)
+    assert _symbol_group_ids(client) == [original]
+
+    default = next(session for session in _sessions(client) if session["is_default"])
+    moved = client.put(
+        "/api/theme-sessions/default",
+        headers=dashboard_headers,
+        json={
+            "id": "default",
+            "label": default["label"],
+            "acronym": default["acronym"],
+            "symbol_group_id": beta,
+        },
+    )
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["symbol_group_id"] == beta
+    assert _symbol_group_ids(client) == [beta]
+    groups = client.get("/api/symbol-groups").json()["groups"]
+    assert [group["id"] for group in groups if group["is_default"]] == [beta]
+
+    cleared = client.put(
+        "/api/theme-sessions/default",
+        headers=dashboard_headers,
+        json={
+            "id": "default",
+            "label": default["label"],
+            "acronym": default["acronym"],
+            "symbol_group_id": None,
+        },
+    )
+    assert cleared.status_code == 400
+
+    back = client.post(f"/api/symbol-groups/{alpha}/default", headers=dashboard_headers)
+    assert back.status_code == 200, back.text
+    default = next(session for session in _sessions(client) if session["is_default"])
+    assert default["symbol_group_id"] == alpha
+    assert _symbol_group_ids(client) == [alpha]
+
+
+def test_symbol_group_page_links_seasons(
+    client: TestClient,
+    dashboard_headers: dict[str, str],
+    symbol_groups: tuple[str, str, str],
+):
+    alpha, beta, original = symbol_groups
+    suffix = uuid.uuid4().hex[:8]
+    theme_id = f"linktheme_{suffix}"
+    first = f"linkone_{suffix}"
+    second = f"linktwo_{suffix}"
+    with Session(get_engine()) as db:
+        db.add(Theme(id=theme_id, label=f"Link theme {suffix}", sort_order=30))
+        db.commit()
+    _run_season(client, dashboard_headers, first, theme_id, group_id=None, live=False)
+    _run_season(client, dashboard_headers, second, theme_id, group_id=None, live=False)
+
+    def pack_of(season_id: str) -> str | None:
+        by_id = {session["id"]: session for session in _sessions(client)}
+        return by_id[season_id]["symbol_group_id"]
+
+    url = f"/api/symbol-groups/{alpha}/seasons"
+    anonymous = client.put(url, json={"season_ids": [first]})
+    assert anonymous.status_code == 401
+
+    linked = client.put(url, headers=dashboard_headers, json={"season_ids": [first]})
+    assert linked.status_code == 200, linked.text
+    assert pack_of(first) == alpha
+    assert pack_of(second) is None
+
+    # Moving the list to the second season clears the first one back to game default.
+    moved = client.put(url, headers=dashboard_headers, json={"season_ids": [second]})
+    assert moved.status_code == 200, moved.text
+    assert pack_of(first) is None
+    assert pack_of(second) == alpha
+
+    # A season on another pack is taken over when it is listed here.
+    client.put(
+        f"/api/symbol-groups/{beta}/seasons",
+        headers=dashboard_headers,
+        json={"season_ids": [first]},
+    )
+    assert pack_of(first) == beta
+    assert pack_of(second) == alpha
+
+    default_listed = client.put(
+        url, headers=dashboard_headers, json={"season_ids": ["default"]}
+    )
+    assert default_listed.status_code == 400
+
+    unknown_season = client.put(
+        url, headers=dashboard_headers, json={"season_ids": ["no_such_season"]}
+    )
+    assert unknown_season.status_code == 400
+
+    unknown_group = client.put(
+        "/api/symbol-groups/no_such_group/seasons",
+        headers=dashboard_headers,
+        json={"season_ids": [first]},
+    )
+    assert unknown_group.status_code == 404
+
+    cleared = client.put(url, headers=dashboard_headers, json={"season_ids": []})
+    assert cleared.status_code == 200, cleared.text
+    assert pack_of(second) is None
+    assert pack_of(first) == beta
+
+
+def test_set_default_keeps_explicit_season_pins(
+    client: TestClient,
+    dashboard_headers: dict[str, str],
+    symbol_groups: tuple[str, str, str],
+):
+    """Choosing the fallback pack must not unpin seasons that already point at a pack."""
+    alpha, beta, original = symbol_groups
+    suffix = uuid.uuid4().hex[:8]
+    theme_id = f"keeppin_{suffix}"
+    season = f"keeppin_{suffix}"
+    with Session(get_engine()) as db:
+        db.add(Theme(id=theme_id, label=f"Keep pin {suffix}", sort_order=40))
+        db.commit()
+    _run_season(client, dashboard_headers, season, theme_id, group_id=alpha, live=False)
+
+    def pack_of(season_id: str) -> str | None:
+        by_id = {session["id"]: session for session in _sessions(client)}
+        return by_id[season_id]["symbol_group_id"]
+
+    moved = client.post(f"/api/symbol-groups/{beta}/default", headers=dashboard_headers)
+    assert moved.status_code == 200, moved.text
+    assert pack_of(season) == alpha
+    default = next(session for session in _sessions(client) if session["is_default"])
+    assert default["symbol_group_id"] == beta
+
+    back = client.post(f"/api/symbol-groups/{alpha}/default", headers=dashboard_headers)
+    assert back.status_code == 200, back.text
+    assert pack_of(season) == alpha
+    default = next(session for session in _sessions(client) if session["is_default"])
+    assert default["symbol_group_id"] == alpha
+
+    restored = client.post(f"/api/symbol-groups/{original}/default", headers=dashboard_headers)
+    assert restored.status_code == 200, restored.text
+    assert pack_of(season) == alpha
+
+
+def test_create_season_sets_pack_in_one_step(
+    client: TestClient,
+    dashboard_headers: dict[str, str],
+    symbol_groups: tuple[str, str, str],
+):
+    alpha, _beta, _original = symbol_groups
+    suffix = uuid.uuid4().hex[:8]
+    season = f"createpack_{suffix}"
+    acronym = _free_acronym(client)
+
+    missing = client.post(
+        "/api/theme-sessions",
+        headers=dashboard_headers,
+        json={
+            "id": season,
+            "label": "Create pack",
+            "acronym": acronym,
+            "symbol_group_id": "no_such_group",
+        },
+    )
+    assert missing.status_code == 400
+    assert all(session["id"] != season for session in _sessions(client))
+
+    created = client.post(
+        "/api/theme-sessions",
+        headers=dashboard_headers,
+        json={
+            "id": season,
+            "label": "Create pack",
+            "acronym": acronym,
+            "symbol_group_id": alpha,
+        },
+    )
+    assert created.status_code == 200, created.text
+    assert created.json()["symbol_group_id"] == alpha
+    assert created.json()["effective_symbol_group_id"] == alpha

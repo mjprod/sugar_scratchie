@@ -116,9 +116,11 @@ from backend.models_store import (
 )
 from backend.theme_sessions_store import (
     CreateThemeSessionRequest,
+    SetGroupSeasonsRequest,
     SetThemeSessionThemesRequest,
     SetThemeSessionWindowRequest,
     UpdateThemeSessionRequest,
+    assign_group_seasons,
     create_theme_session,
     delete_theme_session,
     list_theme_sessions,
@@ -144,6 +146,7 @@ from backend.themes_store import (
     update_theme,
     upload_default_bgm,
     upload_theme_bgm,
+    upload_theme_bubble,
     upload_theme_intro,
 )
 from backend.generation_models_store import (
@@ -181,6 +184,7 @@ from backend.symbols_store import (
     set_default_symbol_group,
     update_symbol,
     update_symbol_group,
+    upload_group_bubble,
     upload_symbol_lottie,
 )
 from backend.services.ai_provider import AiProvider, BackgroundVideoModel, DressVideoModel, SourceImageModel
@@ -1752,7 +1756,7 @@ def remove_theme_session(
 
 @app.get("/api/themes")
 def get_themes(db: Annotated[Session, Depends(get_session)]) -> dict:
-    themes = list_themes(db, THEMES_DIR)
+    themes = list_themes(db, THEMES_DIR, lotties_dir=LOTTIES_DIR)
     return {
         "themes": [theme.dict() for theme in themes],
         "default_bgm": find_default_bgm(PUBLIC),
@@ -1764,7 +1768,7 @@ def post_theme(
     request: CreateThemeRequest,
     db: Annotated[Session, Depends(get_session)],
 ) -> dict:
-    theme = create_theme(db, THEMES_DIR, request)
+    theme = create_theme(db, THEMES_DIR, request, lotties_dir=LOTTIES_DIR)
     return theme.dict()
 
 
@@ -1773,7 +1777,7 @@ def put_themes_order(
     request: ReorderThemesRequest,
     db: Annotated[Session, Depends(get_session)],
 ) -> dict:
-    themes = reorder_themes(db, THEMES_DIR, request.theme_ids)
+    themes = reorder_themes(db, THEMES_DIR, request.theme_ids, lotties_dir=LOTTIES_DIR)
     return {"themes": [theme.dict() for theme in themes]}
 
 
@@ -1783,7 +1787,7 @@ def put_theme(
     request: UpdateThemeRequest,
     db: Annotated[Session, Depends(get_session)],
 ) -> dict:
-    theme = update_theme(db, THEMES_DIR, theme_id, request)
+    theme = update_theme(db, THEMES_DIR, theme_id, request, lotties_dir=LOTTIES_DIR)
     return theme.dict()
 
 
@@ -1802,7 +1806,7 @@ async def post_theme_intro(
     db: Annotated[Session, Depends(get_session)],
     file: UploadFile = File(...),
 ) -> dict:
-    theme = await upload_theme_intro(db, THEMES_DIR, theme_id, file)
+    theme = await upload_theme_intro(db, THEMES_DIR, theme_id, file, lotties_dir=LOTTIES_DIR)
     return theme.dict()
 
 
@@ -1811,7 +1815,7 @@ def remove_theme_intro(
     theme_id: str,
     db: Annotated[Session, Depends(get_session)],
 ) -> dict:
-    theme = delete_theme_intro(db, THEMES_DIR, theme_id)
+    theme = delete_theme_intro(db, THEMES_DIR, theme_id, lotties_dir=LOTTIES_DIR)
     return theme.dict()
 
 
@@ -1833,7 +1837,7 @@ async def post_theme_bgm(
     db: Annotated[Session, Depends(get_session)],
     file: UploadFile = File(...),
 ) -> dict:
-    theme = await upload_theme_bgm(db, THEMES_DIR, theme_id, file)
+    theme = await upload_theme_bgm(db, THEMES_DIR, theme_id, file, lotties_dir=LOTTIES_DIR)
     return theme.dict()
 
 
@@ -1842,7 +1846,7 @@ def remove_theme_bgm(
     theme_id: str,
     db: Annotated[Session, Depends(get_session)],
 ) -> dict:
-    theme = delete_theme_bgm(db, THEMES_DIR, theme_id)
+    theme = delete_theme_bgm(db, THEMES_DIR, theme_id, lotties_dir=LOTTIES_DIR)
     return theme.dict()
 
 
@@ -1923,6 +1927,16 @@ def put_symbol_group(
     return group.dict()
 
 
+@app.put("/api/symbol-groups/{group_id}/seasons")
+def put_symbol_group_seasons(
+    group_id: str,
+    request: SetGroupSeasonsRequest,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    sessions = assign_group_seasons(db, group_id, request)
+    return {"sessions": [session.model_dump(mode="json") for session in sessions]}
+
+
 @app.post("/api/symbol-groups/{group_id}/default")
 def post_default_symbol_group(
     group_id: str,
@@ -1930,6 +1944,28 @@ def post_default_symbol_group(
 ) -> dict:
     group = set_default_symbol_group(db, LOTTIES_DIR, group_id)
     return group.dict()
+
+
+@app.post("/api/symbol-groups/{group_id}/bubbles/{slot}")
+async def post_symbol_group_bubble(
+    group_id: str,
+    slot: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+) -> dict:
+    group = await upload_group_bubble(db, LOTTIES_DIR, group_id, slot, file)
+    return group.dict()
+
+
+@app.post("/api/themes/{theme_id}/bubbles/{slot}")
+async def post_theme_bubble(
+    theme_id: str,
+    slot: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+) -> dict:
+    theme = await upload_theme_bubble(db, THEMES_DIR, LOTTIES_DIR, theme_id, slot, file)
+    return theme.dict()
 
 
 @app.delete("/api/symbol-groups/{group_id}")

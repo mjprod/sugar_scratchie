@@ -23,6 +23,8 @@ import {
   TextField,
 } from "@radix-ui/themes";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { BubbleSlotGrid } from "./shared/BubbleSlotGrid";
+import { fetchSymbolGroups, type SymbolGroupInfo } from "./shared/symbols";
 import {
   createTheme,
   deleteDefaultBgm,
@@ -33,11 +35,20 @@ import {
   updateTheme,
   uploadDefaultBgm,
   uploadThemeBgm,
+  uploadThemeBubble,
   type ThemeInfo,
 } from "./shared/themes";
 import { labelFromProjectId, PROJECT_ID_PATTERN, slugifyProjectId } from "./videoFlow/projects";
 
+const LIVE_BUBBLE_PACK = "live";
+const OWN_BUBBLES = "own";
 const iconProps = { size: 16, strokeWidth: 2 } as const;
+
+function bubbleChoiceValue(theme: ThemeInfo): string {
+  if (theme.bubble_mode === "own") return OWN_BUBBLES;
+  if (theme.bubble_group_id) return `group:${theme.bubble_group_id}`;
+  return LIVE_BUBBLE_PACK;
+}
 
 function normalizeHexColor(value: string): string {
   const raw = value.trim();
@@ -264,6 +275,7 @@ function trackName(url: string | null | undefined): string {
 
 export function ThemesPage() {
   const [themes, setThemes] = useState<ThemeInfo[]>([]);
+  const [symbolGroups, setSymbolGroups] = useState<SymbolGroupInfo[]>([]);
   const [defaultBgm, setDefaultBgm] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -287,9 +299,10 @@ export function ThemesPage() {
 
 
   const refresh = useCallback(async () => {
-    const next = await fetchThemeCatalog();
+    const [next, groups] = await Promise.all([fetchThemeCatalog(), fetchSymbolGroups()]);
     setThemes(next.themes);
     setDefaultBgm(next.defaultBgm);
+    setSymbolGroups(groups);
   }, []);
 
   useEffect(() => {
@@ -450,6 +463,41 @@ export function ThemesPage() {
     }
   }
 
+  function patchTheme(updated: ThemeInfo) {
+    setThemes((current) => current.map((theme) => (theme.id === updated.id ? updated : theme)));
+  }
+
+  async function handleBubbleChoice(theme: ThemeInfo, value: string) {
+    setBusy(true);
+    setError("");
+    try {
+      const updated =
+        value === OWN_BUBBLES
+          ? await updateTheme(theme.id, { bubble_mode: "own" })
+          : await updateTheme(theme.id, {
+              bubble_mode: "reuse",
+              bubble_group_id: value.startsWith("group:") ? value.slice("group:".length) : null,
+            });
+      patchTheme(updated);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleThemeBubble(themeId: string, slot: string, file: File) {
+    setBusy(true);
+    setError("");
+    try {
+      patchTheme(await uploadThemeBubble(themeId, slot, file));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <main className="dashboard-root">
       <Container size="4">
@@ -464,7 +512,7 @@ export function ThemesPage() {
                 Categories for motion cards and photo scratch. Pick one in Video Flow Setup.
                 Upload intro videos on the model page under each theme header. Set the game’s
                 default music here, and optionally a track that replaces it for one theme.
-                Which of these themes players see is chosen on Seasons.
+                Which of these themes players see is chosen on Seasons. Each theme reuses a symbol pack’s bubbles, or uploads its own.
               </Text>
             </Box>
             <Flex gap="2" wrap="wrap">
@@ -770,6 +818,53 @@ export function ThemesPage() {
                             </Button>
                           ) : null}
                         </Flex>
+                      )}
+                      {editing ? null : (
+                        <Box mt="3">
+                          <label htmlFor={`bubbles-${theme.id}`}>
+                            <Text as="div" mb="1" size="1" weight="medium">
+                              Bubbles
+                            </Text>
+                          </label>
+                          <select
+                            id={`bubbles-${theme.id}`}
+                            disabled={busy}
+                            value={bubbleChoiceValue(theme)}
+                            onChange={(event) => void handleBubbleChoice(theme, event.currentTarget.value)}
+                            style={{
+                              maxWidth: 280,
+                              padding: "6px 8px",
+                              borderRadius: 6,
+                              border: "1px solid var(--gray-a6)",
+                              background: "var(--color-background)",
+                              color: "inherit",
+                            }}
+                          >
+                            <option value={LIVE_BUBBLE_PACK}>Reuse live pack</option>
+                            {symbolGroups.map((group) => (
+                              <option key={group.id} value={`group:${group.id}`}>
+                                Reuse {group.label}
+                              </option>
+                            ))}
+                            <option value={OWN_BUBBLES}>This theme</option>
+                          </select>
+                          <Text as="p" color="gray" mt="2" size="1">
+                            {theme.bubble_mode === "own"
+                              ? "Replace a slot to keep a bubble just for this theme. Empty slots still use the pack."
+                              : "Playing the pack you picked. Choose This theme to upload a new set."}
+                          </Text>
+                          <Box mt="2">
+                            <BubbleSlotGrid
+                              slots={theme.bubbles ?? []}
+                              idPrefix={`theme-${theme.id}`}
+                              busy={busy}
+                              canReplace={theme.bubble_mode === "own"}
+                              onReplace={(slot, file) => {
+                                void handleThemeBubble(theme.id, slot, file);
+                              }}
+                            />
+                          </Box>
+                        </Box>
                       )}
                     </Box>
                     {editing ? null : (
