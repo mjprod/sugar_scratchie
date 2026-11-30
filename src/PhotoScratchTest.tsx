@@ -20,6 +20,7 @@ import {
   applyBodyFindHits,
   buildBodySymbols,
   buildTopSymbols,
+  photoHuntSymbolCount,
   claimNextTopSlot,
   loadSymbolTypes,
   matchedTopSlots,
@@ -875,6 +876,9 @@ export function PhotoScratchTest() {
   );
   const matchFlightIdRef = useRef(0);
   const [hasBodySymbols, setHasBodySymbols] = useState(false);
+  /** Points on the loaded mesh that this round actually hunts. 0 = no hunt. */
+  const [huntTotal, setHuntTotal] = useState(0);
+  const huntTotalRef = useRef(0);
   const [soundEnabled, setSoundEnabled] = useState(loadSoundEnabled);
   const soundEnabledRef = useRef(soundEnabled);
   soundEnabledRef.current = soundEnabled;
@@ -944,6 +948,11 @@ export function PhotoScratchTest() {
       window.clearTimeout(introDockTimerRef.current);
       introDockTimerRef.current = null;
     }
+  }
+
+  function photoHuntComplete(found: number) {
+    const total = huntTotalRef.current;
+    return total > 0 && found >= total;
   }
 
   function isBodyScratchLocked() {
@@ -1016,7 +1025,14 @@ export function PhotoScratchTest() {
     setIntroGateActive(false);
     introGateActiveRef.current = false;
     setTopBarRound((n) => n + 1);
-    setSessionSymbols(buildBodySymbols("photo"));
+    const symbols = buildBodySymbols(
+      "photo",
+      huntTotalRef.current > 0
+        ? huntTotalRef.current
+        : PHOTO_SYMBOL_POINT_COUNT,
+    );
+    sessionSymbolsRef.current = symbols;
+    setSessionSymbols(symbols);
     setMatchOutcome(null);
   }
 
@@ -1051,6 +1067,10 @@ export function PhotoScratchTest() {
     autoPathProgressRef.current = 0;
     claimedRef.current = false;
     setClaimed(false);
+    const huntCount = photoHuntSymbolCount(mesh.symbolPoints?.length ?? 0);
+    huntTotalRef.current = huntCount;
+    setHuntTotal(huntCount);
+    hasBodySymbolsRef.current = huntCount > 0;
     resetGameOutcome();
     resetMatchRound();
     setRevealedSymbols(0);
@@ -1066,7 +1086,7 @@ export function PhotoScratchTest() {
       () => false,
     );
     setFlyingMatches([]);
-    setHasBodySymbols(mesh.symbolPoints?.length === PHOTO_SYMBOL_POINT_COUNT);
+    setHasBodySymbols(huntCount > 0);
     setAutoScratch((current) =>
       current.enabled ? { ...current, enabled: false } : current,
     );
@@ -1324,7 +1344,7 @@ export function PhotoScratchTest() {
       const autoSettings = autoScratchRef.current;
       const huntComplete =
         !hasBodySymbolsRef.current ||
-        revealedSymbolsRef.current >= PHOTO_SYMBOL_POINT_COUNT;
+        photoHuntComplete(revealedSymbolsRef.current);
       if (
         autoSettings.enabled &&
         huntComplete &&
@@ -1421,7 +1441,7 @@ export function PhotoScratchTest() {
       const autoMode = autoScratchRef.current.enabled;
       const canClaim =
         !hasBodySymbolsRef.current ||
-        revealedSymbolsRef.current >= PHOTO_SYMBOL_POINT_COUNT;
+        photoHuntComplete(revealedSymbolsRef.current);
       const hideClothes =
         claimedRef.current ||
         (canClaim &&
@@ -1453,12 +1473,12 @@ export function PhotoScratchTest() {
       const stage = stageRef.current;
       if (
         bodyPoints &&
-        bodyPoints.length === PHOTO_SYMBOL_POINT_COUNT &&
+        photoHuntSymbolCount(bodyPoints.length) > 0 &&
         sample &&
         stage
       ) {
         const frontCam = fgRenderer.getFrontPresentCamera();
-        for (let index = 0; index < PHOTO_SYMBOL_POINT_COUNT; index += 1) {
+        for (let index = 0; index < bodyPoints.length; index += 1) {
           const marker = bodyMarkerRefs.current[index];
           if (!marker) continue;
           const revealed = revealedPointsRef.current[index];
@@ -1553,7 +1573,7 @@ export function PhotoScratchTest() {
     }
 
     const bodyPoints = trackedMeshRef.current?.symbolPoints;
-    if (bodyPoints && bodyPoints.length === PHOTO_SYMBOL_POINT_COUNT) {
+    if (bodyPoints && photoHuntSymbolCount(bodyPoints.length) > 0) {
       const newlyRevealed: number[] = [];
       const revealedBefore = revealedPointsRef.current.slice();
       const renderer = fgRendererRef.current;
@@ -1601,7 +1621,7 @@ export function PhotoScratchTest() {
           soundEnabledRef.current,
         );
         spawnBodyMatchFlights(newlyRevealed);
-        if (nextSymbolCount >= PHOTO_SYMBOL_POINT_COUNT) {
+        if (nextSymbolCount >= bodyPoints.length) {
           beginFinishAutoScratch();
         }
       }
@@ -1609,7 +1629,7 @@ export function PhotoScratchTest() {
 
     const canClaim =
       !hasBodySymbolsRef.current ||
-      revealedSymbolsRef.current >= PHOTO_SYMBOL_POINT_COUNT;
+      photoHuntComplete(revealedSymbolsRef.current);
     if (
       canClaim &&
       isGarmentFullyRevealed(
@@ -1770,7 +1790,7 @@ export function PhotoScratchTest() {
       patch.enabled &&
       (isBodyScratchLocked() ||
         (hasBodySymbolsRef.current &&
-          revealedSymbolsRef.current < PHOTO_SYMBOL_POINT_COUNT))
+          !photoHuntComplete(revealedSymbolsRef.current)))
     ) {
       return;
     }
@@ -1804,7 +1824,7 @@ export function PhotoScratchTest() {
     }
     if (
       hasBodySymbolsRef.current &&
-      revealedSymbolsRef.current < PHOTO_SYMBOL_POINT_COUNT
+      !photoHuntComplete(revealedSymbolsRef.current)
     ) {
       return;
     }
@@ -2080,7 +2100,7 @@ export function PhotoScratchTest() {
 
   const parallaxState = parallaxStateRef.current;
   const symbolsHuntComplete =
-    hasBodySymbols && revealedSymbols >= PHOTO_SYMBOL_POINT_COUNT;
+    hasBodySymbols && huntTotal > 0 && revealedSymbols >= huntTotal;
   const stageCoachPhase = resolveStageCoachPhase({
     active:
       hasBodySymbols &&
@@ -2090,7 +2110,7 @@ export function PhotoScratchTest() {
       !gameResult,
     topBarPhase,
     found: revealedSymbols,
-    total: PHOTO_SYMBOL_POINT_COUNT,
+    total: huntTotal,
   });
   const autoScratchLocked =
     introActive ||
@@ -2377,7 +2397,7 @@ export function PhotoScratchTest() {
             <span className="photo-scratch-count">Marks: {scratchCount}</span>
             {hasBodySymbols ? (
               <span className="photo-scratch-count">
-                Symbols: {revealedSymbols}/{PHOTO_SYMBOL_POINT_COUNT}
+                Symbols: {revealedSymbols}/{huntTotal}
               </span>
             ) : null}
             {playlist.length > 0 ? (
@@ -2410,7 +2430,7 @@ export function PhotoScratchTest() {
                   ? "Scratch the foil, then match symbols on her — auto scratch finishes the reveal."
                   : introGateActive
                     ? "Get ready — play starts when the top bar docks."
-                    : `Find all ${PHOTO_SYMBOL_POINT_COUNT} matches first — auto scratch finishes the reveal.`}
+                    : `Find all ${huntTotal} matches first — auto scratch finishes the reveal.`}
               </p>
             ) : null}
             <label className="checkbox-label">
@@ -2524,7 +2544,7 @@ export function PhotoScratchTest() {
             key={stageCoachPhase}
             phase={stageCoachPhase}
             found={revealedSymbols}
-            total={PHOTO_SYMBOL_POINT_COUNT}
+            total={huntTotal}
           />
           <div
             className={`bg-drag-scale${isScratching ? " is-bg-blurred" : ""}`}
