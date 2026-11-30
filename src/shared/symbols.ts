@@ -14,6 +14,8 @@ export type SymbolInfo = {
   label: string;
   src: string;
   updated_at: number;
+  /** False until a .lottie exists for this slot (13–16 start empty). */
+  ready?: boolean;
 };
 
 export type SymbolJsonPayload = {

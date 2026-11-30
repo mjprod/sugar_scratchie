@@ -449,7 +449,7 @@ class Symbol(Base):
 
     __tablename__ = "symbols"
     __table_args__ = (
-        CheckConstraint("id ~ '^(0[1-9]|1[0-2])$'", name="symbols_id_chk"),
+        CheckConstraint("id ~ '^(0[1-9]|1[0-6])$'", name="symbols_id_chk"),
         Index("symbols_group_id_idx", "group_id"),
     )
 

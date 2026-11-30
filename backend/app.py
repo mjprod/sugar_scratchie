@@ -193,6 +193,7 @@ from backend.services.grok import (
 )
 from backend.services.garment_mask import generate_garment_mask as run_generate_garment_mask
 from backend.services.mesh_symbols import (
+    PHOTO_SYMBOL_POINT_COUNT,
     SYMBOL_POINT_COUNT,
     read_symbol_points,
     write_symbol_points,
@@ -1071,7 +1072,9 @@ def publish_photo_scratch_game_endpoint(card_id: str, slot_id: str = "") -> dict
 
 
 class PhotoScratchSymbolPointsRequest(BaseModel):
-    points: list[dict[str, float]] = Field(min_length=SYMBOL_POINT_COUNT, max_length=SYMBOL_POINT_COUNT)
+    points: list[dict[str, float]] = Field(
+        min_length=PHOTO_SYMBOL_POINT_COUNT, max_length=PHOTO_SYMBOL_POINT_COUNT
+    )
 
 
 @app.post("/api/cards/{card_id}/photo-scratch/{slot_id}/match")
@@ -1208,8 +1211,8 @@ def get_photo_scratch_slot_symbols(card_id: str, slot_id: str) -> dict:
     points = read_photo_scratch_slot_symbols(CARDS_DIR, card_id, slot_id)
     return {
         "points": points,
-        "required": SYMBOL_POINT_COUNT,
-        "complete": len(points) == SYMBOL_POINT_COUNT,
+        "required": PHOTO_SYMBOL_POINT_COUNT,
+        "complete": len(points) == PHOTO_SYMBOL_POINT_COUNT,
     }
 
 

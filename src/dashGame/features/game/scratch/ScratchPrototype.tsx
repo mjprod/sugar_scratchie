@@ -117,6 +117,7 @@ import {
   claimNextTopSlot,
   loadSymbolTypes,
   matchedTopSlots,
+  MOTION_SYMBOL_TYPE_COUNT,
   resolveHuntPhase,
   resolveMatchGame,
   resolveScratchOutcome,
@@ -2401,7 +2402,7 @@ export function ScratchPrototype({
     handStartIntroDoneRef.current = false;
     handCountdownDoneRef.current = false;
     // Warm symbol lottie HTTP cache before hunt workers spin up (Phase 7).
-    void preloadLottieUrls(SYMBOL_TYPES.map((entry) => entry.src));
+    void preloadLottieUrls(SYMBOL_TYPES.slice(0, MOTION_SYMBOL_TYPE_COUNT).map((entry) => entry.src));
     // Flush so the intro <video> mounts inside this user gesture — async
     // effect play() is often aborted (readyState 0 / background-media pause).
     flushSync(() => {

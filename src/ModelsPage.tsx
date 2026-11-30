@@ -122,7 +122,7 @@ type CardInfo = {
   photo_scratch_draft?: number;
   /** Slots that have a photo-scratch mesh.json (not motion-card). */
   photo_scratch_mesh_count?: number;
-  /** Slots that have 12 symbol points on their photo mesh. */
+  /** Slots that have 16 symbol points on their photo mesh. */
   photo_scratch_symbols_count?: number;
   /** True when this row is a Video Flow draft that has not been published as a card yet. */
   draft?: boolean;
@@ -3891,7 +3891,7 @@ function PhotoScratchStatus({ card }: { card: CardInfo }) {
       <Badge
         color={symbols > 0 ? "green" : "gray"}
         size="1"
-        title="Slots with 12 photo-scratch symbols"
+        title="Slots with 16 photo-scratch symbols"
         variant="soft"
       >
         Sym {symbols}
