@@ -27,6 +27,7 @@ import {
   TextField,
 } from "@radix-ui/themes";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { BubbleSlotGrid } from "./shared/BubbleSlotGrid";
 import {
   createSymbolGroup,
   deleteSymbolGroup,
@@ -38,6 +39,7 @@ import {
   setSymbolGroupSeasons,
   updateSymbolGroupLabel,
   updateSymbolLabel,
+  uploadSymbolGroupBubble,
   uploadSymbolLottie,
   type SymbolGroupInfo,
   type SymbolInfo,
@@ -316,6 +318,20 @@ export function SymbolsPage() {
     }
   }
 
+  async function handleReplaceBubble(slot: string, file: File) {
+    if (!selectedGroupId) return;
+    setGroupBusy(true);
+    setError("");
+    try {
+      const updated = await uploadSymbolGroupBubble(selectedGroupId, slot, file);
+      setGroups((prev) => prev.map((group) => (group.id === updated.id ? updated : group)));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setGroupBusy(false);
+    }
+  }
+
   async function handleRenameGroup() {
     if (!selectedGroupId) return;
     const label = renameGroupLabel.trim();
@@ -379,7 +395,7 @@ export function SymbolsPage() {
               </Text>
               <Heading size="7">Symbols</Heading>
               <Text color="gray" size="2">
-                Groups are packs of 16 symbols: motion cards use 01–12, photo scratch uses 01–16. Set one as default for the game; link seasons to a pack below, and a live season plays its own pack. Replace uploads a
+                Groups are packs of 16 symbols: motion cards use 01–12, photo scratch uses 01–16. Each pack has a bubble set. Set one as default for the game; link seasons to a pack below, and a live season plays its own pack. Replace uploads a
                 new .lottie; Rewrite edits the animation JSON.
               </Text>
             </Box>
@@ -549,6 +565,26 @@ export function SymbolsPage() {
                   </Text>
                 </Flex>
               </Box>
+            </Flex>
+          </Card>
+
+          <Card size="2">
+            <Flex direction="column" gap="3">
+              <Box>
+                <Heading size="4">Bubbles</Heading>
+                <Text size="2" color="gray" as="p">
+                  Six Lotties for this pack. Themes can reuse this set or upload their own.
+                </Text>
+              </Box>
+              <BubbleSlotGrid
+                slots={selectedGroup?.bubbles ?? []}
+                idPrefix={`group-${selectedGroupId || "none"}`}
+                busy={groupBusy}
+                canReplace={Boolean(selectedGroupId)}
+                onReplace={(slot, file) => {
+                  void handleReplaceBubble(slot, file);
+                }}
+              />
             </Flex>
           </Card>
 

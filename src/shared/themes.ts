@@ -1,4 +1,5 @@
 import { api, operatorFetch } from "./api";
+import type { BubbleSlotInfo } from "./symbols";
 
 export type ThemeCardColors = {
   cardOverlayColorStart?: string | null;
@@ -16,6 +17,10 @@ export type ThemeInfo = {
   intro?: string | null;
   /** Optional loop that replaces the game-wide default for this theme. */
   bgm?: string | null;
+  /** reuse plays a symbol group. own plays files uploaded for this theme. */
+  bubble_mode?: "reuse" | "own";
+  bubble_group_id?: string | null;
+  bubbles?: BubbleSlotInfo[];
 } & ThemeCardColors;
 
 export type ThemeCatalog = {
@@ -49,7 +54,12 @@ export async function createTheme(
 
 export async function updateTheme(
   themeId: string,
-  payload: { label?: string; sort_order?: number } & ThemeCardColors,
+  payload: {
+    label?: string;
+    sort_order?: number;
+    bubble_mode?: "reuse" | "own";
+    bubble_group_id?: string | null;
+  } & ThemeCardColors,
 ): Promise<ThemeInfo> {
   return api<ThemeInfo>(`/api/themes/${encodeURIComponent(themeId)}`, {
     method: "PUT",
@@ -115,6 +125,24 @@ export async function deleteDefaultBgm(): Promise<void> {
 
 export async function uploadThemeBgm(themeId: string, file: File): Promise<ThemeInfo> {
   const response = await uploadMp3(`/api/themes/${encodeURIComponent(themeId)}/bgm`, file);
+  return response.json() as Promise<ThemeInfo>;
+}
+
+export async function uploadThemeBubble(
+  themeId: string,
+  slot: string,
+  file: File,
+): Promise<ThemeInfo> {
+  const form = new FormData();
+  form.append("file", file);
+  const response = await operatorFetch(
+    `/api/themes/${encodeURIComponent(themeId)}/bubbles/${encodeURIComponent(slot)}`,
+    { method: "POST", body: form },
+  );
+  if (!response.ok) {
+    const text = await response.text();
+    throw new Error(text || response.statusText);
+  }
   return response.json() as Promise<ThemeInfo>;
 }
 

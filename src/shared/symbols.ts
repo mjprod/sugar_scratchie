@@ -1,11 +1,20 @@
 import { api, operatorFetch } from "./api";
 import type { ThemeSessionInfo } from "./themeSessions";
 
+export type BubbleSlotInfo = {
+  slot: string;
+  label: string;
+  file: string;
+  src: string | null;
+  ready: boolean;
+};
+
 export type SymbolGroupInfo = {
   id: string;
   label: string;
   is_default: boolean;
   sort_order: number;
+  bubbles?: BubbleSlotInfo[];
 };
 
 export type SymbolInfo = {
@@ -78,6 +87,24 @@ export async function setSymbolGroupSeasons(
     },
   );
   return Array.isArray(data.sessions) ? data.sessions : [];
+}
+
+export async function uploadSymbolGroupBubble(
+  groupId: string,
+  slot: string,
+  file: File,
+): Promise<SymbolGroupInfo> {
+  const form = new FormData();
+  form.append("file", file);
+  const response = await operatorFetch(
+    `/api/symbol-groups/${encodeURIComponent(groupId)}/bubbles/${encodeURIComponent(slot)}`,
+    { method: "POST", body: form },
+  );
+  if (!response.ok) {
+    const text = await response.text();
+    throw new Error(text || response.statusText);
+  }
+  return response.json() as Promise<SymbolGroupInfo>;
 }
 
 export async function deleteSymbolGroup(groupId: string): Promise<void> {
