@@ -703,3 +703,39 @@ def test_symbol_group_page_links_seasons(
     assert cleared.status_code == 200, cleared.text
     assert pack_of(second) is None
     assert pack_of(first) == beta
+
+
+def test_set_default_keeps_explicit_season_pins(
+    client: TestClient,
+    dashboard_headers: dict[str, str],
+    symbol_groups: tuple[str, str, str],
+):
+    """Choosing the fallback pack must not unpin seasons that already point at a pack."""
+    alpha, beta, original = symbol_groups
+    suffix = uuid.uuid4().hex[:8]
+    theme_id = f"keeppin_{suffix}"
+    season = f"keeppin_{suffix}"
+    with Session(get_engine()) as db:
+        db.add(Theme(id=theme_id, label=f"Keep pin {suffix}", sort_order=40))
+        db.commit()
+    _run_season(client, dashboard_headers, season, theme_id, group_id=alpha, live=False)
+
+    def pack_of(season_id: str) -> str | None:
+        by_id = {session["id"]: session for session in _sessions(client)}
+        return by_id[season_id]["symbol_group_id"]
+
+    moved = client.post(f"/api/symbol-groups/{beta}/default", headers=dashboard_headers)
+    assert moved.status_code == 200, moved.text
+    assert pack_of(season) == alpha
+    default = next(session for session in _sessions(client) if session["is_default"])
+    assert default["symbol_group_id"] == beta
+
+    back = client.post(f"/api/symbol-groups/{alpha}/default", headers=dashboard_headers)
+    assert back.status_code == 200, back.text
+    assert pack_of(season) == alpha
+    default = next(session for session in _sessions(client) if session["is_default"])
+    assert default["symbol_group_id"] == alpha
+
+    restored = client.post(f"/api/symbol-groups/{original}/default", headers=dashboard_headers)
+    assert restored.status_code == 200, restored.text
+    assert pack_of(season) == alpha

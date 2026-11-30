@@ -69,6 +69,7 @@ export function SymbolsPage() {
   const [renameGroupLabel, setRenameGroupLabel] = useState("");
   const fileInputs = useRef<Map<string, HTMLInputElement>>(new Map());
   const [sessions, setSessions] = useState<ThemeSessionInfo[]>([]);
+  const [sessionsLoaded, setSessionsLoaded] = useState(false);
   const groupsRef = useRef(groups);
   groupsRef.current = groups;
   // Pack players get right now: the live season's pack, else the game default.
@@ -97,16 +98,9 @@ export function SymbolsPage() {
     .filter((season) => season.symbol_group_id === selectedGroupId)
     .map((season) => season.id)
     .sort();
-  const linkedSeasonKey = linkedSeasonIds.join("\n");
-  // One choice. A custom season wins; otherwise the fallback season is selected on the default pack.
+  // One custom season. The fallback season stays on the game default pack and is not this value.
   const savedSeasonPick =
-    linkedSeasonIds.length > 1
-      ? MULTI_SEASON
-      : linkedSeasonIds.length === 1
-        ? linkedSeasonIds[0]
-        : selectedGroup?.is_default && defaultSeason
-          ? defaultSeason.id
-          : NO_SEASON;
+    linkedSeasonIds.length > 1 ? MULTI_SEASON : linkedSeasonIds.length === 1 ? linkedSeasonIds[0] : NO_SEASON;
   const [seasonPick, setSeasonPick] = useState(NO_SEASON);
   useEffect(() => {
     setSeasonPick(savedSeasonPick);
@@ -128,22 +122,11 @@ export function SymbolsPage() {
   }
 
   async function handleSaveSeasons() {
-    if (!selectedGroupId || seasonPick === MULTI_SEASON) return;
-    const pickingDefault = Boolean(defaultSeason && seasonPick === defaultSeason.id);
+    if (!selectedGroupId || seasonPick === MULTI_SEASON || seasonPick === defaultSeason?.id) return;
     setGroupBusy(true);
     setError("");
     try {
-      if (pickingDefault) {
-        if (!selectedGroup?.is_default) {
-          await setDefaultSymbolGroup(selectedGroupId);
-          await loadSymbolTypes();
-        }
-        if (linkedSeasonIds.length > 0) {
-          await setSymbolGroupSeasons(selectedGroupId, []);
-        }
-      } else {
-        await setSymbolGroupSeasons(selectedGroupId, seasonPick === NO_SEASON ? [] : [seasonPick]);
-      }
+      await setSymbolGroupSeasons(selectedGroupId, seasonPick === NO_SEASON ? [] : [seasonPick]);
       await refresh(selectedGroupId);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -170,6 +153,7 @@ export function SymbolsPage() {
     const [nextGroups, nextSessions] = await Promise.all([fetchSymbolGroups(), fetchThemeSessions()]);
     setGroups(nextGroups);
     setSessions(nextSessions);
+    setSessionsLoaded(true);
     // loadSymbolsForGroup runs before the next render, so refresh the live pack ref here.
     liveGroupRef.current =
       nextSessions.find((session) => session.is_running)?.effective_symbol_group_id ||
@@ -506,28 +490,33 @@ export function SymbolsPage() {
               </Flex>
 
               <Box>
+                {defaultSeason ? (
+                  <Flex align="center" gap="2" mb="2" wrap="wrap">
+                    <Text size="2">{seasonOptionLabel(defaultSeason)}</Text>
+                    <Badge color="gray" variant="soft" size="1">
+                      Fallback
+                    </Badge>
+                  </Flex>
+                ) : null}
                 <Text size="1" color="gray" mb="1" as="div" id="pack-season-label">
                   Season that plays this pack while it is live
                 </Text>
                 <Select.Root
                   value={seasonPick}
                   onValueChange={setSeasonPick}
-                  disabled={groupBusy || !selectedGroupId || sessions.length === 0}
+                  disabled={
+                    groupBusy || !selectedGroupId || !sessionsLoaded || customSeasons.length === 0
+                  }
                 >
                   <Select.Trigger
                     aria-labelledby="pack-season-label"
-                    placeholder="Select a season"
+                    placeholder={sessionsLoaded ? "None" : "Loading seasons"}
                     style={{ width: "100%", maxWidth: 420 }}
                   />
                   <Select.Content>
-                    {selectedGroup?.is_default && seasonPick !== NO_SEASON ? null : (
-                      <Select.Item value={NO_SEASON}>None</Select.Item>
-                    )}
+                    <Select.Item value={NO_SEASON}>None</Select.Item>
                     {seasonPick === MULTI_SEASON ? (
                       <Select.Item value={MULTI_SEASON}>Several seasons — pick one</Select.Item>
-                    ) : null}
-                    {defaultSeason ? (
-                      <Select.Item value={defaultSeason.id}>{seasonOptionLabel(defaultSeason)}</Select.Item>
                     ) : null}
                     {customSeasons.map((season) => (
                       <Select.Item key={season.id} value={season.id}>
@@ -536,13 +525,15 @@ export function SymbolsPage() {
                     ))}
                   </Select.Content>
                 </Select.Root>
-                <Text size="1" color="gray" mt="2" as="p">
-                  {sessions.length === 0
-                    ? "No seasons yet. Create one on the Seasons page."
-                    : seasonPick === MULTI_SEASON
-                      ? `This pack is on ${linkedSeasonIds.length} seasons. Pick one to keep; the others fall back to ${defaultSeason?.label ?? "Default"}.`
-                      : "Players get this pack while the season you pick is live."}
-                </Text>
+                {sessionsLoaded ? (
+                  <Text size="1" color="gray" mt="2" as="p">
+                    {customSeasons.length === 0
+                      ? "No other seasons yet. Create one on the Seasons page."
+                      : seasonPick === MULTI_SEASON
+                        ? `This pack is on ${linkedSeasonIds.length} seasons. Pick one to keep; the others fall back to ${defaultSeason?.label ?? "Default"}.`
+                        : "Players get this pack while the season you pick is live."}
+                  </Text>
+                ) : null}
                 <Flex align="center" gap="3" mt="3" wrap="wrap">
                   <Button
                     size="2"
@@ -553,8 +544,8 @@ export function SymbolsPage() {
                   </Button>
                   <Text size="1" color="gray">
                     {selectedGroup?.is_default
-                      ? `${defaultSeason?.label ?? "Default"} uses this pack outside other season dates.`
-                      : `${defaultSeason?.label ?? "Default"} is on ${packNameFor(defaultGroup?.id)}. Pick it to move the fallback here.`}
+                      ? `${defaultSeason?.label ?? "Default"} also uses this pack outside the season above. Set default on another pack to move it.`
+                      : `${defaultSeason?.label ?? "Default"} is on ${packNameFor(defaultGroup?.id)}. Use Set default to move that fallback. It does not change the season above.`}
                   </Text>
                 </Flex>
               </Box>
