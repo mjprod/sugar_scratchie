@@ -5,15 +5,24 @@ import re
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import HTTPException, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from backend.bubbles import (
+    BubbleSlotInfo,
+    group_bubble_dir,
+    merge_bubble_slots,
+    read_bubble_slots,
+    save_bubble_upload,
+    theme_bubble_dir,
+)
 from backend.cards import versioned_public_url
-from backend.db.models import Theme
+from backend.db.models import SymbolGroup, Theme
+from backend.theme_sessions_store import running_symbol_group_id
 
 THEME_COLOR_KEYS = (
     "cardOverlayColorStart",
@@ -58,6 +67,10 @@ class ThemeInfo(BaseModel):
     cardOverlayColorEnd: str | None = None
     cardLightColor1: str | None = None
     cardLightColor2: str | None = None
+    # reuse plays a symbol group's set. own plays files uploaded for this theme.
+    bubble_mode: Literal["reuse", "own"] = "reuse"
+    bubble_group_id: str | None = None
+    bubbles: list[BubbleSlotInfo] = Field(default_factory=list)
 
 
 class CreateThemeRequest(BaseModel):
@@ -76,6 +89,8 @@ class UpdateThemeRequest(BaseModel):
     cardOverlayColorEnd: str | None = Field(default=None, max_length=32)
     cardLightColor1: str | None = Field(default=None, max_length=32)
     cardLightColor2: str | None = Field(default=None, max_length=32)
+    bubble_mode: Literal["reuse", "own"] | None = None
+    bubble_group_id: str | None = None
 
 
 class ReorderThemesRequest(BaseModel):
@@ -140,7 +155,58 @@ def _created_at_unix(value: datetime | None) -> float | None:
     return value.timestamp()
 
 
-def _row_to_info(row: Theme, themes_dir: Path) -> ThemeInfo:
+class _BubbleCatalog:
+    """One live-pack lookup and one disk read per group, shared across a theme list."""
+
+    def __init__(self, db: Session, lotties_dir: Path) -> None:
+        self._db = db
+        self._lotties_dir = lotties_dir
+        self._live: str | None = None
+        self._live_ready = False
+        self._slots: dict[str, list[BubbleSlotInfo]] = {}
+
+    def live_group_id(self) -> str | None:
+        if not self._live_ready:
+            running = running_symbol_group_id(self._db)
+            self._live = running or self._db.scalar(
+                select(SymbolGroup.id).where(SymbolGroup.is_default.is_(True)).limit(1)
+            )
+            self._live_ready = True
+        return self._live
+
+    def group_slots(self, group_id: str) -> list[BubbleSlotInfo]:
+        cached = self._slots.get(group_id)
+        if cached is None:
+            cached = read_bubble_slots(
+                group_bubble_dir(self._lotties_dir, group_id),
+                f"lotties/{group_id}/bubbles",
+            )
+            self._slots[group_id] = cached
+        return cached
+
+    def for_theme(self, themes_dir: Path, row: Theme) -> list[BubbleSlotInfo]:
+        mode = row.bubble_mode if row.bubble_mode in ("reuse", "own") else "reuse"
+        group_id = row.bubble_group_id or self.live_group_id()
+        fallback = self.group_slots(group_id) if group_id else []
+        if mode != "own":
+            return fallback
+        own = read_bubble_slots(theme_bubble_dir(themes_dir, row.id), f"themes/{row.id}/bubbles")
+        return merge_bubble_slots(own, fallback)
+
+
+def _bubble_catalog(db: Session | None, lotties_dir: Path | None) -> _BubbleCatalog | None:
+    if db is None or lotties_dir is None:
+        return None
+    return _BubbleCatalog(db, lotties_dir)
+
+
+def _row_to_info(
+    row: Theme,
+    themes_dir: Path,
+    *,
+    catalog: _BubbleCatalog | None = None,
+) -> ThemeInfo:
+    mode = row.bubble_mode if row.bubble_mode in ("reuse", "own") else "reuse"
     return ThemeInfo(
         id=row.id,
         label=row.label,
@@ -152,6 +218,9 @@ def _row_to_info(row: Theme, themes_dir: Path) -> ThemeInfo:
         cardOverlayColorEnd=row.card_overlay_color_end,
         cardLightColor1=row.card_light_color_1,
         cardLightColor2=row.card_light_color_2,
+        bubble_mode=mode,
+        bubble_group_id=row.bubble_group_id,
+        bubbles=catalog.for_theme(themes_dir, row) if catalog is not None else [],
     )
 
 
@@ -231,13 +300,18 @@ def _import_legacy_index(db: Session, themes_dir: Path) -> int:
     return imported
 
 
-def ensure_themes_bootstrapped(db: Session, themes_dir: Path) -> list[ThemeInfo]:
+def ensure_themes_bootstrapped(
+    db: Session,
+    themes_dir: Path,
+    *,
+    lotties_dir: Path | None = None,
+) -> list[ThemeInfo]:
     """Seed themes from legacy index.json (or defaults) when the table is empty."""
     if _theme_count(db) == 0:
         imported = _import_legacy_index(db, themes_dir)
         if imported == 0:
             _insert_defaults(db)
-    return list_themes(db, themes_dir, ensure_defaults=False)
+    return list_themes(db, themes_dir, ensure_defaults=False, lotties_dir=lotties_dir)
 
 
 def list_themes(
@@ -245,25 +319,39 @@ def list_themes(
     themes_dir: Path,
     *,
     ensure_defaults: bool = True,
+    lotties_dir: Path | None = None,
 ) -> list[ThemeInfo]:
     if ensure_defaults and _theme_count(db) == 0:
-        return ensure_themes_bootstrapped(db, themes_dir)
+        return ensure_themes_bootstrapped(db, themes_dir, lotties_dir=lotties_dir)
 
     rows = db.scalars(select(Theme).order_by(Theme.sort_order, Theme.label, Theme.id)).all()
     if ensure_defaults and not rows:
-        return ensure_themes_bootstrapped(db, themes_dir)
-    return [_row_to_info(row, themes_dir) for row in rows]
+        return ensure_themes_bootstrapped(db, themes_dir, lotties_dir=lotties_dir)
+    catalog = _bubble_catalog(db, lotties_dir)
+    return [_row_to_info(row, themes_dir, catalog=catalog) for row in rows]
 
 
-def get_theme(db: Session, themes_dir: Path, theme_id: str) -> ThemeInfo:
+def get_theme(
+    db: Session,
+    themes_dir: Path,
+    theme_id: str,
+    *,
+    lotties_dir: Path | None = None,
+) -> ThemeInfo:
     slug = safe_theme_id(theme_id)
     row = db.get(Theme, slug)
     if row is None:
         raise HTTPException(status_code=404, detail=f"Theme “{slug}” not found")
-    return _row_to_info(row, themes_dir)
+    return _row_to_info(row, themes_dir, catalog=_bubble_catalog(db, lotties_dir))
 
 
-def create_theme(db: Session, themes_dir: Path, request: CreateThemeRequest) -> ThemeInfo:
+def create_theme(
+    db: Session,
+    themes_dir: Path,
+    request: CreateThemeRequest,
+    *,
+    lotties_dir: Path | None = None,
+) -> ThemeInfo:
     theme_id = safe_theme_id(request.id)
     label = request.label.strip()
     if not label:
@@ -293,7 +381,18 @@ def create_theme(db: Session, themes_dir: Path, request: CreateThemeRequest) -> 
     )
     db.add(row)
     db.flush()
-    return _row_to_info(row, themes_dir)
+    return _row_to_info(row, themes_dir, catalog=_bubble_catalog(db, lotties_dir))
+
+
+def _require_bubble_group(db: Session, group_id: str | None) -> str | None:
+    if group_id is None:
+        return None
+    cleaned = group_id.strip()
+    if not cleaned:
+        return None
+    if db.get(SymbolGroup, cleaned) is None:
+        raise HTTPException(status_code=400, detail=f"Unknown symbol group: {cleaned}")
+    return cleaned
 
 
 def update_theme(
@@ -301,6 +400,8 @@ def update_theme(
     themes_dir: Path,
     theme_id: str,
     request: UpdateThemeRequest,
+    *,
+    lotties_dir: Path | None = None,
 ) -> ThemeInfo:
     slug = safe_theme_id(theme_id)
     row = db.get(Theme, slug)
@@ -328,9 +429,14 @@ def update_theme(
         if api_key in set_fields:
             setattr(row, column, _clean_optional_str(getattr(request, api_key)))
 
+    if "bubble_mode" in set_fields and request.bubble_mode is not None:
+        row.bubble_mode = request.bubble_mode
+    if "bubble_group_id" in set_fields:
+        row.bubble_group_id = _require_bubble_group(db, request.bubble_group_id)
+
     row.updated_at = datetime.now(timezone.utc)
     db.flush()
-    return _row_to_info(row, themes_dir)
+    return _row_to_info(row, themes_dir, catalog=_bubble_catalog(db, lotties_dir))
 
 
 def delete_theme(db: Session, themes_dir: Path, theme_id: str) -> None:
@@ -345,7 +451,13 @@ def delete_theme(db: Session, themes_dir: Path, theme_id: str) -> None:
         shutil.rmtree(theme_dir, ignore_errors=True)
 
 
-def reorder_themes(db: Session, themes_dir: Path, theme_ids: list[str]) -> list[ThemeInfo]:
+def reorder_themes(
+    db: Session,
+    themes_dir: Path,
+    theme_ids: list[str],
+    *,
+    lotties_dir: Path | None = None,
+) -> list[ThemeInfo]:
     rows = list(db.scalars(select(Theme)).all())
     by_id = {row.id: row for row in rows}
     ordered: list[Theme] = []
@@ -365,7 +477,8 @@ def reorder_themes(db: Session, themes_dir: Path, theme_ids: list[str]) -> list[
         row.sort_order = index
         row.updated_at = now
     db.flush()
-    return [_row_to_info(row, themes_dir) for row in ordered]
+    catalog = _bubble_catalog(db, lotties_dir)
+    return [_row_to_info(row, themes_dir, catalog=catalog) for row in ordered]
 
 
 async def upload_theme_intro(
@@ -373,6 +486,8 @@ async def upload_theme_intro(
     themes_dir: Path,
     theme_id: str,
     upload: UploadFile,
+    *,
+    lotties_dir: Path | None = None,
 ) -> ThemeInfo:
     theme = get_theme(db, themes_dir, theme_id)
     original = Path(upload.filename or "").name
@@ -390,7 +505,7 @@ async def upload_theme_intro(
             old.unlink()
     target = theme_dir / f"intro{ext}"
     target.write_bytes(data)
-    return get_theme(db, themes_dir, theme.id)
+    return get_theme(db, themes_dir, theme.id, lotties_dir=lotties_dir)
 
 
 async def _read_mp3(upload: UploadFile) -> bytes:
@@ -427,25 +542,39 @@ async def upload_theme_bgm(
     themes_dir: Path,
     theme_id: str,
     upload: UploadFile,
+    *,
+    lotties_dir: Path | None = None,
 ) -> ThemeInfo:
     theme = get_theme(db, themes_dir, theme_id)
     data = await _read_mp3(upload)
     theme_dir = themes_dir / theme.id
     theme_dir.mkdir(parents=True, exist_ok=True)
     (theme_dir / "bgm.mp3").write_bytes(data)
-    return get_theme(db, themes_dir, theme.id)
+    return get_theme(db, themes_dir, theme.id, lotties_dir=lotties_dir)
 
 
-def delete_theme_bgm(db: Session, themes_dir: Path, theme_id: str) -> ThemeInfo:
+def delete_theme_bgm(
+    db: Session,
+    themes_dir: Path,
+    theme_id: str,
+    *,
+    lotties_dir: Path | None = None,
+) -> ThemeInfo:
     theme = get_theme(db, themes_dir, theme_id)
     path = themes_dir / theme.id / "bgm.mp3"
     if not path.is_file():
         raise HTTPException(status_code=404, detail=f"Background music not found for theme: {theme.id}")
     path.unlink()
-    return get_theme(db, themes_dir, theme.id)
+    return get_theme(db, themes_dir, theme.id, lotties_dir=lotties_dir)
 
 
-def delete_theme_intro(db: Session, themes_dir: Path, theme_id: str) -> ThemeInfo:
+def delete_theme_intro(
+    db: Session,
+    themes_dir: Path,
+    theme_id: str,
+    *,
+    lotties_dir: Path | None = None,
+) -> ThemeInfo:
     theme = get_theme(db, themes_dir, theme_id)
     theme_dir = themes_dir / theme.id
     removed = False
@@ -456,7 +585,26 @@ def delete_theme_intro(db: Session, themes_dir: Path, theme_id: str) -> ThemeInf
             removed = True
     if not removed:
         raise HTTPException(status_code=404, detail=f"Intro not found for theme: {theme.id}")
-    return get_theme(db, themes_dir, theme.id)
+    return get_theme(db, themes_dir, theme.id, lotties_dir=lotties_dir)
+
+
+async def upload_theme_bubble(
+    db: Session,
+    themes_dir: Path,
+    lotties_dir: Path,
+    theme_id: str,
+    slot: str,
+    upload: UploadFile,
+) -> ThemeInfo:
+    slug = safe_theme_id(theme_id)
+    row = db.get(Theme, slug)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"Theme “{slug}” not found")
+    await save_bubble_upload(theme_bubble_dir(themes_dir, slug), slot, upload)
+    row.bubble_mode = "own"
+    row.updated_at = datetime.now(timezone.utc)
+    db.flush()
+    return _row_to_info(row, themes_dir, catalog=_bubble_catalog(db, lotties_dir))
 
 
 def resolve_theme_id(db: Session, theme_or_label: str) -> str | None:
