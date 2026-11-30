@@ -41,6 +41,7 @@ import {
   type SymbolGroupInfo,
   type SymbolInfo,
 } from "./shared/symbols";
+import { fetchThemeSessions, type ThemeSessionInfo } from "./shared/themeSessions";
 import { applySymbolCatalog, loadSymbolTypes } from "./game/matchGame";
 
 const iconProps = { size: 16, strokeWidth: 2 } as const;
@@ -64,14 +65,26 @@ export function SymbolsPage() {
   const [renameGroupOpen, setRenameGroupOpen] = useState(false);
   const [renameGroupLabel, setRenameGroupLabel] = useState("");
   const fileInputs = useRef<Map<string, HTMLInputElement>>(new Map());
+  const [sessions, setSessions] = useState<ThemeSessionInfo[]>([]);
   const groupsRef = useRef(groups);
   groupsRef.current = groups;
+  // Pack players get right now: the live season's pack, else the game default.
+  const liveGroupId =
+    sessions.find((session) => session.is_running)?.effective_symbol_group_id ||
+    groups.find((group) => group.is_default)?.id ||
+    "";
+  const liveGroupRef = useRef(liveGroupId);
+  liveGroupRef.current = liveGroupId;
   const loadSeq = useRef(0);
 
   const selectedGroup = groups.find((group) => group.id === selectedGroupId) ?? null;
   const selectValue = groups.some((group) => group.id === selectedGroupId)
     ? selectedGroupId
     : groups.find((group) => group.is_default)?.id || groups[0]?.id || "";
+
+  const seasonsUsingGroup = sessions.filter(
+    (season) => season.effective_symbol_group_id === selectedGroupId,
+  );
 
   const loadSymbolsForGroup = useCallback(async (groupId: string) => {
     if (!groupId) {
@@ -81,15 +94,21 @@ export function SymbolsPage() {
     const next = await fetchSymbols(groupId);
     if (seq !== loadSeq.current) return;
     setSymbols(next);
-    const defaultId = groupsRef.current.find((group) => group.is_default)?.id;
-    if (!defaultId || defaultId === groupId) {
+    const liveId = liveGroupRef.current;
+    if (!liveId || liveId === groupId) {
       applySymbolCatalog(next);
     }
   }, []);
 
   const refresh = useCallback(async (preferId?: string) => {
-    const nextGroups = await fetchSymbolGroups();
+    const [nextGroups, nextSessions] = await Promise.all([fetchSymbolGroups(), fetchThemeSessions()]);
     setGroups(nextGroups);
+    setSessions(nextSessions);
+    // loadSymbolsForGroup runs before the next render, so refresh the live pack ref here.
+    liveGroupRef.current =
+      nextSessions.find((session) => session.is_running)?.effective_symbol_group_id ||
+      nextGroups.find((group) => group.is_default)?.id ||
+      "";
     const active =
       (preferId && nextGroups.some((group) => group.id === preferId) ? preferId : "") ||
       (selectedGroupId && nextGroups.some((group) => group.id === selectedGroupId)
@@ -131,7 +150,7 @@ export function SymbolsPage() {
   function patchSymbol(updated: SymbolInfo) {
     setSymbols((prev) => {
       const next = prev.map((entry) => (entry.id === updated.id ? updated : entry));
-      if (selectedGroup?.is_default) {
+      if (selectedGroupId && selectedGroupId === liveGroupRef.current) {
         applySymbolCatalog(next);
       }
       return next;
@@ -272,7 +291,13 @@ export function SymbolsPage() {
       setError("Cannot delete the default symbol group.");
       return;
     }
-    if (!window.confirm(`Delete symbol group “${selectedGroup.label}”? This cannot be undone.`)) {
+    const losing = seasonsUsingGroup.filter((season) => season.symbol_group_id === selectedGroup.id);
+    const note = losing.length
+      ? ` ${losing.map((season) => season.label).join(", ")} will use the game default pack instead.`
+      : "";
+    if (
+      !window.confirm(`Delete symbol group “${selectedGroup.label}”? This cannot be undone.${note}`)
+    ) {
       return;
     }
     setGroupBusy(true);
@@ -304,7 +329,7 @@ export function SymbolsPage() {
               </Text>
               <Heading size="7">Symbols</Heading>
               <Text color="gray" size="2">
-                Groups are packs of 16 symbols: motion cards use 01–12, photo scratch uses 01–16. Set one as default for the game. Replace uploads a
+                Groups are packs of 16 symbols: motion cards use 01–12, photo scratch uses 01–16. Set one as default for the game; a live season can pick its own pack on the Seasons page. Replace uploads a
                 new .lottie; Rewrite edits the animation JSON.
               </Text>
             </Box>
@@ -333,12 +358,26 @@ export function SymbolsPage() {
             <Flex direction="column" gap="3">
               <Flex align="center" justify="between" wrap="wrap" gap="2">
                 <Text weight="medium">Symbol group</Text>
-                {selectedGroup?.is_default ? (
-                  <Badge color="amber" variant="soft">
-                    Default for game
-                  </Badge>
-                ) : null}
+                <Flex gap="2" wrap="wrap">
+                  {selectedGroupId && selectedGroupId === liveGroupId ? (
+                    <Badge color="green" variant="soft">
+                      Live for players
+                    </Badge>
+                  ) : null}
+                  {selectedGroup?.is_default ? (
+                    <Badge color="amber" variant="soft">
+                      Default for game
+                    </Badge>
+                  ) : null}
+                </Flex>
               </Flex>
+              <Text size="1" color="gray">
+                {seasonsUsingGroup.length
+                  ? `Used by seasons: ${seasonsUsingGroup
+                      .map((season) => (season.is_running ? `${season.label} (live)` : season.label))
+                      .join(", ")}. Pick a pack per season on the Seasons page.`
+                  : "No season uses this group. Pick a pack per season on the Seasons page."}
+              </Text>
               <Flex gap="2" wrap="wrap" align="end">
                 <Box style={{ minWidth: 200, flex: 1 }}>
                   <Text size="1" color="gray" mb="1">

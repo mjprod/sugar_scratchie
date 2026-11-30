@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from backend.db.models import Theme, ThemeSession, ThemeSessionTheme, utcnow
+from backend.db.models import SymbolGroup, Theme, ThemeSession, ThemeSessionTheme, utcnow
 
 DEFAULT_SESSION_ID = "default"
 DEFAULT_ACRONYM = "DF"
@@ -28,6 +28,10 @@ class ThemeSessionInfo(BaseModel):
     acronym: str | None = None
     is_default: bool = False
     theme_ids: list[str] = Field(default_factory=list)
+    # Explicit pack for this season. None on a custom season follows the game default pack.
+    symbol_group_id: str | None = None
+    # Pack players get while this season is live (resolves None to the game default).
+    effective_symbol_group_id: str | None = None
     starts_at: datetime | None = None
     ends_at: datetime | None = None
     status: str
@@ -45,6 +49,8 @@ class UpdateThemeSessionRequest(BaseModel):
     id: str | None = Field(default=None, max_length=64)
     label: str = Field(min_length=1, max_length=120)
     acronym: str | None = Field(default=None, min_length=2, max_length=2)
+    # Omit to keep the current pack. Empty or null on a custom season follows the game default.
+    symbol_group_id: str | None = Field(default=None, max_length=64)
 
 
 class SetThemeSessionThemesRequest(BaseModel):
@@ -143,18 +149,29 @@ def _memberships(db: Session) -> dict[str, list[str]]:
     return grouped
 
 
+def _default_symbol_group_id(db: Session) -> str | None:
+    """Id of the symbol pack flagged as the game default."""
+    return db.scalar(select(SymbolGroup.id).where(SymbolGroup.is_default.is_(True)).limit(1))
+
+
 def _to_info(
     row: ThemeSession,
     theme_ids: list[str],
     now: datetime,
     running_id: str,
+    default_group_id: str | None = None,
 ) -> ThemeSessionInfo:
+    is_default = row.id == DEFAULT_SESSION_ID
+    # The Default season always mirrors the game default pack.
+    explicit = default_group_id if is_default else row.symbol_group_id
     return ThemeSessionInfo(
         id=row.id,
         label=row.label,
         acronym=row.acronym,
-        is_default=row.id == DEFAULT_SESSION_ID,
+        is_default=is_default,
         theme_ids=theme_ids,
+        symbol_group_id=explicit,
+        effective_symbol_group_id=explicit or default_group_id,
         starts_at=row.starts_at,
         ends_at=row.ends_at,
         status=_status(row, now),
@@ -182,7 +199,55 @@ def list_theme_sessions(db: Session) -> list[ThemeSessionInfo]:
     now = utcnow()
     themes = _memberships(db)
     running = _running_row(rows, now, themes)
-    return [_to_info(row, themes.get(row.id, []), now, running.id) for row in rows]
+    default_group_id = _default_symbol_group_id(db)
+    return [
+        _to_info(row, themes.get(row.id, []), now, running.id, default_group_id) for row in rows
+    ]
+
+
+def running_symbol_group_id(db: Session, now: datetime | None = None) -> str | None:
+    """Symbol group chosen by the season running at `now`.
+
+    None means no season override: the caller uses the game default pack. The
+    Default season always follows that pack, so it returns None too.
+    """
+    ensure_default_theme_session(db)
+    moment = now or utcnow()
+    rows = list(db.scalars(select(ThemeSession)).all())
+    running = _running_row(rows, moment, _memberships(db))
+    if running.id == DEFAULT_SESSION_ID or not running.symbol_group_id:
+        return None
+    return running.symbol_group_id
+
+
+def _info_for(db: Session, row: ThemeSession, theme_ids: list[str], now: datetime) -> ThemeSessionInfo:
+    rows = list(db.scalars(select(ThemeSession)).all())
+    running = _running_row(rows, now, _memberships(db))
+    return _to_info(row, theme_ids, now, running.id, _default_symbol_group_id(db))
+
+
+def set_default_season_symbol_group(db: Session, group_id: str | None) -> None:
+    """Make `group_id` the game default pack and mirror it on the Default season.
+
+    Symbols page "Set default" and the Default season's pack picker both land here,
+    so the two stay the same pack.
+    """
+    default = ensure_default_theme_session(db)
+    if group_id is not None:
+        db.execute(update(SymbolGroup).where(SymbolGroup.id != group_id).values(is_default=False))
+        db.execute(update(SymbolGroup).where(SymbolGroup.id == group_id).values(is_default=True))
+    default.symbol_group_id = group_id
+    db.flush()
+
+
+def _resolve_symbol_group(db: Session, value: str | None) -> str | None:
+    """Validate a requested pack id. Empty means follow the game default."""
+    group_id = (value or "").strip()
+    if not group_id:
+        return None
+    if db.get(SymbolGroup, group_id) is None:
+        raise HTTPException(status_code=400, detail=f"Unknown symbol group: {group_id}")
+    return group_id
 
 
 def running_theme_ids(db: Session, now: datetime | None = None) -> set[str] | None:
@@ -272,10 +337,7 @@ def create_theme_session(db: Session, request: CreateThemeSessionRequest) -> The
     row = ThemeSession(id=session_id, label=label, acronym=acronym, sort_order=int(max_sort) + 1)
     db.add(row)
     db.flush()
-    now = utcnow()
-    rows = list(db.scalars(select(ThemeSession)).all())
-    running = _running_row(rows, now, _memberships(db))
-    return _to_info(row, [], now, running.id)
+    return _info_for(db, row, [], utcnow())
 
 
 def _rename_session(db: Session, row: ThemeSession, new_id: str) -> ThemeSession:
@@ -293,6 +355,7 @@ def _rename_session(db: Session, row: ThemeSession, new_id: str) -> ThemeSession
         acronym=None,
         starts_at=row.starts_at,
         ends_at=row.ends_at,
+        symbol_group_id=row.symbol_group_id,
         sort_order=row.sort_order,
         created_at=row.created_at,
         updated_at=now,
@@ -324,26 +387,30 @@ def update_theme_session(
     if not acronym:
         raise HTTPException(status_code=400, detail="Acronym is required")
     _reject_acronym_clash(db, acronym, except_id=row.id)
+    change_group = "symbol_group_id" in request.model_fields_set
+    group_id = _resolve_symbol_group(db, request.symbol_group_id) if change_group else None
     if row.id == DEFAULT_SESSION_ID:
         if request.id and safe_session_id(request.id) != DEFAULT_SESSION_ID:
             raise HTTPException(status_code=400, detail="The default season id stays default")
+        if change_group and group_id is None:
+            raise HTTPException(status_code=400, detail="The default season needs a symbol group")
         row.label = label
         row.acronym = acronym
+        if change_group:
+            set_default_season_symbol_group(db, group_id)
         row.updated_at = utcnow()
         db.flush()
-        rows = list(db.scalars(select(ThemeSession)).all())
-        running = _running_row(rows, now := utcnow(), _memberships(db))
-        return _to_info(row, _theme_ids_for(db, row.id), now, running.id)
+        return _info_for(db, row, _theme_ids_for(db, row.id), utcnow())
     new_id = safe_session_id(request.id) if request.id else row.id
     if new_id != row.id:
         row = _rename_session(db, row, new_id)
     row.label = label
     row.acronym = acronym
+    if change_group:
+        row.symbol_group_id = group_id
     row.updated_at = utcnow()
     db.flush()
-    rows = list(db.scalars(select(ThemeSession)).all())
-    running = _running_row(rows, now := utcnow(), _memberships(db))
-    return _to_info(row, _theme_ids_for(db, row.id), now, running.id)
+    return _info_for(db, row, _theme_ids_for(db, row.id), utcnow())
 
 
 def set_theme_session_themes(
@@ -380,9 +447,7 @@ def set_theme_session_themes(
         db.add(ThemeSessionTheme(session_id=row.id, theme_id=theme.id, sort_order=index))
     row.updated_at = now
     db.flush()
-    rows = list(db.scalars(select(ThemeSession)).all())
-    running = _running_row(rows, now, _memberships(db))
-    return _to_info(row, [theme.id for theme in ordered], now, running.id)
+    return _info_for(db, row, [theme.id for theme in ordered], now)
 
 
 def set_theme_session_window(

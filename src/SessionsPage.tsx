@@ -11,10 +11,12 @@ import {
   Flex,
   Grid,
   Heading,
+  Select,
   Text,
   TextField,
 } from "@radix-ui/themes";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { fetchSymbolGroups, type SymbolGroupInfo } from "./shared/symbols";
 import { fetchThemes, type ThemeInfo } from "./shared/themes";
 import {
   createThemeSession,
@@ -30,6 +32,8 @@ import {
 const iconProps = { size: 16, strokeWidth: 2 } as const;
 const SESSION_ID_PATTERN = /^[a-z][a-z0-9_]*$/;
 const ACRONYM_PATTERN = /^[A-Za-z]{2}$/;
+/** Radix Select rejects empty values, so "follow the game default" gets a sentinel. */
+const FOLLOW_DEFAULT_GROUP = "__follow_default__";
 
 const STATUS_LABEL: Record<ThemeSessionStatus, string> = {
   fallback: "Fallback",
@@ -76,6 +80,8 @@ function isoToLocalInput(value: string | null | undefined): string {
 export function SessionsPage() {
   const [sessions, setSessions] = useState<ThemeSessionInfo[]>([]);
   const [themes, setThemes] = useState<ThemeInfo[]>([]);
+  const [symbolGroups, setSymbolGroups] = useState<SymbolGroupInfo[]>([]);
+  const [createGroupId, setCreateGroupId] = useState(FOLLOW_DEFAULT_GROUP);
   const [selectedId, setSelectedId] = useState("default");
   const [checked, setChecked] = useState<string[]>([]);
   const [createId, setCreateId] = useState("");
@@ -107,8 +113,13 @@ export function SessionsPage() {
   }, []);
 
   const refresh = useCallback(async () => {
-    const [nextSessions, nextThemes] = await Promise.all([fetchThemeSessions(), fetchThemes()]);
+    const [nextSessions, nextThemes, nextGroups] = await Promise.all([
+      fetchThemeSessions(),
+      fetchThemes(),
+      fetchSymbolGroups(),
+    ]);
     setThemes(nextThemes);
+    setSymbolGroups(nextGroups);
     applySessions(nextSessions);
   }, [applySessions]);
 
@@ -124,7 +135,29 @@ export function SessionsPage() {
     setCreateId(selected.id);
     setCreateLabel(selected.label);
     setCreateAcronym(selected.acronym ?? "");
-  }, [creating, selected?.id, selected?.label, selected?.acronym, selected?.starts_at, selected?.ends_at, selected?.theme_ids]);
+    setCreateGroupId(
+      selected.is_default
+        ? selected.effective_symbol_group_id || FOLLOW_DEFAULT_GROUP
+        : selected.symbol_group_id || FOLLOW_DEFAULT_GROUP,
+    );
+  }, [
+    creating,
+    selected?.id,
+    selected?.label,
+    selected?.acronym,
+    selected?.starts_at,
+    selected?.ends_at,
+    selected?.theme_ids,
+    selected?.symbol_group_id,
+    selected?.effective_symbol_group_id,
+  ]);
+
+  const defaultGroup = symbolGroups.find((group) => group.is_default) ?? null;
+
+  function groupLabel(groupId: string | null | undefined): string {
+    if (!groupId) return defaultGroup ? `${defaultGroup.label} (game default)` : "Game default";
+    return symbolGroups.find((group) => group.id === groupId)?.label ?? groupId;
+  }
 
   function toggleTheme(themeId: string, on: boolean) {
     setChecked((current) => {
@@ -157,7 +190,8 @@ export function SessionsPage() {
               <Heading size="7">Seasons</Heading>
               <Text color="gray" size="2">
                 Default is the normal theme list. A season replaces it only between its start
-                and end. Outside those times, players see Default again.
+                and end, and it also swaps the symbol pack. Outside those times, players see
+                Default again.
               </Text>
             </Box>
             <Flex gap="2" wrap="wrap">
@@ -225,6 +259,34 @@ export function SessionsPage() {
                     }
                   />
                 </label>
+                <label>
+                  <Text as="div" mb="1" size="1" weight="medium" color="gray">
+                    Symbol group
+                  </Text>
+                  <Select.Root
+                    value={createGroupId}
+                    disabled={busy || symbolGroups.length === 0}
+                    onValueChange={setCreateGroupId}
+                  >
+                    <Select.Trigger style={{ width: "100%" }} aria-label="Symbol group" />
+                    <Select.Content>
+                      {editing && selected?.is_default ? null : (
+                        <Select.Item value={FOLLOW_DEFAULT_GROUP}>
+                          {defaultGroup ? `${defaultGroup.label} (game default)` : "Game default"}
+                        </Select.Item>
+                      )}
+                      {symbolGroups.map((group) => (
+                        <Select.Item key={group.id} value={group.id}>
+                          {group.label}
+                        </Select.Item>
+                      ))}
+                    </Select.Content>
+                  </Select.Root>
+                  <Text as="div" mt="1" size="1" color="gray">
+                    Players get this symbol pack while the season is live.
+                    {editing && selected?.is_default ? " Default also sets the game default pack." : ""}
+                  </Text>
+                </label>
                 <Button
                   disabled={busy}
                   onClick={() =>
@@ -242,17 +304,31 @@ export function SessionsPage() {
                       if (!ACRONYM_PATTERN.test(acronym)) {
                         throw new Error("Acronym must be 2 letters.");
                       }
+                      const symbolGroupId = createGroupId === FOLLOW_DEFAULT_GROUP ? null : createGroupId;
                       if (editing && selected) {
                         const updated = await updateThemeSession(selected.id, {
                           id: selected.is_default ? "default" : id,
                           label,
                           acronym,
+                          symbol_group_id: symbolGroupId,
                         });
-                        const next = await fetchThemeSessions();
+                        const [next, nextGroups] = await Promise.all([
+                          fetchThemeSessions(),
+                          fetchSymbolGroups(),
+                        ]);
+                        setSymbolGroups(nextGroups);
                         applySessions(next, updated.id);
                         return;
                       }
                       const created = await createThemeSession(id, label, acronym);
+                      if (symbolGroupId) {
+                        await updateThemeSession(created.id, {
+                          id: created.id,
+                          label,
+                          acronym,
+                          symbol_group_id: symbolGroupId,
+                        });
+                      }
                       setCreating(false);
                       const next = await fetchThemeSessions();
                       applySessions(next, created.id);
@@ -278,6 +354,7 @@ export function SessionsPage() {
                     setCreateId("");
                     setCreateLabel("");
                     setCreateAcronym("");
+                    setCreateGroupId(FOLLOW_DEFAULT_GROUP);
                   }}
                 >
                   New season
@@ -308,6 +385,9 @@ export function SessionsPage() {
                           </Code>
                         ) : null}
                         <span>{session.label}</span>
+                        <Text size="1" color="gray">
+                          · {groupLabel(session.effective_symbol_group_id)}
+                        </Text>
                       </Flex>
                       <Badge color={statusColor(session.status)} variant="soft">
                         {session.is_running ? "Live" : STATUS_LABEL[session.status]}

@@ -11,10 +11,11 @@ from urllib.parse import quote
 
 from fastapi import HTTPException, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from backend.db.models import Symbol, SymbolGroup
+from backend.theme_sessions_store import running_symbol_group_id, set_default_season_symbol_group
 
 # Motion cards use slots 01-12; photo scratch uses all 16.
 SYMBOL_COUNT = 16
@@ -215,6 +216,16 @@ def resolve_group_id(db: Session, group_id: str | None) -> str:
     if group_id is None or not group_id.strip():
         return get_default_group(db).id
     return _require_group(db, group_id.strip()).id
+
+
+def resolve_live_group_id(db: Session, group_id: str | None) -> str:
+    """Explicit group wins. Otherwise the running season's pack, then the game default."""
+    if group_id is not None and group_id.strip():
+        return resolve_group_id(db, group_id)
+    season_group = running_symbol_group_id(db)
+    if season_group is not None and db.get(SymbolGroup, season_group) is not None:
+        return season_group
+    return get_default_group(db).id
 
 
 def write_symbols_index(db: Session, lotties_dir: Path) -> list[SymbolInfo]:
@@ -439,9 +450,8 @@ def update_symbol_group(
 
 def set_default_symbol_group(db: Session, lotties_dir: Path, group_id: str) -> SymbolGroupInfo:
     row = _require_group(db, group_id)
-    db.execute(update(SymbolGroup).where(SymbolGroup.id != row.id).values(is_default=False))
-    row.is_default = True
-    db.flush()
+    set_default_season_symbol_group(db, row.id)
+    db.refresh(row)
     write_symbols_index(db, lotties_dir)
     return _group_to_info(row)
 
@@ -486,7 +496,7 @@ def list_symbols(
     if _group_count(db) == 0:
         ensure_symbols_bootstrapped(db, lotties_dir)
 
-    resolved = resolve_group_id(db, group_id)
+    resolved = resolve_live_group_id(db, group_id)
     _ensure_group_slots(db, lotties_dir, resolved)
 
     rows = db.scalars(

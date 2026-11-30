@@ -228,6 +228,10 @@ class ThemeSession(Base):
     acronym: Mapped[str | None] = mapped_column(Text, nullable=True)
     starts_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Symbol pack shown while this season is live. NULL follows the game default pack.
+    symbol_group_id: Mapped[str | None] = mapped_column(
+        Text, ForeignKey("symbol_groups.id", ondelete="SET NULL"), nullable=True
+    )
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
