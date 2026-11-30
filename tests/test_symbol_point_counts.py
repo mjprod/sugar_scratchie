@@ -54,3 +54,42 @@ def test_symbols_catalog_has_sixteen_slots(client):
     assert response.status_code == 200, response.text
     ids = [symbol["id"] for symbol in response.json()["symbols"]]
     assert ids == [f"{n:02d}" for n in range(1, 17)]
+
+
+def test_empty_slots_are_not_ready(client):
+    symbols = client.get("/api/symbols").json()["symbols"]
+    ready = {symbol["id"]: symbol["ready"] for symbol in symbols}
+    assert all(ready[f"{n:02d}"] for n in range(1, 13))
+    assert not any(ready[f"{n}"] for n in range(13, 17))
+
+
+def test_top_up_keeps_existing_points_and_lands_on_garment(tmp_path: Path):
+    from backend.services.mesh_symbols import read_symbol_points, top_up_symbol_points
+
+    cols, rows = 6, 8
+    uv = [[c / (cols - 1), r / (rows - 1)] for r in range(rows) for c in range(cols)]
+    garment = [1 if 1 <= c <= 4 and 1 <= r <= 6 else 0 for r in range(rows) for c in range(cols)]
+    path = tmp_path / "mesh.json"
+    existing = _points(12)
+    path.write_text(
+        json.dumps(
+            {
+                "mesh": {"cols": cols, "rows": rows},
+                "canvas": {"width": 390, "height": 672},
+                "uv": uv,
+                "garment": garment,
+                "frames": [{"t": 0, "verts": uv, "vis": garment}],
+                "symbolPoints": existing,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert top_up_symbol_points(path, 16, seed="t") == 4
+    points = read_symbol_points(path)
+    assert len(points) == 16
+    assert points[:12] == existing
+    for point in points[12:]:
+        assert 1 / (cols - 1) <= point["u"] <= 4 / (cols - 1)
+        assert 1 / (rows - 1) <= point["v"] <= 6 / (rows - 1)
+    assert top_up_symbol_points(path, 16) == 0

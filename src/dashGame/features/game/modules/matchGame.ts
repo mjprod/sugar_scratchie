@@ -130,7 +130,12 @@ export function resolveScratchOutcome(options: {
   return "no-match";
 }
 
-export type SymbolTypeEntry = { src: string; label: string };
+export type SymbolTypeEntry = {
+  src: string;
+  label: string;
+  /** False while a catalog slot has no uploaded .lottie yet; never rolled into a round. */
+  ready?: boolean;
+};
 
 export const DEFAULT_SYMBOL_TYPES: SymbolTypeEntry[] = [
   { src: "/lotties/01-Heart.lottie", label: "Heart" },
@@ -146,10 +151,10 @@ export const DEFAULT_SYMBOL_TYPES: SymbolTypeEntry[] = [
   { src: "/lotties/11-Diamond%20Cards.lottie", label: "Diamond Cards" },
   { src: "/lotties/12-WinnerTrophy.lottie", label: "Trophy" },
   // Photo-scratch-only slots until a .lottie is uploaded on the Symbols page.
-  { src: "/lotties/13-Symbol%2013.lottie", label: "Symbol 13" },
-  { src: "/lotties/14-Symbol%2014.lottie", label: "Symbol 14" },
-  { src: "/lotties/15-Symbol%2015.lottie", label: "Symbol 15" },
-  { src: "/lotties/16-Symbol%2016.lottie", label: "Symbol 16" },
+  { src: "/lotties/13-Symbol%2013.lottie", label: "Symbol 13", ready: false },
+  { src: "/lotties/14-Symbol%2014.lottie", label: "Symbol 14", ready: false },
+  { src: "/lotties/15-Symbol%2015.lottie", label: "Symbol 15", ready: false },
+  { src: "/lotties/16-Symbol%2016.lottie", label: "Symbol 16", ready: false },
 ];
 
 /** Live catalog used by the match game (mutated when index loads / admin saves). */
@@ -163,6 +168,7 @@ type CatalogRow = {
   label?: string;
   src?: string;
   updated_at?: number;
+  ready?: boolean;
 };
 
 function encodeLottiePath(file: string, updatedAt = 0): string {
@@ -184,7 +190,7 @@ function rowsToEntries(rows: CatalogRow[]): SymbolTypeEntry[] | null {
     const row = byId.get(id) ?? rows[i];
     if (!row) {
       if (i < MOTION_SYMBOL_TYPE_COUNT) return null;
-      next.push({ ...DEFAULT_SYMBOL_TYPES[i]! });
+      next.push({ ...DEFAULT_SYMBOL_TYPES[i]!, ready: false });
       continue;
     }
     const label =
@@ -204,7 +210,7 @@ function rowsToEntries(rows: CatalogRow[]): SymbolTypeEntry[] | null {
     if (updatedAt > 0 && !src.includes("?v=")) {
       src = `${src}${src.includes("?") ? "&" : "?"}v=${Math.floor(updatedAt)}`;
     }
-    next.push({ src, label });
+    next.push({ src, label, ready: row.ready !== false });
   }
   return next;
 }
@@ -251,12 +257,24 @@ export async function loadSymbolTypes(): Promise<boolean> {
   return loadPromise;
 }
 
-function randomSymbolIds(count: number, pool: number): number[] {
-  return Array.from({ length: count }, () => Math.floor(Math.random() * pool));
+function randomSymbolIds(count: number, pool: readonly number[]): number[] {
+  return Array.from(
+    { length: count },
+    () => pool[Math.floor(Math.random() * pool.length)]!,
+  );
 }
 
-function symbolPool(kind: SymbolCardKind): number {
-  return kind === "photo" ? PHOTO_SYMBOL_TYPE_COUNT : MOTION_SYMBOL_TYPE_COUNT;
+/** Symbol type ids a round may roll. Photo skips slots with no animation yet. */
+function symbolPool(kind: SymbolCardKind): number[] {
+  const size =
+    kind === "photo" ? PHOTO_SYMBOL_TYPE_COUNT : MOTION_SYMBOL_TYPE_COUNT;
+  const ids: number[] = [];
+  for (let i = 0; i < size; i += 1) {
+    if (kind === "motion" || SYMBOL_TYPES[i]?.ready !== false) ids.push(i);
+  }
+  return ids.length > 0
+    ? ids
+    : Array.from({ length: MOTION_SYMBOL_TYPE_COUNT }, (_, i) => i);
 }
 
 export function buildTopSymbols(kind: SymbolCardKind = "motion"): number[] {

@@ -61,6 +61,8 @@ class SymbolInfo(BaseModel):
     label: str
     src: str
     updated_at: float = 0
+    # False until an animation file exists on disk (slots 13-16 start empty).
+    ready: bool = True
 
 
 class CreateSymbolGroupRequest(BaseModel):
@@ -149,8 +151,14 @@ def _group_dir(lotties_dir: Path, group_id: str) -> Path:
     return lotties_dir / group_id
 
 
-def _row_to_info(row: Symbol) -> SymbolInfo:
+def _row_to_info(row: Symbol, lotties_dir: Path | None = None) -> SymbolInfo:
     stamp = _updated_at_unix(row.updated_at)
+    ready = True
+    if lotties_dir is not None:
+        try:
+            ready = _asset_path(lotties_dir, row.file).is_file()
+        except HTTPException:
+            ready = False
     return SymbolInfo(
         id=row.id,
         group_id=row.group_id,
@@ -158,6 +166,7 @@ def _row_to_info(row: Symbol) -> SymbolInfo:
         label=row.label,
         src=public_src(row.file, stamp),
         updated_at=stamp,
+        ready=ready,
     )
 
 
@@ -484,7 +493,7 @@ def list_symbols(
         select(Symbol).where(Symbol.group_id == resolved).order_by(Symbol.id)
     ).all()
     by_id = {row.id: row for row in rows}
-    symbols = [_row_to_info(by_id[symbol_id]) for symbol_id, _, _ in DEFAULT_SYMBOLS if symbol_id in by_id]
+    symbols = [_row_to_info(by_id[symbol_id], lotties_dir) for symbol_id, _, _ in DEFAULT_SYMBOLS if symbol_id in by_id]
 
     if write_mirror:
         _maybe_write_mirror(db, lotties_dir, resolved)
@@ -515,7 +524,7 @@ def update_symbol(
     row.label = label
     db.flush()
     _maybe_write_mirror(db, lotties_dir, row.group_id)
-    return _row_to_info(row)
+    return _row_to_info(row, lotties_dir)
 
 
 def _touch_symbol(
@@ -529,7 +538,7 @@ def _touch_symbol(
     row.updated_at = datetime.now(timezone.utc)
     db.flush()
     _maybe_write_mirror(db, lotties_dir, row.group_id)
-    return _row_to_info(row)
+    return _row_to_info(row, lotties_dir)
 
 
 def _sanitize_lottie_name(original: str, fallback: str) -> str:
