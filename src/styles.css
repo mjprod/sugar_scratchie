@@ -3910,6 +3910,68 @@ dd {
   animation: none;
 }
 
+.photo-scratch-stage .body-symbol-marker.is-color,
+.photo-scratch-stage .body-symbol-marker.is-plain {
+  overflow: visible;
+  z-index: 8;
+}
+
+.photo-scratch-stage .body-symbol-marker.is-color .body-symbol-icon,
+.photo-scratch-stage .body-symbol-marker.is-plain .body-symbol-icon {
+  position: relative;
+  z-index: 1;
+  width: 44px;
+  height: 44px;
+  pointer-events: none;
+}
+
+.photo-scratch-stage .bubble-hit,
+.photo-scratch-stage .body-symbol-bubble-overlay {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 88px;
+  height: 88px;
+  margin: -44px 0 0 -44px;
+  z-index: 2;
+}
+
+.photo-scratch-stage .body-symbol-bubble {
+  width: 88px;
+  height: 88px;
+  pointer-events: none;
+}
+
+.photo-scratch-stage .bubble-hit {
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  display: grid;
+  place-items: center;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.photo-scratch-stage .bubble-ring {
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 4px rgb(255 255 255 / 0.92);
+  pointer-events: none;
+}
+
+.photo-scratch-stage .bubble-ring[data-color="blue"] { box-shadow: inset 0 0 0 4px #3b82f6; }
+.photo-scratch-stage .bubble-ring[data-color="green"] { box-shadow: inset 0 0 0 4px #22c55e; }
+.photo-scratch-stage .bubble-ring[data-color="pink"] { box-shadow: inset 0 0 0 4px #ec4899; }
+.photo-scratch-stage .bubble-ring[data-color="orange"] { box-shadow: inset 0 0 0 4px #f97316; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .photo-scratch-stage .bubble-hit:active {
+    scale: 0.97;
+  }
+}
+
 /* Found on her body but no top-bar claim left — same desat as dormant slots. */
 .body-symbol-marker.is-missed {
   filter: saturate(0) brightness(1.25);

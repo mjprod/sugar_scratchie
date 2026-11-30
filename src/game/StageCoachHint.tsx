@@ -1,18 +1,18 @@
 import { PHOTO_BODY_SYMBOL_COUNT } from "./matchGame";
 
-export type StageCoachPhase = "bar" | "hunt" | "hidden";
+export type StageCoachPhase = "hunt" | "sequence" | "hidden";
 
 export function resolveStageCoachPhase(options: {
   active: boolean;
-  topBarPhase: "center" | "docked" | "showcase";
   found: number;
   total?: number;
+  awaitingSequence?: boolean;
 }): StageCoachPhase {
   const total = options.total ?? PHOTO_BODY_SYMBOL_COUNT;
   if (!options.active) return "hidden";
-  if (options.topBarPhase === "showcase") return "hidden";
-  if (options.topBarPhase === "center") return "bar";
-  if (options.found >= total) return "hidden";
+  if (options.found >= total) {
+    return options.awaitingSequence ? "sequence" : "hidden";
+  }
   return "hunt";
 }
 
@@ -21,12 +21,10 @@ export function stageCoachLabel(
   found: number,
   total = PHOTO_BODY_SYMBOL_COUNT,
 ): string {
-  if (phase === "bar") return "Scratch the foil to reveal";
-  if (phase === "hunt") {
-    if (found <= 0) return "Match the symbols on her";
-    return `${found} of ${total} found — keep scratching`;
-  }
-  return "";
+  if (phase === "sequence") return "Tap the same color";
+  if (phase !== "hunt") return "";
+  if (found <= 0) return "Match the symbols on her";
+  return `${found} of ${total} found — keep scratching`;
 }
 
 type StageCoachHintProps = {
@@ -35,7 +33,7 @@ type StageCoachHintProps = {
   total?: number;
 };
 
-/** On-stage coaching pill — bar reveal, then body-symbol hunt. */
+/** On-stage coaching pill for the body-symbol hunt. */
 export function StageCoachHint({
   phase,
   found,
