@@ -1,4 +1,5 @@
 import { api, operatorFetch } from "./api";
+import type { ThemeSessionInfo } from "./themeSessions";
 
 export type SymbolGroupInfo = {
   id: string;
@@ -62,6 +63,21 @@ export async function setDefaultSymbolGroup(groupId: string): Promise<SymbolGrou
   return api<SymbolGroupInfo>(`/api/symbol-groups/${encodeURIComponent(groupId)}/default`, {
     method: "POST",
   });
+}
+
+/** Make this pack the one custom seasons listed here use. Unlisted seasons fall back to the game default. */
+export async function setSymbolGroupSeasons(
+  groupId: string,
+  seasonIds: string[],
+): Promise<ThemeSessionInfo[]> {
+  const data = await api<{ sessions: ThemeSessionInfo[] }>(
+    `/api/symbol-groups/${encodeURIComponent(groupId)}/seasons`,
+    {
+      method: "PUT",
+      body: JSON.stringify({ season_ids: seasonIds }),
+    },
+  );
+  return Array.isArray(data.sessions) ? data.sessions : [];
 }
 
 export async function deleteSymbolGroup(groupId: string): Promise<void> {

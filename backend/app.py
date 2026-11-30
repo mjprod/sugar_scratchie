@@ -116,9 +116,11 @@ from backend.models_store import (
 )
 from backend.theme_sessions_store import (
     CreateThemeSessionRequest,
+    SetGroupSeasonsRequest,
     SetThemeSessionThemesRequest,
     SetThemeSessionWindowRequest,
     UpdateThemeSessionRequest,
+    assign_group_seasons,
     create_theme_session,
     delete_theme_session,
     list_theme_sessions,
@@ -1916,6 +1918,16 @@ def put_symbol_group(
 ) -> dict:
     group = update_symbol_group(db, LOTTIES_DIR, group_id, request)
     return group.dict()
+
+
+@app.put("/api/symbol-groups/{group_id}/seasons")
+def put_symbol_group_seasons(
+    group_id: str,
+    request: SetGroupSeasonsRequest,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    sessions = assign_group_seasons(db, group_id, request)
+    return {"sessions": [session.model_dump(mode="json") for session in sessions]}
 
 
 @app.post("/api/symbol-groups/{group_id}/default")

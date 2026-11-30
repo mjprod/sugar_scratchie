@@ -8,6 +8,10 @@ export type ThemeSessionInfo = {
   acronym?: string | null;
   is_default: boolean;
   theme_ids: string[];
+  /** Pack picked for this season. Null on a custom season follows the game default pack. */
+  symbol_group_id?: string | null;
+  /** Pack players get while this season is live. */
+  effective_symbol_group_id?: string | null;
   starts_at?: string | null;
   ends_at?: string | null;
   status: ThemeSessionStatus;
@@ -24,16 +28,22 @@ export async function createThemeSession(
   id: string,
   label: string,
   acronym: string,
+  symbolGroupId?: string | null,
 ): Promise<ThemeSessionInfo> {
   return api<ThemeSessionInfo>("/api/theme-sessions", {
     method: "POST",
-    body: JSON.stringify({ id, label, acronym }),
+    body: JSON.stringify({
+      id,
+      label,
+      acronym,
+      ...(symbolGroupId ? { symbol_group_id: symbolGroupId } : {}),
+    }),
   });
 }
 
 export async function updateThemeSession(
   sessionId: string,
-  payload: { id: string; label: string; acronym: string },
+  payload: { id: string; label: string; acronym: string; symbol_group_id?: string | null },
 ): Promise<ThemeSessionInfo> {
   return api<ThemeSessionInfo>(`/api/theme-sessions/${encodeURIComponent(sessionId)}`, {
     method: "PUT",
