@@ -41,7 +41,7 @@ import { TopSymbolBar, TOP_BAR_SHOWCASE_MS, type TopBarPhase } from "./game/TopS
 import {
   CANVAS_HEIGHT,
   CANVAS_WIDTH,
-  SYMBOL_POINT_COUNT,
+  PHOTO_SYMBOL_POINT_COUNT,
   parseTrackedMesh,
   sampleMeshUvToWorld,
   sampleTrackedMesh,
@@ -160,7 +160,7 @@ type SymbolAudioState = {
 type GameResult = "win" | "lose";
 
 function buildSessionSymbols(): number[] {
-  return buildBodySymbols();
+  return buildBodySymbols("photo");
 }
 
 function isGarmentFullyRevealed(
@@ -254,12 +254,12 @@ function ensureSymbolAudio(state: SymbolAudioState) {
 }
 
 function symbolSlotFrequency(slotIndex: number) {
-  return SYMBOL_NOTE_BASE_HZ * 2 ** (slotIndex / SYMBOL_POINT_COUNT);
+  return SYMBOL_NOTE_BASE_HZ * 2 ** (slotIndex / PHOTO_SYMBOL_POINT_COUNT);
 }
 
 function playSymbolSlotNote(state: SymbolAudioState, slotIndex: number) {
   const ctx = ensureSymbolAudio(state);
-  if (!ctx || slotIndex < 0 || slotIndex >= SYMBOL_POINT_COUNT) return;
+  if (!ctx || slotIndex < 0 || slotIndex >= PHOTO_SYMBOL_POINT_COUNT) return;
   const now = ctx.currentTime;
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
@@ -760,7 +760,7 @@ export function PhotoScratchTest() {
   const marksRef = useRef<ScratchMark[]>([]);
   const bodyMarkerRefs = useRef<(HTMLDivElement | null)[]>([]);
   const revealedPointsRef = useRef<boolean[]>(
-    Array.from({ length: SYMBOL_POINT_COUNT }, () => false),
+    Array.from({ length: PHOTO_SYMBOL_POINT_COUNT }, () => false),
   );
   const lastScratchWorldRef = useRef<Vec2 | null>(null);
   const isScratchingRef = useRef(false);
@@ -839,7 +839,7 @@ export function PhotoScratchTest() {
     useState<number[]>(buildSessionSymbols);
   const sessionSymbolsRef = useRef(sessionSymbols);
   sessionSymbolsRef.current = sessionSymbols;
-  const [topSymbols, setTopSymbols] = useState(buildTopSymbols);
+  const [topSymbols, setTopSymbols] = useState(() => buildTopSymbols("photo"));
   const topSymbolsRef = useRef(topSymbols);
   topSymbolsRef.current = topSymbols;
   const [topBarPhase, setTopBarPhase] = useState<TopBarPhase>("center");
@@ -856,10 +856,10 @@ export function PhotoScratchTest() {
   const matchOutcomeRef = useRef<MatchGameOutcome | null>(null);
   const [revealedSymbols, setRevealedSymbols] = useState(0);
   const [bodyRevealed, setBodyRevealed] = useState<boolean[]>(() =>
-    Array.from({ length: SYMBOL_POINT_COUNT }, () => false),
+    Array.from({ length: PHOTO_SYMBOL_POINT_COUNT }, () => false),
   );
   const [bodyFindHits, setBodyFindHits] = useState<boolean[]>(() =>
-    Array.from({ length: SYMBOL_POINT_COUNT }, () => false),
+    Array.from({ length: PHOTO_SYMBOL_POINT_COUNT }, () => false),
   );
   const bodyFindHitsRef = useRef(bodyFindHits);
   bodyFindHitsRef.current = bodyFindHits;
@@ -1010,13 +1010,13 @@ export function PhotoScratchTest() {
 
   function resetMatchRound() {
     clearIntroDockTimer();
-    setTopSymbols(buildTopSymbols());
+    setTopSymbols(buildTopSymbols("photo"));
     setTopBarPhase("center");
     topBarPhaseRef.current = "center";
     setIntroGateActive(false);
     introGateActiveRef.current = false;
     setTopBarRound((n) => n + 1);
-    setSessionSymbols(buildBodySymbols());
+    setSessionSymbols(buildBodySymbols("photo"));
     setMatchOutcome(null);
   }
 
@@ -1038,7 +1038,7 @@ export function PhotoScratchTest() {
     trackedMeshRef.current = mesh;
     trackedSampleRef.current = sampleTrackedMesh(mesh, 0);
     revealedPointsRef.current = Array.from(
-      { length: SYMBOL_POINT_COUNT },
+      { length: PHOTO_SYMBOL_POINT_COUNT },
       () => false,
     );
     revealSamplesRef.current = buildRevealSamples(mesh);
@@ -1054,10 +1054,10 @@ export function PhotoScratchTest() {
     resetGameOutcome();
     resetMatchRound();
     setRevealedSymbols(0);
-    setBodyRevealed(Array.from({ length: SYMBOL_POINT_COUNT }, () => false));
-    setBodyFindHits(Array.from({ length: SYMBOL_POINT_COUNT }, () => false));
+    setBodyRevealed(Array.from({ length: PHOTO_SYMBOL_POINT_COUNT }, () => false));
+    setBodyFindHits(Array.from({ length: PHOTO_SYMBOL_POINT_COUNT }, () => false));
     bodyFindHitsRef.current = Array.from(
-      { length: SYMBOL_POINT_COUNT },
+      { length: PHOTO_SYMBOL_POINT_COUNT },
       () => false,
     );
     setLitTopSlots(Array.from({ length: TOP_SYMBOL_COUNT }, () => false));
@@ -1066,7 +1066,7 @@ export function PhotoScratchTest() {
       () => false,
     );
     setFlyingMatches([]);
-    setHasBodySymbols(mesh.symbolPoints?.length === SYMBOL_POINT_COUNT);
+    setHasBodySymbols(mesh.symbolPoints?.length === PHOTO_SYMBOL_POINT_COUNT);
     setAutoScratch((current) =>
       current.enabled ? { ...current, enabled: false } : current,
     );
@@ -1324,7 +1324,7 @@ export function PhotoScratchTest() {
       const autoSettings = autoScratchRef.current;
       const huntComplete =
         !hasBodySymbolsRef.current ||
-        revealedSymbolsRef.current >= SYMBOL_POINT_COUNT;
+        revealedSymbolsRef.current >= PHOTO_SYMBOL_POINT_COUNT;
       if (
         autoSettings.enabled &&
         huntComplete &&
@@ -1421,7 +1421,7 @@ export function PhotoScratchTest() {
       const autoMode = autoScratchRef.current.enabled;
       const canClaim =
         !hasBodySymbolsRef.current ||
-        revealedSymbolsRef.current >= SYMBOL_POINT_COUNT;
+        revealedSymbolsRef.current >= PHOTO_SYMBOL_POINT_COUNT;
       const hideClothes =
         claimedRef.current ||
         (canClaim &&
@@ -1453,12 +1453,12 @@ export function PhotoScratchTest() {
       const stage = stageRef.current;
       if (
         bodyPoints &&
-        bodyPoints.length === SYMBOL_POINT_COUNT &&
+        bodyPoints.length === PHOTO_SYMBOL_POINT_COUNT &&
         sample &&
         stage
       ) {
         const frontCam = fgRenderer.getFrontPresentCamera();
-        for (let index = 0; index < SYMBOL_POINT_COUNT; index += 1) {
+        for (let index = 0; index < PHOTO_SYMBOL_POINT_COUNT; index += 1) {
           const marker = bodyMarkerRefs.current[index];
           if (!marker) continue;
           const revealed = revealedPointsRef.current[index];
@@ -1553,7 +1553,7 @@ export function PhotoScratchTest() {
     }
 
     const bodyPoints = trackedMeshRef.current?.symbolPoints;
-    if (bodyPoints && bodyPoints.length === SYMBOL_POINT_COUNT) {
+    if (bodyPoints && bodyPoints.length === PHOTO_SYMBOL_POINT_COUNT) {
       const newlyRevealed: number[] = [];
       const revealedBefore = revealedPointsRef.current.slice();
       const renderer = fgRendererRef.current;
@@ -1601,7 +1601,7 @@ export function PhotoScratchTest() {
           soundEnabledRef.current,
         );
         spawnBodyMatchFlights(newlyRevealed);
-        if (nextSymbolCount >= SYMBOL_POINT_COUNT) {
+        if (nextSymbolCount >= PHOTO_SYMBOL_POINT_COUNT) {
           beginFinishAutoScratch();
         }
       }
@@ -1609,7 +1609,7 @@ export function PhotoScratchTest() {
 
     const canClaim =
       !hasBodySymbolsRef.current ||
-      revealedSymbolsRef.current >= SYMBOL_POINT_COUNT;
+      revealedSymbolsRef.current >= PHOTO_SYMBOL_POINT_COUNT;
     if (
       canClaim &&
       isGarmentFullyRevealed(
@@ -1770,7 +1770,7 @@ export function PhotoScratchTest() {
       patch.enabled &&
       (isBodyScratchLocked() ||
         (hasBodySymbolsRef.current &&
-          revealedSymbolsRef.current < SYMBOL_POINT_COUNT))
+          revealedSymbolsRef.current < PHOTO_SYMBOL_POINT_COUNT))
     ) {
       return;
     }
@@ -1804,7 +1804,7 @@ export function PhotoScratchTest() {
     }
     if (
       hasBodySymbolsRef.current &&
-      revealedSymbolsRef.current < SYMBOL_POINT_COUNT
+      revealedSymbolsRef.current < PHOTO_SYMBOL_POINT_COUNT
     ) {
       return;
     }
@@ -1933,7 +1933,7 @@ export function PhotoScratchTest() {
     fgRendererRef.current?.clearScratch();
     setScratchCount(0);
     revealedPointsRef.current = Array.from(
-      { length: SYMBOL_POINT_COUNT },
+      { length: PHOTO_SYMBOL_POINT_COUNT },
       () => false,
     );
     revealedRef.current = new Array(revealSamplesRef.current.length).fill(
@@ -1947,10 +1947,10 @@ export function PhotoScratchTest() {
     resetGameOutcome();
     resetMatchRound();
     setRevealedSymbols(0);
-    setBodyRevealed(Array.from({ length: SYMBOL_POINT_COUNT }, () => false));
-    setBodyFindHits(Array.from({ length: SYMBOL_POINT_COUNT }, () => false));
+    setBodyRevealed(Array.from({ length: PHOTO_SYMBOL_POINT_COUNT }, () => false));
+    setBodyFindHits(Array.from({ length: PHOTO_SYMBOL_POINT_COUNT }, () => false));
     bodyFindHitsRef.current = Array.from(
-      { length: SYMBOL_POINT_COUNT },
+      { length: PHOTO_SYMBOL_POINT_COUNT },
       () => false,
     );
     setLitTopSlots(Array.from({ length: TOP_SYMBOL_COUNT }, () => false));
@@ -2080,7 +2080,7 @@ export function PhotoScratchTest() {
 
   const parallaxState = parallaxStateRef.current;
   const symbolsHuntComplete =
-    hasBodySymbols && revealedSymbols >= SYMBOL_POINT_COUNT;
+    hasBodySymbols && revealedSymbols >= PHOTO_SYMBOL_POINT_COUNT;
   const stageCoachPhase = resolveStageCoachPhase({
     active:
       hasBodySymbols &&
@@ -2090,7 +2090,7 @@ export function PhotoScratchTest() {
       !gameResult,
     topBarPhase,
     found: revealedSymbols,
-    total: SYMBOL_POINT_COUNT,
+    total: PHOTO_SYMBOL_POINT_COUNT,
   });
   const autoScratchLocked =
     introActive ||
@@ -2377,7 +2377,7 @@ export function PhotoScratchTest() {
             <span className="photo-scratch-count">Marks: {scratchCount}</span>
             {hasBodySymbols ? (
               <span className="photo-scratch-count">
-                Symbols: {revealedSymbols}/{SYMBOL_POINT_COUNT}
+                Symbols: {revealedSymbols}/{PHOTO_SYMBOL_POINT_COUNT}
               </span>
             ) : null}
             {playlist.length > 0 ? (
@@ -2410,7 +2410,7 @@ export function PhotoScratchTest() {
                   ? "Scratch the foil, then match symbols on her — auto scratch finishes the reveal."
                   : introGateActive
                     ? "Get ready — play starts when the top bar docks."
-                    : `Find all ${SYMBOL_POINT_COUNT} matches first — auto scratch finishes the reveal.`}
+                    : `Find all ${PHOTO_SYMBOL_POINT_COUNT} matches first — auto scratch finishes the reveal.`}
               </p>
             ) : null}
             <label className="checkbox-label">
@@ -2524,7 +2524,7 @@ export function PhotoScratchTest() {
             key={stageCoachPhase}
             phase={stageCoachPhase}
             found={revealedSymbols}
-            total={SYMBOL_POINT_COUNT}
+            total={PHOTO_SYMBOL_POINT_COUNT}
           />
           <div
             className={`bg-drag-scale${isScratching ? " is-bg-blurred" : ""}`}

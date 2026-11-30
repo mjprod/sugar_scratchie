@@ -10,7 +10,10 @@ export type SymbolPoint = {
 
 export const CANVAS_WIDTH = 390;
 export const CANVAS_HEIGHT = 672;
+/** Body symbol points on a motion card. */
 export const SYMBOL_POINT_COUNT = 12;
+/** Body symbol points on a photo scratch card. */
+export const PHOTO_SYMBOL_POINT_COUNT = 16;
 
 export type TrackedMeshFrame = {
   t: number;

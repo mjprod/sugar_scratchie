@@ -46,7 +46,7 @@ class CardInfo(BaseModel):
     model_id: str | None = None
     sort_order: int = 0
     photos: list[PhotoInfo] = Field(default_factory=list)
-    # Slots with 3 layers + per-slot photo mesh + 12 symbol points.
+    # Slots with 3 layers + per-slot photo mesh + 16 symbol points.
     photo_scratch_done: int = 0
     # Slots with any layer present but not fully done.
     photo_scratch_draft: int = 0
@@ -392,6 +392,8 @@ def backfill_card_hd_variants(root: Path, cards_dir: Path, card_id: str) -> dict
 
 
 PHOTO_SCRATCH_SLOT_COUNT = 10
+# Must match PHOTO_SYMBOL_POINT_COUNT in backend/services/mesh_symbols.py.
+PHOTO_SYMBOL_POINT_COUNT = 16
 PHOTO_SCRATCH_LAYER_NAMES = {"background", "bikini", "clothes"}
 
 # Maps logical layer → (approved_field, pending_field)
@@ -819,13 +821,13 @@ def photo_scratch_slot_has_zoom(
 
 
 def _mesh_has_complete_symbols(mesh_path: Path) -> bool:
-    """True when mesh.json has 12 symbolPoints — without importing mesh_symbols."""
+    """True when a photo mesh.json has 16 symbolPoints — without importing mesh_symbols."""
     if not mesh_path.is_file():
         return False
     try:
         data = json.loads(mesh_path.read_text(encoding="utf-8"))
         points = data.get("symbolPoints")
-        return isinstance(points, list) and len(points) == 12
+        return isinstance(points, list) and len(points) == PHOTO_SYMBOL_POINT_COUNT
     except Exception:
         return False
 
@@ -1774,7 +1776,7 @@ def write_photo_scratch_slot_symbols(
     if not path.is_file():
         raise HTTPException(status_code=404, detail="Mesh not found — create mesh first")
     try:
-        write_symbol_points(path, points)
+        write_symbol_points(path, points, PHOTO_SYMBOL_POINT_COUNT)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return next(s for s in list_photo_scratch_slots(cards_dir, card_id) if s.id == slot_id)
@@ -1810,7 +1812,7 @@ def publish_photo_scratch_game(
                 status_code=400,
                 detail=(
                     f"{slot_id} is not done yet "
-                    "(need layers + Match + Cutout + Zooming + Create mesh + 12 symbols)"
+                    "(need layers + Match + Cutout + Zooming + Create mesh + 16 symbols)"
                 ),
             )
         done = [slot]
@@ -1821,7 +1823,7 @@ def publish_photo_scratch_game(
                 status_code=400,
                 detail=(
                     "No fully done photo-scratch slots "
-                    "(need layers + Match + Cutout + Zooming + Create mesh + 12 symbols per card)"
+                    "(need layers + Match + Cutout + Zooming + Create mesh + 16 symbols per card)"
                 ),
             )
 
