@@ -636,3 +636,70 @@ def test_symbol_group_outside_the_window_and_default_season(
     default = next(session for session in _sessions(client) if session["is_default"])
     assert default["symbol_group_id"] == alpha
     assert _symbol_group_ids(client) == [alpha]
+
+
+def test_symbol_group_page_links_seasons(
+    client: TestClient,
+    dashboard_headers: dict[str, str],
+    symbol_groups: tuple[str, str, str],
+):
+    alpha, beta, original = symbol_groups
+    suffix = uuid.uuid4().hex[:8]
+    theme_id = f"linktheme_{suffix}"
+    first = f"linkone_{suffix}"
+    second = f"linktwo_{suffix}"
+    with Session(get_engine()) as db:
+        db.add(Theme(id=theme_id, label=f"Link theme {suffix}", sort_order=30))
+        db.commit()
+    _run_season(client, dashboard_headers, first, theme_id, group_id=None, live=False)
+    _run_season(client, dashboard_headers, second, theme_id, group_id=None, live=False)
+
+    def pack_of(season_id: str) -> str | None:
+        by_id = {session["id"]: session for session in _sessions(client)}
+        return by_id[season_id]["symbol_group_id"]
+
+    url = f"/api/symbol-groups/{alpha}/seasons"
+    anonymous = client.put(url, json={"season_ids": [first]})
+    assert anonymous.status_code == 401
+
+    linked = client.put(url, headers=dashboard_headers, json={"season_ids": [first]})
+    assert linked.status_code == 200, linked.text
+    assert pack_of(first) == alpha
+    assert pack_of(second) is None
+
+    # Moving the list to the second season clears the first one back to game default.
+    moved = client.put(url, headers=dashboard_headers, json={"season_ids": [second]})
+    assert moved.status_code == 200, moved.text
+    assert pack_of(first) is None
+    assert pack_of(second) == alpha
+
+    # A season on another pack is taken over when it is listed here.
+    client.put(
+        f"/api/symbol-groups/{beta}/seasons",
+        headers=dashboard_headers,
+        json={"season_ids": [first]},
+    )
+    assert pack_of(first) == beta
+    assert pack_of(second) == alpha
+
+    default_listed = client.put(
+        url, headers=dashboard_headers, json={"season_ids": ["default"]}
+    )
+    assert default_listed.status_code == 400
+
+    unknown_season = client.put(
+        url, headers=dashboard_headers, json={"season_ids": ["no_such_season"]}
+    )
+    assert unknown_season.status_code == 400
+
+    unknown_group = client.put(
+        "/api/symbol-groups/no_such_group/seasons",
+        headers=dashboard_headers,
+        json={"season_ids": [first]},
+    )
+    assert unknown_group.status_code == 404
+
+    cleared = client.put(url, headers=dashboard_headers, json={"season_ids": []})
+    assert cleared.status_code == 200, cleared.text
+    assert pack_of(second) is None
+    assert pack_of(first) == beta

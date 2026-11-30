@@ -57,6 +57,10 @@ class SetThemeSessionThemesRequest(BaseModel):
     theme_ids: list[str] = Field(default_factory=list)
 
 
+class SetGroupSeasonsRequest(BaseModel):
+    season_ids: list[str] = Field(default_factory=list)
+
+
 class SetThemeSessionWindowRequest(BaseModel):
     starts_at: datetime
     ends_at: datetime
@@ -224,6 +228,47 @@ def _info_for(db: Session, row: ThemeSession, theme_ids: list[str], now: datetim
     rows = list(db.scalars(select(ThemeSession)).all())
     running = _running_row(rows, now, _memberships(db))
     return _to_info(row, theme_ids, now, running.id, _default_symbol_group_id(db))
+
+
+def assign_group_seasons(
+    db: Session,
+    group_id: str,
+    request: SetGroupSeasonsRequest,
+) -> list[ThemeSessionInfo]:
+    """Make `group_id` the pack of exactly the listed custom seasons.
+
+    Seasons that pointed at this group but are not listed fall back to the game
+    default. The Default season is not listed here; it follows "Set default".
+    """
+    group = db.get(SymbolGroup, group_id)
+    if group is None:
+        raise HTTPException(status_code=404, detail=f"Symbol group not found: {group_id}")
+    wanted: list[str] = []
+    for raw in request.season_ids:
+        season_id = raw.strip()
+        if not season_id or season_id in wanted:
+            continue
+        if season_id == DEFAULT_SESSION_ID:
+            raise HTTPException(
+                status_code=400,
+                detail="The default season follows the game default pack; use Set default instead",
+            )
+        wanted.append(season_id)
+    ensure_default_theme_session(db)
+    found = {row.id for row in db.scalars(select(ThemeSession).where(ThemeSession.id.in_(wanted))).all()} if wanted else set()
+    missing = [season_id for season_id in wanted if season_id not in found]
+    if missing:
+        raise HTTPException(status_code=400, detail=f"Season not found: {missing[0]}")
+    now = utcnow()
+    for row in db.scalars(select(ThemeSession).where(ThemeSession.id != DEFAULT_SESSION_ID)).all():
+        if row.id in wanted:
+            row.symbol_group_id = group.id
+            row.updated_at = now
+        elif row.symbol_group_id == group.id:
+            row.symbol_group_id = None
+            row.updated_at = now
+    db.flush()
+    return list_theme_sessions(db)
 
 
 def set_default_season_symbol_group(db: Session, group_id: str | None) -> None:

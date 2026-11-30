@@ -16,6 +16,7 @@ import {
   Button,
   Callout,
   Card,
+  Checkbox,
   Container,
   Dialog,
   Flex,
@@ -35,6 +36,7 @@ import {
   fetchSymbols,
   rewriteSymbolJson,
   setDefaultSymbolGroup,
+  setSymbolGroupSeasons,
   updateSymbolGroupLabel,
   updateSymbolLabel,
   uploadSymbolLottie,
@@ -85,6 +87,47 @@ export function SymbolsPage() {
   const seasonsUsingGroup = sessions.filter(
     (season) => season.effective_symbol_group_id === selectedGroupId,
   );
+
+  // Custom seasons only. The Default season follows the game default pack (Set default).
+  const defaultSeason = sessions.find((season) => season.is_default) ?? null;
+  const defaultGroup = groups.find((group) => group.is_default) ?? null;
+  const customSeasons = sessions.filter((season) => !season.is_default);
+  const linkedSeasonKey = customSeasons
+    .filter((season) => season.symbol_group_id === selectedGroupId)
+    .map((season) => season.id)
+    .sort()
+    .join("\n");
+  const [seasonPick, setSeasonPick] = useState<string[]>([]);
+  useEffect(() => {
+    setSeasonPick(linkedSeasonKey ? linkedSeasonKey.split("\n") : []);
+  }, [linkedSeasonKey, selectedGroupId]);
+  const seasonsDirty = seasonPick.slice().sort().join("\n") !== linkedSeasonKey;
+
+  function packNameFor(groupId: string | null | undefined): string {
+    if (!groupId) return "game default";
+    return groups.find((group) => group.id === groupId)?.label ?? groupId;
+  }
+
+  function toggleSeason(seasonId: string, on: boolean) {
+    setSeasonPick((current) => {
+      if (on) return current.includes(seasonId) ? current : [...current, seasonId];
+      return current.filter((id) => id !== seasonId);
+    });
+  }
+
+  async function handleSaveSeasons() {
+    if (!selectedGroupId) return;
+    setGroupBusy(true);
+    setError("");
+    try {
+      await setSymbolGroupSeasons(selectedGroupId, seasonPick);
+      await refresh(selectedGroupId);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setGroupBusy(false);
+    }
+  }
 
   const loadSymbolsForGroup = useCallback(async (groupId: string) => {
     if (!groupId) {
@@ -329,7 +372,7 @@ export function SymbolsPage() {
               </Text>
               <Heading size="7">Symbols</Heading>
               <Text color="gray" size="2">
-                Groups are packs of 16 symbols: motion cards use 01–12, photo scratch uses 01–16. Set one as default for the game; a live season can pick its own pack on the Seasons page. Replace uploads a
+                Groups are packs of 16 symbols: motion cards use 01–12, photo scratch uses 01–16. Set one as default for the game; link seasons to a pack below, and a live season plays its own pack. Replace uploads a
                 new .lottie; Rewrite edits the animation JSON.
               </Text>
             </Box>
@@ -371,13 +414,6 @@ export function SymbolsPage() {
                   ) : null}
                 </Flex>
               </Flex>
-              <Text size="1" color="gray">
-                {seasonsUsingGroup.length
-                  ? `Used by seasons: ${seasonsUsingGroup
-                      .map((season) => (season.is_running ? `${season.label} (live)` : season.label))
-                      .join(", ")}. Pick a pack per season on the Seasons page.`
-                  : "No season uses this group. Pick a pack per season on the Seasons page."}
-              </Text>
               <Flex gap="2" wrap="wrap" align="end">
                 <Box style={{ minWidth: 200, flex: 1 }}>
                   <Text size="1" color="gray" mb="1">
@@ -445,6 +481,76 @@ export function SymbolsPage() {
                   Delete
                 </Button>
               </Flex>
+
+              <Box>
+                <Text size="1" color="gray" mb="2" as="div">
+                  Seasons that play this pack while they are live
+                </Text>
+                <Flex direction="column" gap="2" mb="2">
+                  <Text as="label" size="2">
+                    <Flex align="center" gap="2" wrap="wrap">
+                      <Checkbox
+                        checked={Boolean(selectedGroup?.is_default)}
+                        disabled={groupBusy || !selectedGroupId || Boolean(selectedGroup?.is_default)}
+                        onCheckedChange={(value) => {
+                          if (value === true) handleSetDefault().catch(() => undefined);
+                        }}
+                      />
+                      <span>{defaultSeason?.label ?? "Default"}</span>
+                      <Badge color="gray" variant="soft" size="1">
+                        Fallback
+                      </Badge>
+                      {selectedGroup?.is_default ? null : (
+                        <Text size="1" color="gray">
+                          now on {packNameFor(defaultGroup?.id)}
+                        </Text>
+                      )}
+                    </Flex>
+                  </Text>
+                </Flex>
+                {customSeasons.length === 0 ? (
+                  <Text size="2" color="gray">
+                    No seasons yet. Create one on the Seasons page.
+                  </Text>
+                ) : (
+                  <Flex direction="column" gap="2">
+                    {customSeasons.map((season) => (
+                      <Text as="label" key={season.id} size="2">
+                        <Flex align="center" gap="2" wrap="wrap">
+                          <Checkbox
+                            checked={seasonPick.includes(season.id)}
+                            disabled={groupBusy || !selectedGroupId}
+                            onCheckedChange={(value) => toggleSeason(season.id, value === true)}
+                          />
+                          <span>{season.label}</span>
+                          {season.is_running ? (
+                            <Badge color="green" variant="soft" size="1">
+                              Live
+                            </Badge>
+                          ) : null}
+                          <Text size="1" color="gray">
+                            now on {packNameFor(season.symbol_group_id)}
+                          </Text>
+                        </Flex>
+                      </Text>
+                    ))}
+                  </Flex>
+                )}
+                <Flex align="center" gap="3" mt="3" wrap="wrap">
+                  <Button
+                    size="2"
+                    disabled={groupBusy || !seasonsDirty || !selectedGroupId}
+                    onClick={() => handleSaveSeasons().catch(() => undefined)}
+                  >
+                    Save seasons
+                  </Button>
+                  <Text size="1" color="gray">
+                    {selectedGroup?.is_default
+                      ? "This is the game default pack. Default and seasons with no pack use it. Set another pack as default to move Default."
+                      : "Checking Default makes this pack the game default, which Default and seasons with no pack use."}
+                  </Text>
+                </Flex>
+              </Box>
             </Flex>
           </Card>
 
