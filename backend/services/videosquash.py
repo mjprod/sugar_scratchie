@@ -27,7 +27,11 @@ POLL_INTERVAL_S = 2.0
 POLL_TIMEOUT_S = 7200.0
 JSON_TIMEOUT_S = 60.0
 TRANSFER_TIMEOUT_S = 600.0
+GET_RETRY_ATTEMPTS = 4
+GET_RETRY_BACKOFF_S = 2.0
 TOKEN_FILE = Path.home() / "Movies" / "VideoSquash" / "api_token"
+
+_TRANSIENT_HTTP = {502, 503, 504, 520, 521, 522, 523, 524}
 
 _DONE = {"done", "complete", "completed", "succeeded", "success", "finished", "ok", "encoded"}
 _FAILED = {"failed", "error", "cancelled", "canceled"}
@@ -242,20 +246,40 @@ def _request(
     if headers:
         hdrs.update(headers)
     req = Request(url, data=data, headers=hdrs, method=method)
-    try:
-        with _open(req, timeout) as resp:
-            raw_type = ""
-            if resp.headers is not None:
-                raw_type = resp.headers.get("Content-Type") or ""
-            content_type = str(raw_type).split(";", 1)[0].strip().lower()
-            return content_type, resp.read()
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode(errors="replace")[:400]
-        if exc.code in {301, 302, 303, 307, 308, 401, 403} or _is_login_page(detail.encode()):
-            raise RuntimeError(f"{_LOGIN} HTTP {exc.code}.") from exc
-        raise RuntimeError(f"VideoSquash HTTP {exc.code} {path}: {detail}") from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(f"VideoSquash is not reachable at {base_url()} ({exc.reason}).") from exc
+    attempts = GET_RETRY_ATTEMPTS if method.upper() == "GET" else 1
+    for attempt in range(1, attempts + 1):
+        try:
+            with _open(req, timeout) as resp:
+                raw_type = ""
+                if resp.headers is not None:
+                    raw_type = resp.headers.get("Content-Type") or ""
+                content_type = str(raw_type).split(";", 1)[0].strip().lower()
+                return content_type, resp.read()
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode(errors="replace")[:400]
+            if exc.code in {301, 302, 303, 307, 308, 401, 403} or _is_login_page(detail.encode()):
+                raise RuntimeError(f"{_LOGIN} HTTP {exc.code}.") from exc
+            if exc.code in _TRANSIENT_HTTP and attempt < attempts:
+                print(
+                    f"VideoSquash transient HTTP {exc.code} on {path} — "
+                    f"retrying ({attempt}/{attempts - 1})..."
+                )
+                time.sleep(GET_RETRY_BACKOFF_S * attempt)
+                continue
+            raise RuntimeError(f"VideoSquash HTTP {exc.code} {path}: {detail}") from exc
+        except (urllib.error.URLError, TimeoutError) as exc:
+            reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+            if attempt < attempts:
+                print(
+                    f"VideoSquash transient error on {path} ({reason}) — "
+                    f"retrying ({attempt}/{attempts - 1})..."
+                )
+                time.sleep(GET_RETRY_BACKOFF_S * attempt)
+                continue
+            raise RuntimeError(
+                f"VideoSquash is not reachable at {base_url()} ({reason})."
+            ) from exc
+    raise RuntimeError(f"VideoSquash is not reachable at {base_url()}.")
 
 
 def _request_json(method: str, path: str, *, payload: dict | None = None) -> dict:
