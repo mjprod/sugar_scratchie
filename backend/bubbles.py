@@ -19,6 +19,7 @@ BUBBLE_SLOTS: tuple[tuple[str, str, str], ...] = (
     ("orange", "lottieScratchieBubbleOrange.json", "Orange"),
     ("pink", "lottieScratchieBubblePink.json", "Pink"),
     ("pop_error", "lottieScratchieBubblePopError.json", "Pop error"),
+    ("after_click", "lottieScratchieBubbleAfterClick.json", "After click"),
 )
 SEED_DIR_NAME = "_bubbles"
 # Seed files are about 14KB. Keep the cap small so a huge JSON cannot be parsed.

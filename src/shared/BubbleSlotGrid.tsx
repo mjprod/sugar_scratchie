@@ -15,7 +15,7 @@ type BubbleSlotGridProps = {
   onReplace: (slot: string, file: File) => void;
 };
 
-/** Six bubble previews. Each file input is named by the slot label above it. */
+/** Bubble previews. Each file input is named by the slot label above it. */
 export function BubbleSlotGrid({
   slots,
   idPrefix,

@@ -1,6 +1,6 @@
 # Photo card rules
 
-A photo card is a still scratch-and-match. You scratch the clothes off a photo, find every hidden symbol, and the matches against a 6-symbol foil bar pay diamonds.
+A photo card is a still scratch. You scratch the clothes off a photo, find every symbol, then tap each colored set in order. Diamonds come from how many color sets you finish.
 
 ## Getting a card
 
@@ -22,32 +22,32 @@ Three stills, one static mesh:
 
 New cards place **16 symbol points** on the clothes, in garment UV, so each symbol stays on the fabric. A card published earlier can have **12–15** points and still runs a hunt. Fewer than 12 points is an unfinished mesh: no hunt starts.
 
-The round rolls two sets from the ready catalog (slots 01–16; a slot with no animation is skipped):
+The round places symbols from the ready catalog (slots 01–16; a slot with no animation is skipped). Each symbol type appears **1, 2, or 3** times.
 
-- **6 symbols** on the top foil bar
-- **One symbol on each body point** (16 on a current card)
-
-The same symbol may repeat. A match is pair-off: each of the 6 bar symbols consumes one body symbol of that type. Extra copies on the body do not create extra matches, so a card has at most 6 matches.
+- **3 copies** share one bubble color. The first triple on the body is Blue, then Green, Pink, Orange, then the palette wraps. A repeated color is still its own set.
+- **1 or 2 copies** use the plain bubble, with no color.
 
 ## How a turn plays
 
-The theme intro plays once per theme, then the foil bar sits in the center. The coach says “Scratch the foil to reveal.” The body stays locked until that bar is open.
+The theme intro plays once per theme. After it, the body is scratchable. The coach says “Match the symbols on her,” then “N of 16 found — keep scratching.”
 
-There is no 3-2-1. When the bar is fully scratched it docks, and body scratching unlocks after **720ms**.
+Scratching is in UV space. A body symbol appears only when the scratch map at that point is about **55%** clear, so a nearby stroke does not pop an icon that is still under clothes. The symbol stays bare while you scratch. When the scratch is finished — every symbol found and the clothes cleared — the bubbles land on the symbols together: a color bubble for a triple, the plain bubble for one or two copies. The theme’s bubble set is the one resolved for that card’s theme.
 
-Scratching is in UV space. A body symbol appears only when the scratch map at that point is about **55%** clear, so a nearby stroke does not pop an icon that is still under clothes. A find that claims a bar slot flies up to that slot and plays a note. The coach then reads “N of 16 found — keep scratching.”
+Points are the taps, not the scratch. Nothing marks which bubble comes next. After the bubbles are on the symbols, keep tapping the same color. A tap on a different color plays Pop error and that bubble stays tappable, so its set can still be finished. A tap on a transparent bubble plays Pop error and that bubble cannot be tapped again. A tap that counts plays the After click lottie when that file is in the set.
 
-The card does not end when the clothes are merely open. It ends when **every** body symbol is found and the garment coverage is cleared: about **70%** by hand, or **100%** if auto-scratch finishes it. Auto-scratch stays locked until the hunt is done; its label is “Find all N matches first — auto scratch finishes the reveal.”
+The clothes can clear while color sets are still open. The card stays, and the coach says “Tap the same color.” It advances only when the garment is clear, every symbol is found, and every color set is finished. A card with no triples resolves as soon as the garment and the hunt are done.
 
-The bar then showcases the matches, and the next card in the hand loads. When the hand is empty, the photo phase ends and play returns to `/game`.
+Auto-scratch stays locked until the hunt is done; its label is “Find all N matches first — auto scratch finishes the reveal.”
+
+The next card in the hand loads. When the hand is empty, the photo phase ends and play returns to `/game`.
 
 A card with no symbol points uses the old rule: if any rolled symbol appears **3** times, that card is a win.
 
 ## Scoring
 
-Diamonds come from how many of the 6 bar symbols found a partner.
+Diamonds come from how many color sets of three you finish. The table is the same shape as before, keyed off completed sets.
 
-| Matches | Diamonds |
+| Completed sets | Diamonds |
 | --- | --- |
 | 0–2 | 0 |
 | 3 | 1 |
@@ -55,4 +55,4 @@ Diamonds come from how many of the 6 bar symbols found a partner.
 | 5 | 3 |
 | 6 | 5 |
 
-Three matches is the smallest win. The result line is “You won N diamonds,” or “No win.” Those diamonds sit on the session (`diamondTotal` and `photoDiamondTotal`) and move to the wallet once, when the hand settles. On a pack-linked hand, only the photo-hand diamonds are applied there. The motion rewards were already paid.
+Three finished sets is the smallest win. The result line is “You won N diamonds,” or “No win.” Those diamonds sit on the session (`diamondTotal` and `photoDiamondTotal`) and move to the wallet once, when the hand settles. On a pack-linked hand, only the photo-hand diamonds are applied there. The motion rewards were already paid.
