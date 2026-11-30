@@ -181,10 +181,31 @@ export function buildTopSymbols(kind: SymbolCardKind = "motion"): number[] {
   return randomSymbolIds(TOP_SYMBOL_COUNT, symbolPool(kind));
 }
 
-export function buildBodySymbols(kind: SymbolCardKind = "motion"): number[] {
-  const count =
-    kind === "photo" ? PHOTO_BODY_SYMBOL_COUNT : MOTION_BODY_SYMBOL_COUNT;
-  return randomSymbolIds(count, symbolPool(kind));
+/**
+ * Body-symbol count a photo mesh can hunt.
+ * New cards place 16 points. Cards published before that still have 12,
+ * and a point dropped while parsing lands in between. Shorter or longer
+ * lists are unfinished meshes and must not start a hunt.
+ */
+export function photoHuntSymbolCount(pointCount: number): number {
+  if (
+    Number.isInteger(pointCount) &&
+    pointCount >= MOTION_BODY_SYMBOL_COUNT &&
+    pointCount <= PHOTO_BODY_SYMBOL_COUNT
+  ) {
+    return pointCount;
+  }
+  return 0;
+}
+
+export function buildBodySymbols(
+  kind: SymbolCardKind = "motion",
+  count?: number,
+): number[] {
+  const total =
+    count ??
+    (kind === "photo" ? PHOTO_BODY_SYMBOL_COUNT : MOTION_BODY_SYMBOL_COUNT);
+  return randomSymbolIds(total, symbolPool(kind));
 }
 
 /** Pair-off: each top symbol consumes one matching body symbol (once). */
