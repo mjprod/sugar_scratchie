@@ -31,9 +31,9 @@ The round places symbols from the ready catalog (slots 01–16; a slot with no a
 
 The theme intro plays once per theme. After it, the body is scratchable. The coach says “Match the symbols on her,” then “N of 16 found — keep scratching.”
 
-Scratching is in UV space. A body symbol appears only when the scratch map at that point is about **55%** clear, so a nearby stroke does not pop an icon that is still under clothes. The symbol shows first. A moment later its bubble lands on top of it: a color bubble for a triple, the plain bubble for one or two copies. The theme’s bubble set is the one resolved for that card’s theme.
+Scratching is in UV space. A body symbol appears only when the scratch map at that point is about **55%** clear, so a nearby stroke does not pop an icon that is still under clothes. The symbol stays bare while you scratch. When the scratch is finished — every symbol found and the clothes cleared — the bubbles land on the symbols together: a color bubble for a triple, the plain bubble for one or two copies. The theme’s bubble set is the one resolved for that card’s theme.
 
-Points are the taps, not the scratch. Nothing marks which bubble comes next. After a color bubble is on its symbol, keep tapping that same color. A tap on a different color plays Pop error and does not score. A tap that counts plays the After click lottie when that file is in the set. Plain bubbles are not tappable.
+Points are the taps, not the scratch. Nothing marks which bubble comes next. After the bubbles are on the symbols, keep tapping the same color. A tap on a different color, or on a transparent bubble, plays Pop error and that bubble cannot be tapped again. A tap that counts plays the After click lottie when that file is in the set.
 
 The clothes can clear while color sets are still open. The card stays, and the coach says “Tap the same color.” It advances only when the garment is clear, every symbol is found, and every color set is finished. A card with no triples resolves as soon as the garment and the hunt are done.
 

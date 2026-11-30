@@ -130,8 +130,6 @@ const AFTER_CLICK_SLOT = "after_click";
 /** Played on a tap that is not the color in play. */
 const POP_ERROR_SLOT = "pop_error";
 const POP_ERROR_MS = 900;
-/** The symbol shows first. The bubble lands on it after this. */
-const BUBBLE_AFTER_FIND_MS = 420;
 
 function prefersReducedMotion(): boolean {
   return (
@@ -872,20 +870,18 @@ export function PhotoScratchTest() {
   const [bodyRevealed, setBodyRevealed] = useState<boolean[]>(() =>
     Array.from({ length: PHOTO_SYMBOL_POINT_COUNT }, () => false),
   );
-  const [bubblesOn, setBubblesOn] = useState<boolean[]>(() =>
-    Array.from({ length: PHOTO_SYMBOL_POINT_COUNT }, () => false),
-  );
   const [clickedBubbles, setClickedBubbles] = useState<boolean[]>(() =>
     Array.from({ length: PHOTO_SYMBOL_POINT_COUNT }, () => false),
   );
   const clickedBubblesRef = useRef(clickedBubbles);
   clickedBubblesRef.current = clickedBubbles;
-  const [popError, setPopError] = useState<{ index: number; token: number } | null>(null);
-  const popErrorTimerRef = useRef<number | null>(null);
-  const bubbleScheduledRef = useRef<boolean[]>(
+  const [wrongBubbles, setWrongBubbles] = useState<boolean[]>(() =>
     Array.from({ length: PHOTO_SYMBOL_POINT_COUNT }, () => false),
   );
-  const bubbleTimersRef = useRef<number[]>([]);
+  const wrongBubblesRef = useRef(wrongBubbles);
+  wrongBubblesRef.current = wrongBubbles;
+  const [popError, setPopError] = useState<{ index: number; token: number } | null>(null);
+  const popErrorTimerRef = useRef<number | null>(null);
   const [bodyFindHits, setBodyFindHits] = useState<boolean[]>(() =>
     Array.from({ length: PHOTO_SYMBOL_POINT_COUNT }, () => false),
   );
@@ -1040,20 +1036,16 @@ export function PhotoScratchTest() {
     setMatchBubbleColors(colors);
     colorSequenceRef.current = EMPTY_COLOR_SEQUENCE;
     setColorSequence(EMPTY_COLOR_SEQUENCE);
-    bubbleTimersRef.current.forEach((id) => window.clearTimeout(id));
-    bubbleTimersRef.current = [];
-    bubbleScheduledRef.current = Array.from(
-      { length: PHOTO_SYMBOL_POINT_COUNT },
-      () => false,
-    );
-    const bubbleBlank = Array.from({ length: PHOTO_SYMBOL_POINT_COUNT }, () => false);
-    setBubblesOn(bubbleBlank);
-    setClickedBubbles(bubbleBlank.slice());
     if (popErrorTimerRef.current !== null) {
       window.clearTimeout(popErrorTimerRef.current);
       popErrorTimerRef.current = null;
     }
     setPopError(null);
+    const blankBubbles = Array.from({ length: PHOTO_SYMBOL_POINT_COUNT }, () => false);
+    clickedBubblesRef.current = blankBubbles;
+    setClickedBubbles(blankBubbles);
+    wrongBubblesRef.current = blankBubbles.slice();
+    setWrongBubbles(blankBubbles.slice());
     setTopSymbols(buildTopSymbols("photo"));
     setMatchOutcome(null);
   }
@@ -1847,26 +1839,8 @@ export function PhotoScratchTest() {
     setAutoScratch((current) => ({ ...current, enabled: false }));
   }
 
-  useEffect(() => {
-    const delay = prefersReducedMotion() ? 0 : BUBBLE_AFTER_FIND_MS;
-    bodyRevealed.forEach((on, index) => {
-      if (!on || bubbleScheduledRef.current[index]) return;
-      bubbleScheduledRef.current[index] = true;
-      const id = window.setTimeout(() => {
-        setBubblesOn((current) => {
-          if (current[index]) return current;
-          const next = current.slice();
-          next[index] = true;
-          return next;
-        });
-      }, delay);
-      bubbleTimersRef.current.push(id);
-    });
-  }, [bodyRevealed]);
-
   useEffect(() => () => {
     clearGameResultTimer();
-    bubbleTimersRef.current.forEach((id) => window.clearTimeout(id));
     if (popErrorTimerRef.current !== null) window.clearTimeout(popErrorTimerRef.current);
   }, []);
 
@@ -2011,18 +1985,27 @@ export function PhotoScratchTest() {
     }, POP_ERROR_MS);
   }
 
-  function onColorBubbleClick(index: number) {
+  function lockWrongBubble(index: number) {
+    if (wrongBubblesRef.current[index]) return;
+    const next = wrongBubblesRef.current.slice();
+    next[index] = true;
+    wrongBubblesRef.current = next;
+    setWrongBubbles(next);
+    showPopError(index);
+  }
+
+  function onBubbleClick(index: number) {
+    if (wrongBubblesRef.current[index] || clickedBubblesRef.current[index]) return;
     const body = sessionSymbolsRef.current;
     const typeId = body[index];
     const color = typeId === undefined ? undefined : matchBubbleColorsRef.current.get(typeId);
     const sequence = colorSequenceRef.current;
-    const wrongColor =
+    const wrong =
       color === undefined ||
-      clickedBubblesRef.current[index] ||
       sequence.done.includes(color) ||
       (sequence.color !== null && sequence.color !== color);
-    if (wrongColor) {
-      showPopError(index);
+    if (wrong) {
+      lockWrongBubble(index);
       return;
     }
     const next = clickColorSequence(
@@ -2032,7 +2015,7 @@ export function PhotoScratchTest() {
       index,
     );
     if (!next) {
-      showPopError(index);
+      lockWrongBubble(index);
       return;
     }
     const clicked = clickedBubblesRef.current.slice();
@@ -2059,7 +2042,7 @@ export function PhotoScratchTest() {
       !matchOutcome,
     found: revealedSymbols,
     total: huntTotal,
-    awaitingSequence: setsLeft > 0,
+    awaitingSequence: claimed && setsLeft > 0,
   });
   const autoScratchLocked =
     introActive || (hasBodySymbols && !symbolsHuntComplete);
@@ -2575,18 +2558,23 @@ export function PhotoScratchTest() {
                           />
                         </span>
                       ) : null}
-                      {bubblesOn[index] && color ? (
+                      {claimed && revealed ? (
                         <button
                           type="button"
                           className="bubble-hit"
-                          aria-label={`${color.charAt(0).toUpperCase()}${color.slice(1)} bubble`}
+                          aria-disabled={
+                            clickedBubbles[index] || wrongBubbles[index] || undefined
+                          }
+                          aria-label={
+                            color
+                              ? `${color.charAt(0).toUpperCase()}${color.slice(1)} bubble`
+                              : "Transparent bubble"
+                          }
                           onPointerDown={(event) => event.stopPropagation()}
-                          onClick={() => onColorBubbleClick(index)}
+                          onClick={() => onBubbleClick(index)}
                         >
                           {bubbleFace}
                         </button>
-                      ) : bubblesOn[index] ? (
-                        <span className="body-symbol-bubble-overlay">{bubbleFace}</span>
                       ) : null}
                     </div>
                   );

@@ -3953,6 +3953,10 @@ dd {
   cursor: pointer;
 }
 
+.photo-scratch-stage .bubble-hit[aria-disabled="true"] {
+  cursor: default;
+}
+
 .photo-scratch-stage .bubble-ring {
   width: 72px;
   height: 72px;
