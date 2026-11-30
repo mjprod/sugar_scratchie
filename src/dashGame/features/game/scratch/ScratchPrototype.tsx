@@ -31,6 +31,7 @@ import {
   type AnimationEvent,
   type CSSProperties,
 } from "react";
+import { Check, X } from "lucide-react";
 import { flushSync } from "react-dom";
 import {
   FairyDustCursor,
@@ -1317,10 +1318,13 @@ export function ScratchPrototype({
   loopFromIntro = false,
   requireEntryTap = false,
   tryChrome = false,
+  labCard,
   onLeave,
   onFinish,
   onPlayReady,
 }: {
+  /** skipToPlay only: play this card instead of the built-in lab cards / ?card= param. */
+  labCard?: Card;
   /**
    * Lab/sandbox: skip intro video + foil bar scratch + countdown.
    * Open already in hunt play with the symbol bar docked at the top.
@@ -1455,6 +1459,7 @@ export function ScratchPrototype({
   // multi-hundred-KB fetch on every /game load.
   const [selectedMeshFile, setSelectedMeshFile] = useState(() => {
     if (!skipToPlay) return "";
+    if (labCard) return labCard.mesh;
     if (typeof window === "undefined") return "juliana_1.json";
     const fromUrl =
       new URLSearchParams(window.location.search).get("card")?.trim() ||
@@ -1468,6 +1473,7 @@ export function ScratchPrototype({
   /** Lab only: bump to force the same card to fully reset after a find. */
   const [labRestartToken, setLabRestartToken] = useState(0);
   const [activeModelId, setActiveModelId] = useState(() => {
+    if (labCard) return labCard.model_id ?? "";
     if (typeof window === "undefined") return skipToPlay ? "julianaval" : "";
     return (
       new URLSearchParams(window.location.search).get("model")?.trim() ||
@@ -1475,6 +1481,7 @@ export function ScratchPrototype({
     );
   });
   const [selectedCardId, setSelectedCardIdState] = useState(() => {
+    if (labCard) return labCard.id;
     if (typeof window === "undefined") return skipToPlay ? "juliana_1" : "";
     return (
       new URLSearchParams(window.location.search).get("card")?.trim() ||
@@ -1499,6 +1506,7 @@ export function ScratchPrototype({
   /** Locked card for single-play so clearing selectedCardId doesn't empty the hand. */
   const singleCardIdRef = useRef(
     (() => {
+      if (labCard) return labCard.id;
       if (typeof window === "undefined") {
         return skipToPlay ? "juliana_1" : "";
       }
@@ -3474,6 +3482,20 @@ export function ScratchPrototype({
 
     // Lab /game-ui: never wait on API/auth. Mount local DEFAULT_CARDS + mesh
     // immediately so phones can preview without a session or media key.
+    if (skipToPlay && labCard) {
+      const modelId = labCard.model_id ?? "";
+      setCards([labCard]);
+      setModels([{ id: modelId, label: labCard.label, avatar: null }]);
+      singleCardIdRef.current = labCard.id;
+      setPlaylistMode(false);
+      setActiveModelId(modelId);
+      setSelectedCardId(labCard.id);
+      setSelectedMeshFile(labCard.mesh);
+      setCardsReady(true);
+      return () => {
+        isCancelled = true;
+      };
+    }
     if (skipToPlay) {
       const params = new URLSearchParams(window.location.search);
       const fromUrl = params.get("card")?.trim() || "juliana_1";

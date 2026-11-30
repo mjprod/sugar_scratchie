@@ -299,7 +299,7 @@ class MeshInfo(BaseModel):
 class GenerateMeshRequest(BaseModel):
     input_video: str
     output_json: str
-    tracker: Literal["cotracker", "bootstapir", "blend"] = "bootstapir"
+    tracker: Literal["cotracker", "bootstapir", "blend"] = "blend"
     debug_overlay: bool = False
     compare_trackers: bool = False
     fps: float | None = Field(default=None, gt=0)

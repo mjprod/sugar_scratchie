@@ -2641,6 +2641,38 @@
   aspect-ratio: auto;
 }
 
+/* Approve Mesh hero: the lite-mode video + mesh overlay, view-only. */
+.leo-ui__mask-hero-editor {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+/* Radix Theme root is min-height:100vh with no definite height, so child 100% collapsed to 0. */
+.leo-ui__mask-hero-editor > .radix-themes,
+.leo-ui__mask-edit-stage > .radix-themes {
+  height: 100%;
+  min-height: 0;
+  background: transparent;
+}
+
+.leo-ui__mask-hero-editor .mask-editor-embedded,
+.leo-ui__mask-hero-editor .mask-editor-stage {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  margin: 0;
+  border-radius: 0;
+  aspect-ratio: auto;
+  display: block;
+}
+
+.leo-ui__mask-hero-editor .mask-editor-zoom {
+  width: 100% !important;
+  height: 100%;
+  aspect-ratio: auto;
+}
+
 .leo-ui__mask-edit-tools {
   position: absolute;
   left: 50%;

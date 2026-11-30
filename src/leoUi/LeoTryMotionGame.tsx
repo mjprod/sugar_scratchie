@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { WalletProvider } from "@/contexts/WalletContext";
 import { ScratchPrototype } from "@/features/game/scratch/ScratchPrototype";
 import scratchCss from "@/features/game/scratch/styles.css?inline";
@@ -10,15 +10,20 @@ import { DashboardAuthProvider } from "../dashGame/DashboardAuthProvider";
 import "@/features/game/game.css";
 
 /**
- * Placeholder motion-card scratch game for Leo "Try Motion Card".
- * Uses the lab skipToPlay path (julianaval / juliana_1) so we don't need a
- * published draft or URL handoff that would remount /leo-ui.
+ * Leo "Try Motion Card": plays the card made in this flow (published
+ * /cards/<id>/ clips + /mesh/<id>.json) through the lab skipToPlay path, so we
+ * don't need a catalog entry or a URL handoff that would remount /leo-ui.
  */
 export function LeoTryMotionGame({
+  cardId,
+  version,
   onReady,
   onClose,
   onAccept,
 }: {
+  cardId: string;
+  /** Changes when the card is regenerated — keeps the browser from replaying stale clips. */
+  version?: string | number;
   onReady?: () => void;
   /** X — dismiss try, stay on Game Created. */
   onClose?: () => void;
@@ -26,6 +31,19 @@ export function LeoTryMotionGame({
   onAccept?: () => void;
 }) {
   const [cssReady, setCssReady] = useState(false);
+  const labCard = useMemo(() => {
+    const base = `/cards/${encodeURIComponent(cardId)}`;
+    const bust = version ? `?v=${version}` : "";
+    return {
+      id: cardId,
+      label: cardId,
+      bottom: `${base}/background.mp4${bust}`,
+      foreground: `${base}/foreground.mp4${bust}`,
+      mesh: `${cardId}.json`,
+      chromaKey: false,
+      model_id: "leo-try",
+    };
+  }, [cardId, version]);
 
   useLayoutEffect(() => {
     document.documentElement.dataset.scratchGame = "1";
@@ -64,6 +82,7 @@ export function LeoTryMotionGame({
             <div className="stage-game">
               <ScratchPrototype
                 skipToPlay
+                labCard={labCard}
                 tryChrome
                 onPlayReady={onReady}
                 onLeave={onClose}

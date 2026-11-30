@@ -20,7 +20,25 @@ type LiteFlowState = {
   card_id: string;
   steps: Partial<Record<VideoFlowStepKey, LiteStepState>>;
   complete: boolean;
+  timings?: { steps?: Partial<Record<VideoFlowStepKey, { ended_at?: number }>> };
 };
+
+/**
+ * Mesh is created (tracked, artifacts on disk) — approved or not. Leo approves it on the
+ * Approve Mesh page, so "Generating Mesh" ends here. The backend clears `ended_at` when a
+ * step restarts, so this is false while a re-run is in flight.
+ */
+export function meshFinished(state: {
+  steps: { mesh?: { status: string; artifacts: string[] } };
+  timings?: { steps?: { mesh?: { ended_at?: number } } };
+}): boolean {
+  const mesh = state.steps.mesh;
+  if (!mesh) return false;
+  return (
+    mesh.status === "approved" ||
+    (Boolean(state.timings?.steps?.mesh?.ended_at) && mesh.artifacts.length > 0)
+  );
+}
 
 /** Finalize delivery, then track once — Mask/Symbols edit that lattice. */
 const MESH_PREFIX_STEPS = ["boomerang", "card", "compress", "mesh"] as const;
@@ -97,6 +115,24 @@ async function enqueueStep(
 }
 
 /**
+ * A step job for this card is already queued/running (e.g. the page reloaded mid-run).
+ * Enqueuing again would run the step twice — the second run republishes the mesh and
+ * keeps the card "busy" long after the first finished.
+ */
+async function stepInFlight(cardId: string, step: FinishStep): Promise<boolean> {
+  const { jobs } = await api<{
+    jobs: { kind: string; status: string; command: string[] }[];
+  }>("/api/jobs");
+  return jobs.some(
+    (job) =>
+      job.kind === "video-flow-step" &&
+      job.command[1] === step &&
+      job.command[2] === cardId &&
+      (job.status === "queued" || job.status === "running"),
+  );
+}
+
+/**
  * Run boomerang → card → compress → mesh so Mask/Symbols use the delivery mesh.
  * Skips steps already approved. Safe to await on the Meshing screen.
  */
@@ -116,7 +152,7 @@ export async function runThroughMesh(
     for (let i = 0; i < 180; i += 1) {
       const state = await loadState(id);
       opts?.onState?.(state);
-      if (state.steps.mesh?.status === "approved") return state;
+      if (meshFinished(state)) return state;
       await sleep(2000);
     }
     throw new Error("Timed out waiting for mesh.");
@@ -144,12 +180,13 @@ export async function runThroughMesh(
       opts?.onState?.(state);
       // Remake mesh: re-run compress (clears mesh) then track the delivery clip once.
       const forceStep = forceMesh && (step === "mesh" || step === "compress");
-      if (state.steps[step]?.status === "approved" && !forceStep) {
+      const done = step === "mesh" ? meshFinished(state) : state.steps[step]?.status === "approved";
+      if (done && !forceStep) {
         continue;
       }
       opts?.onStep?.(step);
-      await enqueueStep(id, step, fields, forceStep);
-      state = await waitApproved(id, step);
+      if (!(await stepInFlight(id, step))) await enqueueStep(id, step, fields, forceStep);
+      state = await waitApproved(id, step, true);
       opts?.onState?.(state);
     }
     return state;
@@ -161,12 +198,15 @@ export async function runThroughMesh(
 async function waitApproved(
   cardId: string,
   step: FinishStep,
+  /** Leo's Approve Mesh page approves mesh itself, so a finished-but-unapproved mesh is done. */
+  returnWhenMeshFinished = false,
 ): Promise<LiteFlowState> {
   for (let i = 0; i < 180; i += 1) {
     const state = await loadState(cardId);
     if (state.complete) return state;
     const status = state.steps[step]?.status;
     if (status === "approved") return state;
+    if (returnWhenMeshFinished && step === "mesh" && meshFinished(state)) return state;
     if (status === "review") {
       // Finish steps shouldn't review, but clear the gate if they do.
       return approveStep(cardId, step);

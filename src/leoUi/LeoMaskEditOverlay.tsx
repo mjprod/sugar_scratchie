@@ -438,28 +438,25 @@ export function LeoMaskEditOverlay({
       }}
     >
       <div className="leo-ui__mask-edit-stage" ref={stageRef}>
-        {!editorReady ? (
-          <video
-            className="leo-ui__mask-edit-video"
-            src={videoSrc}
-            autoPlay
-            loop
-            muted
-            playsInline
+        {/* Mounted from the first frame so the mesh overlay scales with the video;
+            no painting until the open animation settles. */}
+        <Theme
+          appearance="dark"
+          accentColor="crimson"
+          grayColor="sand"
+          radius="medium"
+          style={editorReady ? undefined : { pointerEvents: "none" }}
+        >
+          <MaskEditor
+            ref={editorRef}
+            embedded
+            meshFile={meshFile}
+            meshUrl={meshUrl}
+            videoSrc={videoSrc}
+            title="Mask"
+            onError={onError}
           />
-        ) : (
-          <Theme appearance="dark" accentColor="crimson" grayColor="sand" radius="medium">
-            <MaskEditor
-              ref={editorRef}
-              embedded
-              meshFile={meshFile}
-              meshUrl={meshUrl}
-              videoSrc={videoSrc}
-              title="Mask"
-              onError={onError}
-            />
-          </Theme>
-        )}
+        </Theme>
       </div>
 
       {/* Sibling order matters: tools (0) then X (1) for stagger exit. */}

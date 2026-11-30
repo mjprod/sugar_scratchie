@@ -3054,6 +3054,23 @@ export function RunMode(props: RunModeProps) {
     }
   }, [failedStep, shouldPinMesh, stepToNodeMap]);
 
+  // Mesh just became approved (job auto-approve or tracker pick): leave the mesh
+  // panel for Place symbols. Only on a live transition, so reopening an approved
+  // card or revisiting the mesh node doesn't bounce.
+  const prevMeshStatusRef = useRef({ card: "", status: "" });
+  useEffect(() => {
+    const card = cardId.trim();
+    const status = flowState?.steps.mesh?.status ?? "";
+    const prev = prevMeshStatusRef.current;
+    prevMeshStatusRef.current = { card, status };
+    if (prev.card !== card || !prev.status || status !== "approved" || prev.status === status) return;
+    const meshNode = stepToNodeMap.mesh;
+    const symbolsNode = stepToNodeMap.symbols;
+    if (!meshNode || !symbolsNode || flowState?.steps.symbols?.status !== "ready") return;
+    setMeshFocusOverride(true);
+    setActiveNode((current) => (current === meshNode ? symbolsNode : current));
+  }, [flowState, cardId, stepToNodeMap]);
+
   useEffect(() => {
     if (!staleRunningStep || !stepJob) return;
     void (async () => {
@@ -4345,8 +4362,9 @@ export function RunMode(props: RunModeProps) {
             flowState?.steps.mesh?.status !== "approved" ? (
               <Callout.Root color="blue">
                 <Callout.Text>
-                  Choose <strong>All (compare &amp; pick)</strong>, then generate the mesh — it
-                  usually takes several minutes and logs will appear here.
+                  Generate the mesh with the tracker selected above (<strong>Blend</strong> by
+                  default; choose <strong>All (compare &amp; pick)</strong> to compare) — it usually
+                  takes several minutes and logs will appear here.
                 </Callout.Text>
                 <Flex mt="3">
                   <Button

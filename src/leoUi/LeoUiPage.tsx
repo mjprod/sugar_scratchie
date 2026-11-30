@@ -38,11 +38,23 @@ import logoUrl from "./assets/logo-sugar-scratch.svg";
 import { Theme } from "@radix-ui/themes";
 import { GooeyToaster, gooeyToast } from "goey-toast";
 import "goey-toast/styles.css";
-import { SymbolPointPicker } from "../videoFlow/SymbolPointPicker";
+import {
+  SymbolPointPicker,
+  type SymbolPickerMeta,
+  type SymbolPointPickerHandle,
+} from "../videoFlow/SymbolPointPicker";
+import maskSaveUrl from "./assets/mask-edit/save.svg";
+import symbolsChevronUrl from "./assets/symbols-tools/chevron.svg";
+import symbolsClearUrl from "./assets/symbols-tools/clear.svg";
+import symbolsDiceUrl from "./assets/symbols-tools/dice.svg";
+import symbolsHideMeshUrl from "./assets/symbols-tools/hide-mesh.svg";
+import symbolsHidePointsUrl from "./assets/symbols-tools/hide-points.svg";
+import symbolsUndoUrl from "./assets/symbols-tools/undo.svg";
 import { LeoDebugHud, type DebugJobSummary, type DebugLogEntry } from "./LeoDebugHud";
 import { LeoFaceCropDialog } from "./LeoFaceCropDialog";
 import { LeoMaskEditOverlay } from "./LeoMaskEditOverlay";
-import { finishAndPublishCard, runThroughMesh } from "./finishPublish";
+import { MaskEditor } from "../videoFlow/MaskEditor";
+import { finishAndPublishCard, meshFinished, runThroughMesh } from "./finishPublish";
 import "./leo-cta-css.css";
 import "./leo-ui.css";
 
@@ -56,6 +68,10 @@ const LEO_ERROR_TOAST = "leo-error";
 const LEO_STATUS_TOAST_MS = 10_000;
 /** Sit just under the Leo header (3.75rem) + stage top pad. */
 const LEO_TOAST_OFFSET = "calc(env(safe-area-inset-top, 0px) + 4rem)";
+/** Place Symbols save chip: how long the check stays before the icon returns. */
+const SYMBOLS_SAVE_CHECK_MS = 2000;
+/** Height of one slot in the save-chip icon reel (matches the 16px icon). */
+const SYMBOLS_SAVE_SLOT_PX = 16;
 
 gsap.registerPlugin(useGSAP);
 
@@ -93,6 +109,7 @@ type LiteFlowState = {
   card_id: string;
   steps: Partial<Record<VideoFlowStepKey, LiteStepState>>;
   complete: boolean;
+  timings?: { steps?: Partial<Record<VideoFlowStepKey, { ended_at?: number }>> };
 };
 
 type HealthResponse = {
@@ -426,6 +443,17 @@ export function LeoUiPage() {
   } | null>(null);
   /** Place Symbols stage — video fly docks here from mask. */
   const symbolsHeroRef = useRef<HTMLDivElement | null>(null);
+  const symbolsPickerRef = useRef<SymbolPointPickerHandle | null>(null);
+  const symbolsSaveReelRef = useRef<HTMLSpanElement | null>(null);
+  const symbolsSaveTimerRef = useRef(0);
+  const [symbolsToolsOpen, setSymbolsToolsOpen] = useState(false);
+  const [symbolsSaveOk, setSymbolsSaveOk] = useState(false);
+  const [symbolsMeta, setSymbolsMeta] = useState<SymbolPickerMeta>({
+    count: 0,
+    showMesh: true,
+    showPoints: true,
+    saving: false,
+  });
   /** Game Created preview — video fly docks here from symbols (centered). */
   const createdPreviewRef = useRef<HTMLButtonElement | null>(null);
   /** Full-viewport try-motion dialog (Figma Step08 / 391:2643). */
@@ -687,7 +715,7 @@ export function LeoUiPage() {
           : viewScreen === "dressed"
             ? "Use This Video"
             : viewScreen === "mask"
-              ? "Use This Mask"
+              ? "Approve Mesh"
               : viewScreen === "symbols"
                 ? "Create Game"
                 : viewScreen === "created"
@@ -4312,6 +4340,7 @@ export function LeoUiPage() {
             });
             commitState(state);
             setPendingStep(null);
+            leaveMeshing();
           } catch (caught) {
             leoHeld.delete(token);
             setPendingStep(null);
@@ -4322,7 +4351,7 @@ export function LeoUiPage() {
         return;
       }
       if (screen === "meshing") {
-        if (flowState?.steps.mesh?.status !== "approved") {
+        if (!flowState || !meshFinished(flowState)) {
           setError("Wait for the delivery mesh to finish.");
           return;
         }
@@ -4332,6 +4361,14 @@ export function LeoUiPage() {
       }
       if (screen === "mask") {
         setError("");
+        const id = cardId.trim();
+        if (id && flowState?.steps.mesh?.status !== "approved") {
+          const data = await api<LiteFlowState>(
+            `/api/video-flow/${encodeURIComponent(id)}/approve`,
+            { method: "POST", body: JSON.stringify({ step: "mesh" }) },
+          );
+          commitState(data);
+        }
         setScreen("symbols");
         return;
       }
@@ -4388,6 +4425,46 @@ export function LeoUiPage() {
       typeof window !== "undefined" &&
       window.matchMedia("(prefers-reduced-motion: reduce)").matches
     );
+  }
+
+  /** Reel slots: 0 = save icon, 1 = check, 2 = save icon again (wraps back to 0). */
+  function setSymbolsSaveReelSlot(slot: number, animate: boolean, onDone?: () => void) {
+    const reel = symbolsSaveReelRef.current;
+    if (!reel) {
+      onDone?.();
+      return;
+    }
+    gsap.killTweensOf(reel);
+    const y = -slot * SYMBOLS_SAVE_SLOT_PX;
+    if (!animate || preferReducedMotion()) {
+      gsap.set(reel, { y: slot === 2 ? 0 : y });
+      onDone?.();
+      return;
+    }
+    gsap.to(reel, {
+      y,
+      duration: 0.34,
+      ease: "power2.inOut",
+      onComplete: () => {
+        if (slot === 2) gsap.set(reel, { y: 0 });
+        onDone?.();
+      },
+    });
+  }
+
+  function ackSymbolsSave() {
+    window.clearTimeout(symbolsSaveTimerRef.current);
+    setSymbolsSaveOk(true);
+    setSymbolsSaveReelSlot(1, true);
+    symbolsSaveTimerRef.current = window.setTimeout(() => {
+      setSymbolsSaveReelSlot(2, true, () => setSymbolsSaveOk(false));
+    }, SYMBOLS_SAVE_CHECK_MS);
+  }
+
+  useEffect(() => () => window.clearTimeout(symbolsSaveTimerRef.current), []);
+
+  async function saveSymbols() {
+    if (await symbolsPickerRef.current?.save()) ackSymbolsSave();
   }
 
   function createdPreviewMedia(): HTMLElement | null {
@@ -4990,11 +5067,26 @@ export function LeoUiPage() {
       });
       commitState(state);
       setPendingStep(null);
+      leaveMeshing();
     } catch (caught) {
       leoHeld.delete(token);
       setPendingStep(null);
       setError(errorText(caught));
     }
+  }
+
+  /** Mesh run finished → Approve Mesh page. Waits out an in-flight fly morph like the other wait screens. */
+  function leaveMeshing() {
+    const go = () => setScreen((current) => (current === "meshing" ? "mask" : current));
+    if (!photoShellGrowingRef.current) {
+      go();
+      return;
+    }
+    const timer = window.setInterval(() => {
+      if (photoShellGrowingRef.current) return;
+      window.clearInterval(timer);
+      go();
+    }, 50);
   }
 
   function openMaskEdit() {
@@ -5483,6 +5575,11 @@ export function LeoUiPage() {
   const dressClip =
     readyPaths(flowState?.steps.dress?.artifacts)[0] || "";
   const playClip = dressClip || movingClip;
+  // Clip paths are stable across regenerations; key the URL on the step's end time so
+  // the browser's media cache can't replay stale byte ranges of the old file.
+  const movingSrc = previewSource(movingClip, flowState?.timings?.steps?.background?.ended_at);
+  const dressSrc = previewSource(dressClip, flowState?.timings?.steps?.dress?.ended_at);
+  const playSrc = dressClip ? dressSrc : movingSrc;
   const pictureStatus = flowState?.steps.picture?.status;
   const backgroundStatus = flowState?.steps.background?.status;
   const dressStatus = flowState?.steps.dress?.status;
@@ -5516,7 +5613,10 @@ export function LeoUiPage() {
     (backgroundStatus === "review" || backgroundStatus === "approved");
   const canLeaveDressing =
     !dressBusy && (dressStatus === "review" || dressStatus === "approved");
-  const canLeaveMeshing = !meshBusy && meshStatus === "approved";
+  // Approval happens on the Approve Mesh page, so a created mesh is enough to leave.
+  const canLeaveMeshing = !meshBusy && Boolean(flowState && meshFinished(flowState));
+  const canApproveMesh =
+    !meshBusy && readyPaths(flowState?.steps.mesh?.artifacts).length > 0;
   const canLeaveSymbols = symbolsStatus === "approved";
   const nextDisabled =
     navBusy ||
@@ -5532,6 +5632,7 @@ export function LeoUiPage() {
     (screen === "outfit" && (!outfitOverride.trim() || uploading)) ||
     (screen === "dressing" && !canLeaveDressing) ||
     (screen === "meshing" && !canLeaveMeshing) ||
+    (screen === "mask" && !canApproveMesh) ||
     (screen === "symbols" && !canLeaveSymbols);
 
   // Status / busy copy → toast under the header (replaces inline leo-ui__busy).
@@ -5697,8 +5798,8 @@ export function LeoUiPage() {
     }
     if (!dressClip) debugWaiting.push("dress clip artifact");
   } else if (screen === "meshing") {
-    if (meshStatus !== "approved") {
-      debugWaiting.push(`mesh.status = ${meshStatus ?? "none"} (need approved)`);
+    if (!flowState || !meshFinished(flowState)) {
+      debugWaiting.push(`mesh not created yet (mesh.status = ${meshStatus ?? "none"})`);
     }
   } else if (screen === "symbols") {
     if (!cardId.trim()) debugWaiting.push("cardId");
@@ -6468,7 +6569,7 @@ export function LeoUiPage() {
                 >
                   {movingClip ? (
                     <video
-                      src={previewSource(movingClip)}
+                      src={movingSrc}
                       autoPlay
                       loop
                       muted
@@ -6509,7 +6610,7 @@ export function LeoUiPage() {
                 >
                   {movingClip ? (
                     <video
-                      src={previewSource(movingClip)}
+                      src={movingSrc}
                       autoPlay
                       loop
                       muted
@@ -6541,7 +6642,7 @@ export function LeoUiPage() {
                     <div className="leo-ui__confirm-hero" ref={outfitHeroRef}>
                       <video
                         className="leo-ui__confirm-hero-layer leo-ui__confirm-hero-layer--gen"
-                        src={previewSource(movingClip)}
+                        src={movingSrc}
                         autoPlay
                         loop
                         muted
@@ -6634,7 +6735,7 @@ export function LeoUiPage() {
                 >
                   {dressClip ? (
                     <video
-                      src={previewSource(dressClip)}
+                      src={dressSrc}
                       autoPlay
                       loop
                       muted
@@ -6673,7 +6774,7 @@ export function LeoUiPage() {
                 >
                   {dressClip ? (
                     <video
-                      src={previewSource(dressClip)}
+                      src={dressSrc}
                       autoPlay
                       loop
                       muted
@@ -6721,7 +6822,7 @@ export function LeoUiPage() {
                 >
                   {playClip ? (
                     <video
-                      src={previewSource(playClip)}
+                      src={playSrc}
                       autoPlay
                       loop
                       muted
@@ -6750,9 +6851,9 @@ export function LeoUiPage() {
 
             {viewScreen === "mask" ? (
               <>
-                <h1 className="leo-ui__title">Adjust Mask</h1>
+                <h1 className="leo-ui__title">Approve Mesh</h1>
                 <p className="leo-ui__sub">
-                  Fine-tune the scratch mask — tweak the prompt if you need to.
+                  Check the mesh follows the garment, then approve it — or edit the mask first.
                 </p>
                 <div className="leo-ui__confirm">
                   <div className="leo-ui__confirm-row">
@@ -6761,10 +6862,24 @@ export function LeoUiPage() {
                       ref={maskHeroRef}
                       style={maskEditOpen ? { opacity: 0 } : undefined}
                     >
-                      {playClip ? (
+                      {cardId.trim() && !maskEditOpen ? (
+                        // Same video + mesh overlay as lite mode (view-only here; Edit Mask paints).
+                        <div className="leo-ui__mask-hero-editor">
+                          <Theme appearance="dark" accentColor="crimson" grayColor="sand" radius="medium">
+                            <MaskEditor
+                              embedded
+                              meshFile={`${cardId.trim()}.json`}
+                              meshUrl={`/mesh/${encodeURIComponent(cardId.trim())}.json`}
+                              videoSrc={`/cards/${encodeURIComponent(cardId.trim())}/foreground.mp4`}
+                              title="Mesh"
+                              onError={(message) => setError(message)}
+                            />
+                          </Theme>
+                        </div>
+                      ) : playClip ? (
                         <video
                           className="leo-ui__confirm-hero-layer leo-ui__confirm-hero-layer--gen"
-                          src={previewSource(playClip)}
+                          src={playSrc}
                           autoPlay
                           loop
                           muted
@@ -6808,25 +6923,107 @@ export function LeoUiPage() {
                 <div className="leo-ui__confirm leo-ui__confirm--solo">
                   <div className="leo-ui__symbols-stage" ref={symbolsHeroRef}>
                     {cardId.trim() ? (
-                      <Theme appearance="dark" accentColor="amber" radius="large">
-                        <SymbolPointPicker
-                          cardId={cardId.trim()}
-                          foregroundVideo={
-                            cardId.trim()
-                              ? `/cards/${encodeURIComponent(cardId.trim())}/foreground.mp4`
-                              : previewSource(playClip)
-                          }
-                          meshJsonPath={`/mesh/${encodeURIComponent(cardId.trim())}.json`}
-                          onSaved={() => {
-                            void refresh().catch(() => undefined);
-                            setError("");
-                          }}
-                          onError={(message) => {
-                            if (message) setError(message);
-                          }}
-                        />
-                      </Theme>
+                      <SymbolPointPicker
+                        ref={symbolsPickerRef}
+                        embedded
+                        cardId={cardId.trim()}
+                        foregroundVideo={`/cards/${encodeURIComponent(cardId.trim())}/foreground.mp4`}
+                        meshJsonPath={`/mesh/${encodeURIComponent(cardId.trim())}.json`}
+                        onMeta={setSymbolsMeta}
+                        onSaved={() => {
+                          void refresh().catch(() => undefined);
+                          setError("");
+                        }}
+                        onError={(message) => {
+                          if (message) setError(message);
+                        }}
+                      />
                     ) : null}
+                    {/* Figma EditSymbols 425:1909 — chevron + drawer over the stage. */}
+                    <div className={`leo-ui__symbols-tools${symbolsToolsOpen ? " is-open" : ""}`}>
+                      <button
+                        type="button"
+                        className="leo-ui__mask-edit-chip leo-ui__symbols-tools-toggle"
+                        aria-expanded={symbolsToolsOpen}
+                        aria-label={symbolsToolsOpen ? "Hide symbol tools" : "Show symbol tools"}
+                        onClick={() => setSymbolsToolsOpen((v) => !v)}
+                      >
+                        <img
+                          src={symbolsChevronUrl}
+                          alt=""
+                          width={24}
+                          height={24}
+                          className="leo-ui__symbols-tools-chevron"
+                        />
+                      </button>
+                      <div className="leo-ui__symbols-drawer" aria-hidden={!symbolsToolsOpen} inert={!symbolsToolsOpen}>
+                        <button
+                          type="button"
+                          className="leo-ui__mask-edit-chip"
+                          aria-label="Randomize symbols"
+                          onClick={() => symbolsPickerRef.current?.randomize()}
+                        >
+                          <img src={symbolsDiceUrl} alt="" width={24} height={24} />
+                        </button>
+                        <div className="leo-ui__symbols-drawer-cluster">
+                          <button
+                            type="button"
+                            className={`leo-ui__mask-edit-chip${!symbolsMeta.showMesh ? " is-active" : ""}`}
+                            aria-label={symbolsMeta.showMesh ? "Hide mesh" : "Show mesh"}
+                            aria-pressed={!symbolsMeta.showMesh}
+                            onClick={() => symbolsPickerRef.current?.toggleMesh()}
+                          >
+                            <img src={symbolsHideMeshUrl} alt="" width={24} height={24} />
+                          </button>
+                          <button
+                            type="button"
+                            className={`leo-ui__mask-edit-chip${!symbolsMeta.showPoints ? " is-active" : ""}`}
+                            aria-label={symbolsMeta.showPoints ? "Hide points" : "Show points"}
+                            aria-pressed={!symbolsMeta.showPoints}
+                            onClick={() => symbolsPickerRef.current?.togglePoints()}
+                          >
+                            <img src={symbolsHidePointsUrl} alt="" width={24} height={24} />
+                          </button>
+                          <button
+                            type="button"
+                            className="leo-ui__mask-edit-chip"
+                            aria-label="Remove last symbol"
+                            disabled={symbolsMeta.count === 0}
+                            onClick={() => symbolsPickerRef.current?.undo()}
+                          >
+                            <img src={symbolsUndoUrl} alt="" width={24} height={24} />
+                          </button>
+                          <button
+                            type="button"
+                            className="leo-ui__symbols-tool-asset"
+                            aria-label="Clear all points"
+                            disabled={symbolsMeta.count === 0}
+                            onClick={() => symbolsPickerRef.current?.clear()}
+                          >
+                            <img src={symbolsClearUrl} alt="" width={38} height={38} />
+                          </button>
+                        </div>
+                        <div className="leo-cta-css-wrap leo-cta-css-wrap--icon">
+                          <button
+                            type="button"
+                            className={`leo-cta-css leo-cta-css--icon leo-ui__symbols-save${symbolsSaveOk ? " is-saved" : ""}`}
+                            aria-label={symbolsSaveOk ? "Saved" : "Save symbols"}
+                            disabled={symbolsMeta.saving}
+                            onClick={() => void saveSymbols()}
+                          >
+                            <span className="leo-ui__symbols-save-window" aria-hidden>
+                              <span className="leo-ui__symbols-save-reel" ref={symbolsSaveReelRef}>
+                                <img src={maskSaveUrl} alt="" width={16} height={16} />
+                                <span className="leo-ui__symbols-save-check">
+                                  <Check size={16} strokeWidth={2.6} />
+                                </span>
+                                <img src={maskSaveUrl} alt="" width={16} height={16} />
+                              </span>
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
                   </div>
                 </div>
               </>
@@ -6847,7 +7044,7 @@ export function LeoUiPage() {
                 >
                   {playClip ? (
                     <video
-                      src={previewSource(playClip)}
+                      src={playSrc}
                       autoPlay
                       loop
                       muted
@@ -6986,6 +7183,8 @@ export function LeoUiPage() {
           {tryMotionOpen ? (
             <Suspense fallback={null}>
               <LeoTryMotionGame
+                cardId={cardId.trim()}
+                version={flowState?.timings?.steps?.mesh?.ended_at}
                 onReady={revealTryMotion}
                 onClose={() => closeTryMotion()}
                 onAccept={acceptTryMotionCard}
@@ -6999,7 +7198,7 @@ export function LeoUiPage() {
           >
             {playClip ? (
               <video
-                src={previewSource(playClip)}
+                src={playSrc}
                 autoPlay
                 loop
                 muted
@@ -7027,7 +7226,7 @@ export function LeoUiPage() {
           videoSrc={
             cardId.trim()
               ? `/cards/${encodeURIComponent(cardId.trim())}/foreground.mp4`
-              : previewSource(playClip)
+              : playSrc
           }
           meshFile={cardId.trim() ? `${cardId.trim()}.json` : "draft.json"}
           meshUrl={

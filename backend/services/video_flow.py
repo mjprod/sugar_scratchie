@@ -3453,7 +3453,7 @@ def run_video_flow_step(
     endpoint: str,
     video_field: str,
     enhance_dress_prompt: bool = True,
-    tracker: str = "bootstapir",
+    tracker: str = "blend",
     write_webm: bool = False,
     dress_reference_image: str = "",
     mesh_tune: dict | None = None,
@@ -3834,7 +3834,7 @@ def video_flow(
     endpoint: str,
     video_field: str,
     enhance_dress_prompt: bool = True,
-    tracker: str = "bootstapir",
+    tracker: str = "blend",
     write_webm: bool = False,
 ) -> None:
     """Run every step sequentially (CLI / legacy full pipeline)."""
