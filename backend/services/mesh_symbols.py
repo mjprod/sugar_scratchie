@@ -4,7 +4,10 @@ import json
 from pathlib import Path
 from typing import Any
 
-SYMBOL_POINT_COUNT = 12
+MOTION_SYMBOL_POINT_COUNT = 12
+PHOTO_SYMBOL_POINT_COUNT = 16
+# Default for motion (video flow) callers.
+SYMBOL_POINT_COUNT = MOTION_SYMBOL_POINT_COUNT
 
 
 def _load_mesh(mesh_path: Path) -> dict[str, Any]:
@@ -48,14 +51,18 @@ def read_symbol_points(mesh_path: Path) -> list[dict[str, float]]:
     return _normalize_points(raw)
 
 
-def symbol_points_complete(mesh_path: Path) -> bool:
-    return len(read_symbol_points(mesh_path)) == SYMBOL_POINT_COUNT
+def symbol_points_complete(mesh_path: Path, count: int = SYMBOL_POINT_COUNT) -> bool:
+    return len(read_symbol_points(mesh_path)) == count
 
 
-def write_symbol_points(mesh_path: Path, points: list[dict[str, float]]) -> None:
+def write_symbol_points(
+    mesh_path: Path,
+    points: list[dict[str, float]],
+    count: int = SYMBOL_POINT_COUNT,
+) -> None:
     normalized = _normalize_points(points)
-    if len(normalized) != SYMBOL_POINT_COUNT:
-        raise ValueError(f"Expected {SYMBOL_POINT_COUNT} symbol points, got {len(normalized)}")
+    if len(normalized) != count:
+        raise ValueError(f"Expected {count} symbol points, got {len(normalized)}")
     data = _load_mesh(mesh_path)
     data["symbolPoints"] = normalized
     _write_mesh(mesh_path, data)

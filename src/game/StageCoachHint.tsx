@@ -1,4 +1,4 @@
-import { BODY_SYMBOL_COUNT } from "./matchGame";
+import { PHOTO_BODY_SYMBOL_COUNT } from "./matchGame";
 
 export type StageCoachPhase = "bar" | "hunt" | "hidden";
 
@@ -8,7 +8,7 @@ export function resolveStageCoachPhase(options: {
   found: number;
   total?: number;
 }): StageCoachPhase {
-  const total = options.total ?? BODY_SYMBOL_COUNT;
+  const total = options.total ?? PHOTO_BODY_SYMBOL_COUNT;
   if (!options.active) return "hidden";
   if (options.topBarPhase === "showcase") return "hidden";
   if (options.topBarPhase === "center") return "bar";
@@ -19,7 +19,7 @@ export function resolveStageCoachPhase(options: {
 export function stageCoachLabel(
   phase: StageCoachPhase,
   found: number,
-  total = BODY_SYMBOL_COUNT,
+  total = PHOTO_BODY_SYMBOL_COUNT,
 ): string {
   if (phase === "bar") return "Scratch the foil to reveal";
   if (phase === "hunt") {
@@ -39,7 +39,7 @@ type StageCoachHintProps = {
 export function StageCoachHint({
   phase,
   found,
-  total = BODY_SYMBOL_COUNT,
+  total = PHOTO_BODY_SYMBOL_COUNT,
 }: StageCoachHintProps) {
   if (phase === "hidden") return null;
   const label = stageCoachLabel(phase, found, total);

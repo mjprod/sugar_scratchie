@@ -14,7 +14,7 @@ import {
   parseTrackedMesh,
   randomSymbolPoints,
   sampleTrackedMesh,
-  SYMBOL_POINT_COUNT,
+  PHOTO_SYMBOL_POINT_COUNT,
 } from "../meshGeometry";
 import { api } from "../shared/api";
 import {
@@ -108,8 +108,8 @@ const STEPS: StepDef[] = [
   {
     id: "symbols",
     label: "Symbols",
-    subtitle: "12 UV anchors",
-    blurb: "Place all 12 symbol points on the dress.",
+    subtitle: "16 UV anchors",
+    blurb: "Place all 16 symbol points on the dress.",
   },
   {
     id: "game",
@@ -223,10 +223,10 @@ async function autoSaveRandomSymbols(
     throw new Error("Invalid mesh JSON");
   }
   const sample = sampleTrackedMesh(meshData, 0);
-  const points = randomSymbolPoints(sample, SYMBOL_POINT_COUNT, meshData.garment);
-  if (points.length !== SYMBOL_POINT_COUNT) {
+  const points = randomSymbolPoints(sample, PHOTO_SYMBOL_POINT_COUNT, meshData.garment);
+  if (points.length !== PHOTO_SYMBOL_POINT_COUNT) {
     throw new Error(
-      `Could only place ${points.length}/${SYMBOL_POINT_COUNT} symbol points`,
+      `Could only place ${points.length}/${PHOTO_SYMBOL_POINT_COUNT} symbol points`,
     );
   }
   await savePhotoScratchSlotSymbols(cardId, slotId, points);
@@ -591,7 +591,7 @@ export function PictureFlowPage() {
 
         if (!entry.has_symbols) {
           throwIfStopped();
-          setRunning("symbols", "Placing 12 random symbol anchors…");
+          setRunning("symbols", "Placing 16 random symbol anchors…");
           const meshUrl =
             entry.mesh ||
             `/cards/${encodeURIComponent(cardId)}/photo-scratch/${encodeURIComponent(entry.id)}/mesh.json`;

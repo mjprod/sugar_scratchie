@@ -16,9 +16,10 @@ from sqlalchemy.orm import Session
 
 from backend.db.models import Symbol, SymbolGroup
 
-SYMBOL_COUNT = 12
+# Motion cards use slots 01-12; photo scratch uses all 16.
+SYMBOL_COUNT = 16
 DEFAULT_GROUP_ID = "default"
-SYMBOL_ID_PATTERN = re.compile(r"^(0[1-9]|1[0-2])$")
+SYMBOL_ID_PATTERN = re.compile(r"^(0[1-9]|1[0-6])$")
 GROUP_ID_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
 LOTTIE_EXTENSIONS = {".lottie"}
 JSON_EXTENSIONS = {".json"}
@@ -38,6 +39,11 @@ DEFAULT_SYMBOLS: list[tuple[str, str, str]] = [
     ("10", "10-Treasure Chest.lottie", "Treasure Chest"),
     ("11", "11-Diamond Cards.lottie", "Diamond Cards"),
     ("12", "12-WinnerTrophy.lottie", "Trophy"),
+    # Photo-scratch-only slots; upload a .lottie on the Symbols page.
+    ("13", "13-Symbol 13.lottie", "Symbol 13"),
+    ("14", "14-Symbol 14.lottie", "Symbol 14"),
+    ("15", "15-Symbol 15.lottie", "Symbol 15"),
+    ("16", "16-Symbol 16.lottie", "Symbol 16"),
 ]
 
 
@@ -85,7 +91,7 @@ class SymbolJsonPayload(BaseModel):
 def safe_symbol_id(value: str) -> str:
     symbol_id = value.strip()
     if not SYMBOL_ID_PATTERN.match(symbol_id):
-        raise HTTPException(status_code=400, detail="Symbol id must be 01–12")
+        raise HTTPException(status_code=400, detail="Symbol id must be 01–16")
     return symbol_id
 
 

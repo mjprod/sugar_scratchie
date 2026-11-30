@@ -304,7 +304,7 @@ export function SymbolsPage() {
               </Text>
               <Heading size="7">Symbols</Heading>
               <Text color="gray" size="2">
-                Groups are packs of 12 symbols. Set one as default for the game. Replace uploads a
+                Groups are packs of 16 symbols: motion cards use 01–12, photo scratch uses 01–16. Set one as default for the game. Replace uploads a
                 new .lottie; Rewrite edits the animation JSON.
               </Text>
             </Box>
@@ -560,7 +560,7 @@ export function SymbolsPage() {
         <Dialog.Content maxWidth="420px">
           <Dialog.Title>New symbol group</Dialog.Title>
           <Dialog.Description size="2" color="gray" mb="3">
-            Copies the 12 symbols from the currently selected group
+            Copies the 16 symbols from the currently selected group
             {selectedGroup ? ` (“${selectedGroup.label}”)` : ""}. You can edit them after.
           </Dialog.Description>
           <Flex direction="column" gap="3">

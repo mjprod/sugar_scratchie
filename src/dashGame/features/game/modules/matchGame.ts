@@ -1,8 +1,16 @@
-import { SYMBOL_POINT_COUNT } from "../scratch/meshGeometry";
+import { PHOTO_SYMBOL_POINT_COUNT, SYMBOL_POINT_COUNT } from "../scratch/meshGeometry";
 
 export const TOP_SYMBOL_COUNT = 6;
-export const BODY_SYMBOL_COUNT = SYMBOL_POINT_COUNT;
-export const SYMBOL_TYPE_COUNT = 12;
+/** Symbol catalog size (ids 01-16); photo scratch draws from all of them. */
+export const SYMBOL_TYPE_COUNT = 16;
+/** Motion cards draw symbol types from the first 12 catalog slots. */
+export const MOTION_SYMBOL_TYPE_COUNT = 12;
+export const PHOTO_SYMBOL_TYPE_COUNT = 16;
+export const MOTION_BODY_SYMBOL_COUNT = SYMBOL_POINT_COUNT;
+export const PHOTO_BODY_SYMBOL_COUNT = PHOTO_SYMBOL_POINT_COUNT;
+export const BODY_SYMBOL_COUNT = MOTION_BODY_SYMBOL_COUNT;
+
+export type SymbolCardKind = "motion" | "photo";
 
 /** Matches → prize units (photo scratches or diamonds). */
 const PRIZE_BY_MATCHES: ReadonlyArray<number> = [0, 0, 0, 1, 2, 3, 5];
@@ -137,6 +145,11 @@ export const DEFAULT_SYMBOL_TYPES: SymbolTypeEntry[] = [
   { src: "/lotties/10-Treasure%20Chest.lottie", label: "Treasure Chest" },
   { src: "/lotties/11-Diamond%20Cards.lottie", label: "Diamond Cards" },
   { src: "/lotties/12-WinnerTrophy.lottie", label: "Trophy" },
+  // Photo-scratch-only slots until a .lottie is uploaded on the Symbols page.
+  { src: "/lotties/13-Symbol%2013.lottie", label: "Symbol 13" },
+  { src: "/lotties/14-Symbol%2014.lottie", label: "Symbol 14" },
+  { src: "/lotties/15-Symbol%2015.lottie", label: "Symbol 15" },
+  { src: "/lotties/16-Symbol%2016.lottie", label: "Symbol 16" },
 ];
 
 /** Live catalog used by the match game (mutated when index loads / admin saves). */
@@ -160,7 +173,7 @@ function encodeLottiePath(file: string, updatedAt = 0): string {
 }
 
 function rowsToEntries(rows: CatalogRow[]): SymbolTypeEntry[] | null {
-  if (!Array.isArray(rows) || rows.length < SYMBOL_TYPE_COUNT) return null;
+  if (!Array.isArray(rows) || rows.length < MOTION_SYMBOL_TYPE_COUNT) return null;
   const byId = new Map<string, CatalogRow>();
   for (const row of rows) {
     if (row && typeof row.id === "string") byId.set(row.id, row);
@@ -169,7 +182,11 @@ function rowsToEntries(rows: CatalogRow[]): SymbolTypeEntry[] | null {
   for (let i = 0; i < SYMBOL_TYPE_COUNT; i += 1) {
     const id = String(i + 1).padStart(2, "0");
     const row = byId.get(id) ?? rows[i];
-    if (!row) return null;
+    if (!row) {
+      if (i < MOTION_SYMBOL_TYPE_COUNT) return null;
+      next.push({ ...DEFAULT_SYMBOL_TYPES[i]! });
+      continue;
+    }
     const label =
       typeof row.label === "string" && row.label.trim()
         ? row.label.trim()
@@ -234,18 +251,22 @@ export async function loadSymbolTypes(): Promise<boolean> {
   return loadPromise;
 }
 
-function randomSymbolIds(count: number): number[] {
-  return Array.from({ length: count }, () =>
-    Math.floor(Math.random() * SYMBOL_TYPE_COUNT),
-  );
+function randomSymbolIds(count: number, pool: number): number[] {
+  return Array.from({ length: count }, () => Math.floor(Math.random() * pool));
 }
 
-export function buildTopSymbols(): number[] {
-  return randomSymbolIds(TOP_SYMBOL_COUNT);
+function symbolPool(kind: SymbolCardKind): number {
+  return kind === "photo" ? PHOTO_SYMBOL_TYPE_COUNT : MOTION_SYMBOL_TYPE_COUNT;
 }
 
-export function buildBodySymbols(): number[] {
-  return randomSymbolIds(BODY_SYMBOL_COUNT);
+export function buildTopSymbols(kind: SymbolCardKind = "motion"): number[] {
+  return randomSymbolIds(TOP_SYMBOL_COUNT, symbolPool(kind));
+}
+
+export function buildBodySymbols(kind: SymbolCardKind = "motion"): number[] {
+  const count =
+    kind === "photo" ? PHOTO_BODY_SYMBOL_COUNT : MOTION_BODY_SYMBOL_COUNT;
+  return randomSymbolIds(count, symbolPool(kind));
 }
 
 /** Pair-off: each top symbol consumes one matching body symbol (once). */

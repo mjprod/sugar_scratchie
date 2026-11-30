@@ -8,7 +8,7 @@ import {
   randomSymbolPoints,
   sampleMeshUvToWorld,
   sampleTrackedMesh,
-  SYMBOL_POINT_COUNT,
+  PHOTO_SYMBOL_POINT_COUNT,
   trackedWorldToUv,
   type SymbolPoint,
   type TrackedMesh,
@@ -41,7 +41,7 @@ function canvasPointFromEvent(
   };
 }
 
-/** Place 12 UV symbol anchors on a photo-scratch still mesh (image backdrop). */
+/** Place 16 UV symbol anchors on a photo-scratch still mesh (image backdrop). */
 export function PhotoScratchSymbolPicker({
   cardId,
   slotId,
@@ -87,10 +87,10 @@ export function PhotoScratchSymbolPicker({
           const sample = sampleTrackedMesh(meshData, 0);
           const suggested = randomSymbolPoints(
             sample,
-            SYMBOL_POINT_COUNT,
+            PHOTO_SYMBOL_POINT_COUNT,
             meshData.garment,
           );
-          setPoints(suggested.length === SYMBOL_POINT_COUNT ? suggested : []);
+          setPoints(suggested.length === PHOTO_SYMBOL_POINT_COUNT ? suggested : []);
         } else {
           setPoints(pointsResponse.points);
         }
@@ -143,7 +143,7 @@ export function PhotoScratchSymbolPicker({
   }, [points, showMesh, showPoints, mesh, loading]);
 
   function handleCanvasClick(event: React.MouseEvent<HTMLCanvasElement>) {
-    if (points.length >= SYMBOL_POINT_COUNT) return;
+    if (points.length >= PHOTO_SYMBOL_POINT_COUNT) return;
     const canvas = canvasRef.current;
     const meshNow = meshRef.current;
     if (!canvas || !meshNow) return;
@@ -159,8 +159,8 @@ export function PhotoScratchSymbolPicker({
     const meshNow = meshRef.current;
     if (!meshNow) return;
     const sample = sampleTrackedMesh(meshNow, 0);
-    const generated = randomSymbolPoints(sample, SYMBOL_POINT_COUNT, meshNow.garment);
-    if (generated.length !== SYMBOL_POINT_COUNT) {
+    const generated = randomSymbolPoints(sample, PHOTO_SYMBOL_POINT_COUNT, meshNow.garment);
+    if (generated.length !== PHOTO_SYMBOL_POINT_COUNT) {
       onError("No garment cells to place points in — recreate mesh first.");
       return;
     }
@@ -169,7 +169,7 @@ export function PhotoScratchSymbolPicker({
   }
 
   async function handleSave() {
-    if (points.length !== SYMBOL_POINT_COUNT) return;
+    if (points.length !== PHOTO_SYMBOL_POINT_COUNT) return;
     setSaving(true);
     onError("");
     try {
@@ -197,7 +197,7 @@ export function PhotoScratchSymbolPicker({
   return (
     <Flex direction="column" gap="3">
       <Text color="gray" size="2">
-        Place {SYMBOL_POINT_COUNT} symbols on this photo card. Click to add, or generate
+        Place {PHOTO_SYMBOL_POINT_COUNT} symbols on this photo card. Click to add, or generate
         random points on the garment, then save.
       </Text>
 
@@ -218,7 +218,7 @@ export function PhotoScratchSymbolPicker({
 
       <Flex gap="2" wrap="wrap">
         <Button type="button" onClick={handleGenerateRandom}>
-          Generate random 12
+          Generate random 16
         </Button>
         <Button type="button" variant="soft" onClick={() => setShowMesh((v) => !v)}>
           {showMesh ? "Hide mesh" : "Show mesh"}
@@ -247,10 +247,10 @@ export function PhotoScratchSymbolPicker({
 
       <Flex align="center" gap="3" justify="between" wrap="wrap">
         <Text size="2" weight="medium">
-          {points.length}/{SYMBOL_POINT_COUNT} points placed
+          {points.length}/{PHOTO_SYMBOL_POINT_COUNT} points placed
         </Text>
         <Button
-          disabled={points.length !== SYMBOL_POINT_COUNT || saving}
+          disabled={points.length !== PHOTO_SYMBOL_POINT_COUNT || saving}
           type="button"
           onClick={() => void handleSave()}
         >
