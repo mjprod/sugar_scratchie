@@ -764,7 +764,7 @@ def clear_step_outputs(work: Path, card_id: str, step: VideoFlowStep) -> None:
             paths["background_raw"],
             work / "background-raw-grok-compatible.mp4",
         ],
-        "dress": [paths["foreground_dressed"]],
+        "dress": [paths["foreground_dressed"], _dress_reference_record(work)],
         "boomerang": [],
         "compress": [
             work / "foreground-aligned-for-compress.mp4",
@@ -1653,6 +1653,28 @@ def _reference_inputs_newer_than(work: Path, image: str | Path, built_at: float)
         if ref is not None
     ]
     return any(path.is_file() and path.stat().st_mtime > built_at for path in inputs)
+
+
+def _dress_reference_record(work: Path) -> Path:
+    return work / "dress-reference.txt"
+
+
+def dress_reference_changed(work: Path, reference: str) -> bool:
+    """True when the outfit image differs from the one the current outfit clip was made with."""
+    record = _dress_reference_record(work)
+    if record.is_file():
+        return record.read_text(encoding="utf-8").strip() != (reference or "").strip()
+    # Clips made before the record existed: an outfit image newer than the clip is a new pick.
+    clip = _paths(work)["foreground_dressed"]
+    ref = Path(reference.strip()) if reference and reference.strip() else None
+    if ref is None or not clip.is_file():
+        return False
+    if not ref.is_absolute():
+        ref = ROOT / ref
+    try:
+        return ref.stat().st_mtime > clip.stat().st_mtime
+    except OSError:
+        return False
 
 
 def _source_image_newer_than_background(
@@ -3504,6 +3526,10 @@ def run_video_flow_step(
         missing = next(dep for dep in prev if dep not in state["approved"])
         raise RuntimeError(f"Approve the {STEP_LABELS[missing]} result before running this step.")
 
+    if step == "dress" and not force and dress_reference_changed(work, dress_reference_image):
+        print("Outfit image changed since the last outfit clip — regenerating.")
+        force = True
+
     if step in state["approved"] and not force:
         if step_artifact_ready(work, card_id, step, state):
             print(f"Already approved — skipping {step}.")
@@ -3680,6 +3706,7 @@ def run_video_flow_step(
             identity_image=identity_still,
             dress_video_model=dress_model,
         )
+        _dress_reference_record(work).write_text(reference, encoding="utf-8")
         _sync_foreground_to_background(work, paths)
         _invalidate_game_after_dress(work, card_id)
     elif step == "boomerang":
