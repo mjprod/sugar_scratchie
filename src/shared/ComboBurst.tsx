@@ -35,7 +35,7 @@ export function ComboBurst({ src, onDone }: ComboBurstProps) {
   useEffect(() => {
     const timer = window.setTimeout(() => onDoneRef.current(), COMBO_BURST_MAX_MS);
     return () => window.clearTimeout(timer);
-  }, []);
+  }, [src]);
 
   useEffect(() => {
     if (!player) return;
