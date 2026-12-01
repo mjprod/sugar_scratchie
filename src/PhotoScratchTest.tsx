@@ -97,8 +97,8 @@ const AUTO_SCRATCH_MAX_PER_FRAME = 32;
 const FULL_REVEAL_MANUAL_THRESHOLD = 0.7;
 /** Once this share of the garment is scratched, auto scratch clears the rest. */
 const AUTO_FINISH_REVEAL_FRACTION = 0.9;
-const GAME_OUTCOME_OVERLAY_PAD_MS = 300;
-const GAME_OUTCOME_SILENT_DELAY_MS = 1500;
+/** How long the round result stays up before the next card. */
+const GAME_OUTCOME_DELAY_MS = 1500;
 const FOREGROUND_CHROMA = false;
 // Room bg needs extra overscan beyond PRESENT_ZOOM so tilt + finger parallax
 // never reveals the stage letterboxing.
@@ -168,10 +168,6 @@ type AutoScratchSettings = {
 const AUTO_SCRATCH_DEFAULTS: AutoScratchSettings = {
   enabled: false,
   speed: 58,
-};
-
-type SymbolAudioState = {
-  ctx: AudioContext | null;
 };
 
 type GameResult = "win" | "lose";
@@ -260,143 +256,6 @@ function loadAutoScratchSettings(): AutoScratchSettings {
   } catch {
     return AUTO_SCRATCH_DEFAULTS;
   }
-}
-
-function ensureSymbolAudio(state: SymbolAudioState) {
-  if (typeof window === "undefined") return null;
-  if (!state.ctx) {
-    const AudioCtor =
-      window.AudioContext ??
-      (window as typeof window & { webkitAudioContext?: typeof AudioContext })
-        .webkitAudioContext;
-    if (!AudioCtor) return null;
-    state.ctx = new AudioCtor();
-  }
-  if (state.ctx.state === "suspended") void state.ctx.resume();
-  return state.ctx;
-}
-
-function scheduleTone(
-  ctx: AudioContext,
-  startAt: number,
-  frequency: number,
-  durationS: number,
-  volume: number,
-  type: OscillatorType = "triangle",
-) {
-  const osc = ctx.createOscillator();
-  const gain = ctx.createGain();
-  osc.type = type;
-  osc.frequency.setValueAtTime(frequency, startAt);
-  gain.gain.setValueAtTime(0.0001, startAt);
-  gain.gain.exponentialRampToValueAtTime(volume, startAt + 0.015);
-  gain.gain.exponentialRampToValueAtTime(0.0001, startAt + durationS);
-  osc.connect(gain);
-  gain.connect(ctx.destination);
-  osc.start(startAt);
-  osc.stop(startAt + durationS + 0.02);
-}
-
-function scheduleSlide(
-  ctx: AudioContext,
-  startAt: number,
-  fromHz: number,
-  toHz: number,
-  durationS: number,
-  volume: number,
-  type: OscillatorType = "triangle",
-) {
-  const osc = ctx.createOscillator();
-  const gain = ctx.createGain();
-  osc.type = type;
-  osc.frequency.setValueAtTime(fromHz, startAt);
-  osc.frequency.exponentialRampToValueAtTime(
-    Math.max(toHz, 1),
-    startAt + durationS,
-  );
-  gain.gain.setValueAtTime(0.0001, startAt);
-  gain.gain.exponentialRampToValueAtTime(volume, startAt + 0.02);
-  gain.gain.exponentialRampToValueAtTime(0.0001, startAt + durationS);
-  osc.connect(gain);
-  gain.connect(ctx.destination);
-  osc.start(startAt);
-  osc.stop(startAt + durationS + 0.02);
-}
-
-function playGameOutcomeSound(
-  state: SymbolAudioState,
-  outcome: GameResult,
-  enabled: boolean,
-): number {
-  if (!enabled) return GAME_OUTCOME_SILENT_DELAY_MS;
-
-  const ctx = ensureSymbolAudio(state);
-  if (!ctx) return 1800;
-
-  const now = ctx.currentTime;
-
-  if (outcome === "win") {
-    const sparkle = [
-      523.25, 587.33, 659.25, 698.46, 783.99, 880, 987.77, 1174.66, 1318.51,
-      1567.98, 1760, 2093,
-    ];
-    const sparkleStep = 0.048;
-    sparkle.forEach((freq, index) => {
-      scheduleTone(ctx, now + index * sparkleStep, freq, 0.09, 0.17, "sine");
-      if (index % 2 === 0) {
-        scheduleTone(
-          ctx,
-          now + index * sparkleStep + 0.012,
-          freq * 2,
-          0.055,
-          0.09,
-          "triangle",
-        );
-      }
-    });
-
-    const fanfareStart = now + sparkle.length * sparkleStep + 0.06;
-    const fanfare = [523.25, 659.25, 783.99, 987.77, 1174.66];
-    fanfare.forEach((freq, index) => {
-      const t = fanfareStart + index * 0.1;
-      scheduleTone(ctx, t, freq, 0.15, 0.3, "square");
-      scheduleTone(ctx, t, freq * 0.5, 0.15, 0.14, "sawtooth");
-      scheduleTone(ctx, t + 0.04, freq * 1.5, 0.08, 0.08, "triangle");
-    });
-
-    const chordAt = fanfareStart + fanfare.length * 0.1 + 0.1;
-    const chord = [261.63, 392, 523.25, 659.25, 783.99, 1046.5, 1318.51];
-    chord.forEach((freq, index) => {
-      const type: OscillatorType = index < 2 ? "sawtooth" : "triangle";
-      scheduleTone(ctx, chordAt, freq, 0.78, index < 2 ? 0.11 : 0.13, type);
-    });
-
-    const glitterStart = chordAt + 0.12;
-    const glitter = [2093, 2349, 2637, 2793, 3136, 3520];
-    glitter.forEach((freq, index) => {
-      scheduleTone(ctx, glitterStart + index * 0.045, freq, 0.11, 0.11, "sine");
-    });
-
-    const shimmerStart = glitterStart + glitter.length * 0.045 + 0.08;
-    for (let i = 0; i < 6; i += 1) {
-      scheduleTone(
-        ctx,
-        shimmerStart + i * 0.06,
-        1760 + i * 110,
-        0.07,
-        0.09,
-        "sine",
-      );
-    }
-
-    const endTime = shimmerStart + 6 * 0.06 + 0.35;
-    return (endTime - now) * 1000 + GAME_OUTCOME_OVERLAY_PAD_MS;
-  }
-
-  scheduleSlide(ctx, now, 340, 190, 0.52, 0.2, "sawtooth");
-  scheduleSlide(ctx, now + 0.62, 290, 130, 0.58, 0.18, "sawtooth");
-  scheduleSlide(ctx, now + 1.28, 220, 95, 0.72, 0.16, "triangle");
-  return 2.05 * 1000 + GAME_OUTCOME_OVERLAY_PAD_MS;
 }
 
 function buildRevealSamples(mesh: TrackedMesh | null): Vec2[] {
@@ -734,7 +593,6 @@ export function PhotoScratchTest() {
   const autoPathIndexRef = useRef(0);
   const autoPathProgressRef = useRef(0);
   const lastFrameTimeRef = useRef(0);
-  const symbolAudioRef = useRef<SymbolAudioState>({ ctx: null });
   // Tap sounds: right taps climb the scale, wrong taps pick an ouch at random.
   const bubbleSoundBankRef = useRef<BubbleSoundBank>(EMPTY_BUBBLE_SOUND_BANK);
   const tapStepRef = useRef(0);
@@ -1618,10 +1476,7 @@ export function PhotoScratchTest() {
   }
 
   function updateSoundEnabled(enabled: boolean) {
-    if (enabled) {
-      ensureSymbolAudio(symbolAudioRef.current);
-      unlockCountdownSound();
-    }
+    if (enabled) unlockCountdownSound();
     setSoundEnabled(enabled);
   }
 
@@ -1634,16 +1489,12 @@ export function PhotoScratchTest() {
     ) {
       return;
     }
-    if (patch.enabled && soundEnabledRef.current) {
-      ensureSymbolAudio(symbolAudioRef.current);
-    }
     setAutoScratch((current) => ({ ...current, ...patch }));
   }
 
   function beginFinishAutoScratch() {
     autoPathIndexRef.current = 0;
     autoPathProgressRef.current = 0;
-    if (soundEnabledRef.current) ensureSymbolAudio(symbolAudioRef.current);
     autoScratchRef.current = { ...autoScratchRef.current, enabled: true };
     setAutoScratch((current) =>
       current.enabled ? current : { ...current, enabled: true },
@@ -1702,16 +1553,11 @@ export function PhotoScratchTest() {
     setAutoScratch((current) =>
       current.enabled ? { ...current, enabled: false } : current,
     );
-    const advanceDelayMs = playGameOutcomeSound(
-      symbolAudioRef.current,
-      outcome,
-      soundEnabledRef.current,
-    );
     clearGameResultTimer();
     gameResultTimerRef.current = window.setTimeout(() => {
       gameResultTimerRef.current = null;
       advanceAfterScratchRef.current();
-    }, advanceDelayMs);
+    }, GAME_OUTCOME_DELAY_MS);
   }
   tryResolveGameRef.current = tryResolveGame;
 
@@ -1935,7 +1781,6 @@ export function PhotoScratchTest() {
 
   function onPointerDown(clientX: number, clientY: number) {
     if (introActiveRef.current) return;
-    if (soundEnabledRef.current) ensureSymbolAudio(symbolAudioRef.current);
     if (isBodyScratchLocked()) {
       return;
     }
