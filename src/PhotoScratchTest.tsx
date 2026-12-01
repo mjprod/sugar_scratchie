@@ -1493,8 +1493,12 @@ export function PhotoScratchTest() {
   }
 
   function beginFinishAutoScratch() {
-    autoPathIndexRef.current = 0;
-    autoPathProgressRef.current = 0;
+    // Already running (user toggle, or the 90% trigger fired first): keep the
+    // current path position so the reveal continues instead of restarting.
+    if (!autoScratchRef.current.enabled) {
+      autoPathIndexRef.current = 0;
+      autoPathProgressRef.current = 0;
+    }
     autoScratchRef.current = { ...autoScratchRef.current, enabled: true };
     setAutoScratch((current) =>
       current.enabled ? current : { ...current, enabled: true },
