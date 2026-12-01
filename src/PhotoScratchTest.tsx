@@ -1674,7 +1674,7 @@ export function PhotoScratchTest() {
         preloadBubbleSounds(bank);
       })
       .catch(() => {
-        // Without the catalog a correct tap falls back to the synthesized ding.
+        // If the tap-sound catalog is unavailable, taps stay silent (no synthesized fallback).
       });
     return () => {
       cancelled = true;
