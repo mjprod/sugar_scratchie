@@ -1,4 +1,5 @@
 import { DotLottieReact } from "@lottiefiles/dotlottie-react";
+import type { DotLottie } from "@lottiefiles/dotlottie-web";
 import { Volume2, VolumeX } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { GameSymbolIcon } from "./game/GameSymbolIcon";
@@ -62,6 +63,7 @@ import {
     wrongTapSound,
     type BubbleSoundBank,
 } from "./shared/bubbleSounds";
+import { ComboBurst, comboBurstSrc } from "./shared/ComboBurst";
 import { fetchCatalogPhotoCards, type CatalogPhotoCard } from "./shared/catalog";
 import { playThemeIntro, releaseMediaElement } from "./shared/media";
 import type { BubbleSlotInfo } from "./shared/symbols";
@@ -140,6 +142,11 @@ const AFTER_CLICK_SLOT = "after_click";
 /** Played on a tap that is not the color in play. */
 const POP_ERROR_SLOT = "pop_error";
 const POP_ERROR_MS = 900;
+/** Bubbles bounce in one after another: delay per bubble, and how many steps before it stops growing. */
+const BUBBLE_POP_STAGGER_MS = 45;
+const BUBBLE_POP_STAGGER_MAX_STEPS = 8;
+/** Square drawing buffer a bubble lottie uses when it cannot be measured (mid-bounce). */
+const BUBBLE_CANVAS_FALLBACK_PX = 128;
 
 function prefersReducedMotion(): boolean {
   return (
@@ -690,6 +697,9 @@ export function PhotoScratchTest() {
   poppedBubblesRef.current = poppedBubbles;
   const [popError, setPopError] = useState<{ index: number; token: number } | null>(null);
   const popErrorTimerRef = useRef<number | null>(null);
+  const bubblePlayersRef = useRef(new Map<number, DotLottie>());
+  // Combo lottie on top of the stage; `token` restarts it on back-to-back combos.
+  const [comboBurst, setComboBurst] = useState<{ src: string; token: number } | null>(null);
   const [bodyFindHits, setBodyFindHits] = useState<boolean[]>(() =>
     Array.from({ length: PHOTO_SYMBOL_POINT_COUNT }, () => false),
   );
@@ -726,9 +736,6 @@ export function PhotoScratchTest() {
   const [introMuted, setIntroMuted] = useState(true);
   const introActiveRef = useRef(false);
   introActiveRef.current = introActive;
-  // Theme ids whose intro clip has already played this session — one
-  // playthrough per theme, even across multiple motion cards / photo slots.
-  const introShownForThemeRef = useRef<Set<string>>(new Set());
   /**
    * Cold refresh has no audio gesture — wait for Tap to play. Play/Continue
    * already called unlockCountdownSound(), so this starts true then.
@@ -782,24 +789,13 @@ export function PhotoScratchTest() {
     setEntryReady(true);
   }
 
-  function armIntroForEntry(entry: PhotoScratchCardEntry | undefined) {
-    if (!entryReadyRef.current) {
-      pendingIntroEntryRef.current = { entry };
-      return;
-    }
+  function armIntroForEntry(_entry: PhotoScratchCardEntry | undefined) {
+    // Theme intro clips stay off in every game, including photo scratch.
+    // Motion play uses the same rule via THEME_INTROS_ENABLED.
     pendingIntroEntryRef.current = null;
-    const url = entry ? entry.intro?.trim() : "";
-    const themeId = entry ? entry.theme_id?.trim() : "";
-    if (!url || !themeId || introShownForThemeRef.current.has(themeId)) {
-      setIntroVideoUrl("");
-      setIntroActive(false);
-      introActiveRef.current = false;
-      return;
-    }
-    introShownForThemeRef.current.add(themeId);
-    setIntroVideoUrl(url);
-    setIntroActive(true);
-    introActiveRef.current = true;
+    setIntroVideoUrl("");
+    setIntroActive(false);
+    introActiveRef.current = false;
   }
 
   function dismissIntro() {
@@ -849,6 +845,7 @@ export function PhotoScratchTest() {
       popErrorTimerRef.current = null;
     }
     setPopError(null);
+    setComboBurst(null);
     const blankBubbles = Array.from({ length: PHOTO_SYMBOL_POINT_COUNT }, () => false);
     clickedBubblesRef.current = blankBubbles;
     setClickedBubbles(blankBubbles);
@@ -1874,6 +1871,11 @@ export function PhotoScratchTest() {
 
   /** Plays on top of the last tap of a set: 2nd set combo, 3rd nice combo, 4th on ultra. */
   function playComboSoundForSet(setsDone: number) {
+    const burstSrc = comboBurstSrc(setsDone);
+    // The full-stage burst is motion. The note still plays.
+    if (burstSrc && !prefersReducedMotion()) {
+      setComboBurst((current) => ({ src: burstSrc, token: (current?.token ?? 0) + 1 }));
+    }
     if (!soundEnabledRef.current) return;
     const src = comboSound(bubbleSoundBankRef.current, setsDone);
     if (src) playBubbleSound(src);
@@ -2357,6 +2359,17 @@ export function PhotoScratchTest() {
               />
             </div>
           ) : null}
+          {comboBurst ? (
+            <ComboBurst
+              key={comboBurst.token}
+              src={comboBurst.src}
+              onDone={() =>
+                setComboBurst((current) =>
+                  current?.token === comboBurst.token ? null : current,
+                )
+              }
+            />
+          ) : null}
           <StageCoachHint
             key={stageCoachPhase}
             phase={stageCoachPhase}
@@ -2411,6 +2424,8 @@ export function PhotoScratchTest() {
                     "body-symbol-marker",
                     revealed ? "is-revealed" : "",
                     color ? "is-color" : "",
+                    // After the scratch, symbols outside a set of three go gray.
+                    claimed && revealed && !color ? "is-missed" : "",
                     picked ? "is-picked" : "",
                     finished ? "is-done" : "",
                   ]
@@ -2432,6 +2447,14 @@ export function PhotoScratchTest() {
                         autoplay={!reducedMotion}
                         loop={!showPop && !showAfter && !reducedMotion}
                         useFrameInterpolation={false}
+                        // Square fallback buffer: while the bounce scales the bubble to 0 the
+                        // player cannot measure it, and the default 300x150 would squash it.
+                        width={BUBBLE_CANVAS_FALLBACK_PX}
+                        height={BUBBLE_CANVAS_FALLBACK_PX}
+                        dotLottieRefCallback={(player) => {
+                          if (player) bubblePlayersRef.current.set(index, player);
+                          else bubblePlayersRef.current.delete(index);
+                        }}
                         style={{ width: "100%", height: "100%" }}
                       />
                     </span>
@@ -2463,10 +2486,19 @@ export function PhotoScratchTest() {
                         <button
                           type="button"
                           className="bubble-hit"
+                          style={{
+                            animationDelay: `${Math.min(index, BUBBLE_POP_STAGGER_MAX_STEPS) * BUBBLE_POP_STAGGER_MS}ms`,
+                          }}
                           aria-disabled={clickedBubbles[index] || poppedBubbles[index] || undefined}
                           aria-label={`${color.charAt(0).toUpperCase()}${color.slice(1)} bubble`}
                           onPointerDown={(event) => event.stopPropagation()}
                           onClick={() => onBubbleClick(index)}
+                          onAnimationEnd={(event) => {
+                            // The bounce skews the size the player measured; re-measure at rest.
+                            if (event.target === event.currentTarget) {
+                              bubblePlayersRef.current.get(index)?.resize();
+                            }
+                          }}
                         >
                           {bubbleFace}
                         </button>
