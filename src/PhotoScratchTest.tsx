@@ -736,9 +736,6 @@ export function PhotoScratchTest() {
   const [introMuted, setIntroMuted] = useState(true);
   const introActiveRef = useRef(false);
   introActiveRef.current = introActive;
-  // Theme ids whose intro clip has already played this session — one
-  // playthrough per theme, even across multiple motion cards / photo slots.
-  const introShownForThemeRef = useRef<Set<string>>(new Set());
   /**
    * Cold refresh has no audio gesture — wait for Tap to play. Play/Continue
    * already called unlockCountdownSound(), so this starts true then.
@@ -792,24 +789,13 @@ export function PhotoScratchTest() {
     setEntryReady(true);
   }
 
-  function armIntroForEntry(entry: PhotoScratchCardEntry | undefined) {
-    if (!entryReadyRef.current) {
-      pendingIntroEntryRef.current = { entry };
-      return;
-    }
+  function armIntroForEntry(_entry: PhotoScratchCardEntry | undefined) {
+    // Theme intro clips stay off in every game, including photo scratch.
+    // Motion play uses the same rule via THEME_INTROS_ENABLED.
     pendingIntroEntryRef.current = null;
-    const url = entry ? entry.intro?.trim() : "";
-    const themeId = entry ? entry.theme_id?.trim() : "";
-    if (!url || !themeId || introShownForThemeRef.current.has(themeId)) {
-      setIntroVideoUrl("");
-      setIntroActive(false);
-      introActiveRef.current = false;
-      return;
-    }
-    introShownForThemeRef.current.add(themeId);
-    setIntroVideoUrl(url);
-    setIntroActive(true);
-    introActiveRef.current = true;
+    setIntroVideoUrl("");
+    setIntroActive(false);
+    introActiveRef.current = false;
   }
 
   function dismissIntro() {

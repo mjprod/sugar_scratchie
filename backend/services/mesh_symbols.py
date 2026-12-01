@@ -6,6 +6,9 @@ from typing import Any
 
 MOTION_SYMBOL_POINT_COUNT = 12
 PHOTO_SYMBOL_POINT_COUNT = 16
+# Photo anchors may cluster; the bubble ring separates finds. Canvas px.
+# Matches PHOTO_SYMBOL_MIN_DISTANCES_PX in src/meshGeometry.ts.
+PHOTO_SYMBOL_MIN_DISTANCE_PX = 32
 # Default for motion (video flow) callers.
 SYMBOL_POINT_COUNT = MOTION_SYMBOL_POINT_COUNT
 
@@ -140,9 +143,10 @@ def top_up_symbol_points(
 ) -> int:
     """Grow a photo mesh's symbolPoints to `target`, keeping the existing points.
 
-    Each new point is the best of `candidates` random garment samples, i.e. the one
-    farthest from the points already placed. Meshes with no points, or already at or
-    above `target`, are left alone. Returns how many points were added.
+    Each new point is a random garment sample at least PHOTO_SYMBOL_MIN_DISTANCE_PX
+    from the points already placed. If a batch is entirely closer than that, the
+    farthest sample is kept so the set can still fill. Meshes with no points, or
+    already at or above `target`, are left alone. Returns how many points were added.
     """
     import random
 
@@ -176,9 +180,25 @@ def top_up_symbol_points(
             for p in points
         )
 
+    min_sep_sq = PHOTO_SYMBOL_MIN_DISTANCE_PX * PHOTO_SYMBOL_MIN_DISTANCE_PX
     added = 0
     while len(points) < target:
-        points.append(max((sample() for _ in range(candidates)), key=min_dist_sq))
+        best: dict[str, float] | None = None
+        best_d = -1.0
+        placed = False
+        for _ in range(candidates):
+            candidate = sample()
+            dist_sq = min_dist_sq(candidate)
+            if dist_sq >= min_sep_sq:
+                points.append(candidate)
+                placed = True
+                break
+            if dist_sq > best_d:
+                best, best_d = candidate, dist_sq
+        if not placed:
+            if best is None:
+                break
+            points.append(best)
         added += 1
     data["symbolPoints"] = points
     _write_mesh(mesh_path, data)

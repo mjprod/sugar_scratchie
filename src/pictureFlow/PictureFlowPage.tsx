@@ -14,6 +14,7 @@ import {
   parseTrackedMesh,
   randomSymbolPoints,
   sampleTrackedMesh,
+  PHOTO_SYMBOL_MIN_DISTANCES_PX,
   PHOTO_SYMBOL_POINT_COUNT,
 } from "../meshGeometry";
 import { api } from "../shared/api";
@@ -223,7 +224,12 @@ async function autoSaveRandomSymbols(
     throw new Error("Invalid mesh JSON");
   }
   const sample = sampleTrackedMesh(meshData, 0);
-  const points = randomSymbolPoints(sample, PHOTO_SYMBOL_POINT_COUNT, meshData.garment);
+  const points = randomSymbolPoints(
+    sample,
+    PHOTO_SYMBOL_POINT_COUNT,
+    meshData.garment,
+    PHOTO_SYMBOL_MIN_DISTANCES_PX,
+  );
   if (points.length !== PHOTO_SYMBOL_POINT_COUNT) {
     throw new Error(
       `Could only place ${points.length}/${PHOTO_SYMBOL_POINT_COUNT} symbol points`,

@@ -8,6 +8,7 @@ import {
   randomSymbolPoints,
   sampleMeshUvToWorld,
   sampleTrackedMesh,
+  PHOTO_SYMBOL_MIN_DISTANCES_PX,
   PHOTO_SYMBOL_POINT_COUNT,
   trackedWorldToUv,
   type SymbolPoint,
@@ -89,6 +90,7 @@ export function PhotoScratchSymbolPicker({
             sample,
             PHOTO_SYMBOL_POINT_COUNT,
             meshData.garment,
+            PHOTO_SYMBOL_MIN_DISTANCES_PX,
           );
           setPoints(suggested.length === PHOTO_SYMBOL_POINT_COUNT ? suggested : []);
         } else {
@@ -159,7 +161,12 @@ export function PhotoScratchSymbolPicker({
     const meshNow = meshRef.current;
     if (!meshNow) return;
     const sample = sampleTrackedMesh(meshNow, 0);
-    const generated = randomSymbolPoints(sample, PHOTO_SYMBOL_POINT_COUNT, meshNow.garment);
+    const generated = randomSymbolPoints(
+      sample,
+      PHOTO_SYMBOL_POINT_COUNT,
+      meshNow.garment,
+      PHOTO_SYMBOL_MIN_DISTANCES_PX,
+    );
     if (generated.length !== PHOTO_SYMBOL_POINT_COUNT) {
       onError("No garment cells to place points in — recreate mesh first.");
       return;
@@ -197,8 +204,9 @@ export function PhotoScratchSymbolPicker({
   return (
     <Flex direction="column" gap="3">
       <Text color="gray" size="2">
-        Place {PHOTO_SYMBOL_POINT_COUNT} symbols on this photo card. Click to add, or generate
-        random points on the garment, then save.
+        Place {PHOTO_SYMBOL_POINT_COUNT} symbols on this photo card. They can sit close
+        together — the bubble marks each find. Click to add, or generate random points
+        on the garment, then save.
       </Text>
 
       <div className="symbol-picker-stage">
