@@ -123,8 +123,6 @@ const SYMBOL_SCRATCH_REVEAL_THRESHOLD = 0.55;
 /** Lottie backing store matches the CSS marker so the find-bounce doesn't
  * upscale a soft 42px canvas. */
 const BODY_SYMBOL_ICON_PX = 44;
-/** Three copies of one symbol share a color. One or two copies stay plain. */
-const PLAIN_BUBBLE_SLOT = "bubble";
 /** Played on a successful tap once that file is in the bubble set. */
 const AFTER_CLICK_SLOT = "after_click";
 /** Played on a tap that is not the color in play. */
@@ -144,15 +142,6 @@ function bubbleSlotSrc(
 ): string | null {
   const found = slots.find((entry) => entry.slot === slot && entry.ready && entry.src);
   return found?.src ?? null;
-}
-
-/** A set of three uses its color. One or two copies use the plain bubble. */
-function findBubbleSrc(
-  slots: readonly BubbleSlotInfo[],
-  colorSlot: string | undefined,
-): string | null {
-  if (colorSlot) return bubbleSlotSrc(slots, colorSlot) ?? bubbleSlotSrc(slots, PLAIN_BUBBLE_SLOT);
-  return bubbleSlotSrc(slots, PLAIN_BUBBLE_SLOT);
 }
 
 function clamp(value: number, lo: number, hi: number) {
@@ -875,11 +864,6 @@ export function PhotoScratchTest() {
   );
   const clickedBubblesRef = useRef(clickedBubbles);
   clickedBubblesRef.current = clickedBubbles;
-  const [wrongBubbles, setWrongBubbles] = useState<boolean[]>(() =>
-    Array.from({ length: PHOTO_SYMBOL_POINT_COUNT }, () => false),
-  );
-  const wrongBubblesRef = useRef(wrongBubbles);
-  wrongBubblesRef.current = wrongBubbles;
   const [popError, setPopError] = useState<{ index: number; token: number } | null>(null);
   const popErrorTimerRef = useRef<number | null>(null);
   const [bodyFindHits, setBodyFindHits] = useState<boolean[]>(() =>
@@ -1044,8 +1028,6 @@ export function PhotoScratchTest() {
     const blankBubbles = Array.from({ length: PHOTO_SYMBOL_POINT_COUNT }, () => false);
     clickedBubblesRef.current = blankBubbles;
     setClickedBubbles(blankBubbles);
-    wrongBubblesRef.current = blankBubbles.slice();
-    setWrongBubbles(blankBubbles.slice());
     setTopSymbols(buildTopSymbols("photo"));
     setMatchOutcome(null);
   }
@@ -1985,31 +1967,18 @@ export function PhotoScratchTest() {
     }, POP_ERROR_MS);
   }
 
-  function lockWrongBubble(index: number) {
-    if (wrongBubblesRef.current[index]) return;
-    const next = wrongBubblesRef.current.slice();
-    next[index] = true;
-    wrongBubblesRef.current = next;
-    setWrongBubbles(next);
-    showPopError(index);
-  }
-
   function onBubbleClick(index: number) {
-    if (wrongBubblesRef.current[index] || clickedBubblesRef.current[index]) return;
+    if (clickedBubblesRef.current[index]) return;
     const body = sessionSymbolsRef.current;
     const typeId = body[index];
     const color = typeId === undefined ? undefined : matchBubbleColorsRef.current.get(typeId);
+    if (typeId === undefined || color === undefined) return;
     const sequence = colorSequenceRef.current;
     const wrong =
-      typeId === undefined ||
-      color === undefined ||
       sequence.done.includes(typeId) ||
       (sequence.typeId !== null && sequence.typeId !== typeId);
     if (wrong) {
-      // A colored copy is still required for its set. Pop error only.
-      // A transparent bubble is not part of a set, so it stays locked.
-      if (color === undefined) lockWrongBubble(index);
-      else showPopError(index);
+      showPopError(index);
       return;
     }
     const next = clickColorSequence(
@@ -2019,8 +1988,7 @@ export function PhotoScratchTest() {
       index,
     );
     if (!next) {
-      if (color === undefined) lockWrongBubble(index);
-      else showPopError(index);
+      showPopError(index);
       return;
     }
     const clicked = clickedBubblesRef.current.slice();
@@ -2507,15 +2475,14 @@ export function PhotoScratchTest() {
               ? sessionSymbols.map((typeId, index) => {
                   const revealed = Boolean(bodyRevealed[index]);
                   const color = revealed ? matchBubbleColors.get(typeId) : undefined;
-                  const bubbleSrc = revealed
-                    ? findBubbleSrc(activeBubbles, color)
-                    : null;
+                  const bubbleSrc = color ? bubbleSlotSrc(activeBubbles, color) : null;
                   const picked = Boolean(color && clickedBubbles[index]);
                   const finished =
                     color !== undefined && colorSequence.done.includes(typeId);
                   const markerClass = [
                     "body-symbol-marker",
-                    color ? "is-color" : revealed ? "is-plain" : "",
+                    revealed ? "is-revealed" : "",
+                    color ? "is-color" : "",
                     picked ? "is-picked" : "",
                     finished ? "is-done" : "",
                   ]
@@ -2527,24 +2494,24 @@ export function PhotoScratchTest() {
                   const showAfter =
                     Boolean(clickedBubbles[index] && afterSrc && !reducedMotion && !showPop);
                   const overlaySrc = showPop ? popSrc : showAfter ? afterSrc : bubbleSrc;
-                  const bubbleFace =
-                    overlaySrc && !reducedMotion ? (
-                      <span className="body-symbol-bubble" aria-hidden="true">
-                        <DotLottieReact
-                          key={showPop ? `pop-${index}-${popError?.token}` : showAfter ? `after-${index}` : `bubble-${index}`}
-                          src={overlaySrc}
-                          autoplay
-                          loop={false}
-                          style={{ width: "100%", height: "100%" }}
-                        />
-                      </span>
-                    ) : (
-                      <span
-                        className="bubble-ring"
-                        data-color={showPop ? "pop" : color ?? "plain"}
-                        aria-hidden="true"
+                  const bubbleFace = overlaySrc ? (
+                    <span className="body-symbol-bubble" aria-hidden="true">
+                      <DotLottieReact
+                        key={showPop ? `pop-${index}-${popError?.token}` : showAfter ? `after-${index}` : `bubble-${index}`}
+                        src={overlaySrc}
+                        autoplay={!reducedMotion}
+                        loop={!showPop && !showAfter && !reducedMotion}
+                        useFrameInterpolation={false}
+                        style={{ width: "100%", height: "100%" }}
                       />
-                    );
+                    </span>
+                  ) : (
+                    <span
+                      className="bubble-ring"
+                      data-color={showPop ? "pop" : color}
+                      aria-hidden="true"
+                    />
+                  );
                   return (
                     <div
                       key={`body-symbol-${index}`}
@@ -2552,7 +2519,6 @@ export function PhotoScratchTest() {
                         bodyMarkerRefs.current[index] = el;
                       }}
                       className={markerClass}
-                      style={{ display: "none" }}
                     >
                       {revealed ? (
                         <span className="body-symbol-icon">
@@ -2563,18 +2529,12 @@ export function PhotoScratchTest() {
                           />
                         </span>
                       ) : null}
-                      {claimed && revealed ? (
+                      {claimed && revealed && color ? (
                         <button
                           type="button"
                           className="bubble-hit"
-                          aria-disabled={
-                            clickedBubbles[index] || wrongBubbles[index] || undefined
-                          }
-                          aria-label={
-                            color
-                              ? `${color.charAt(0).toUpperCase()}${color.slice(1)} bubble`
-                              : "Transparent bubble"
-                          }
+                          aria-disabled={clickedBubbles[index] || undefined}
+                          aria-label={`${color.charAt(0).toUpperCase()}${color.slice(1)} bubble`}
                           onPointerDown={(event) => event.stopPropagation()}
                           onClick={() => onBubbleClick(index)}
                         >

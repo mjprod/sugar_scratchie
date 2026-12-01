@@ -3910,14 +3910,12 @@ dd {
   animation: none;
 }
 
-.photo-scratch-stage .body-symbol-marker.is-color,
-.photo-scratch-stage .body-symbol-marker.is-plain {
+.photo-scratch-stage .body-symbol-marker.is-color {
   overflow: visible;
   z-index: 8;
 }
 
-.photo-scratch-stage .body-symbol-marker.is-color .body-symbol-icon,
-.photo-scratch-stage .body-symbol-marker.is-plain .body-symbol-icon {
+.photo-scratch-stage .body-symbol-marker.is-color .body-symbol-icon {
   position: relative;
   z-index: 1;
   width: 44px;

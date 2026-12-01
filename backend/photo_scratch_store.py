@@ -108,7 +108,32 @@ def list_photo_scratch_cards(
     rows = db.scalars(
         select(PhotoScratchCard).order_by(PhotoScratchCard.sort_order, PhotoScratchCard.id)
     ).all()
-    infos = [_row_to_info(row, themes_dir) for row in rows]
+    missing_theme = {row.card_id for row in rows if not row.theme_id}
+    parent_theme: dict[str, str] = {}
+    if missing_theme:
+        parent_theme = {
+            card_id: theme_id
+            for card_id, theme_id in db.execute(
+                select(MotionCard.id, MotionCard.theme_id).where(
+                    MotionCard.id.in_(missing_theme),
+                    MotionCard.theme_id.is_not(None),
+                )
+            )
+            if theme_id
+        }
+    infos: list[PhotoScratchCardInfo] = []
+    for row in rows:
+        info = _row_to_info(row, themes_dir)
+        inherited = parent_theme.get(row.card_id)
+        # Slots published before theme was stored still belong to the motion card's theme.
+        if not info.theme_id and inherited:
+            info = info.model_copy(
+                update={
+                    "theme_id": inherited,
+                    "intro": find_theme_intro(themes_dir, inherited),
+                }
+            )
+        infos.append(info)
     if not player_catalog:
         return infos
     # A photo is player-visible only when it and its motion card are published.
@@ -239,6 +264,7 @@ def upsert_published(
 
     max_order = db.scalar(select(func.max(PhotoScratchCard.sort_order)))
     next_order = (max_order if max_order is not None else -1) + 1
+    motion = db.get(MotionCard, card_id)
     for offset, entry in enumerate(entries):
         entry_id = str(entry["id"]).strip()
         parsed = _parse_published_id(entry_id)
@@ -252,7 +278,8 @@ def upsert_published(
                 slot_id=parsed_slot,
                 label=str(entry["label"]).strip(),
                 model_id=_optional_str(entry.get("model_id")),
-                theme_id=_optional_str(entry.get("theme_id")),
+                theme_id=_optional_str(entry.get("theme_id"))
+                or (motion.theme_id if motion is not None else None),
                 background=str(entry["background"]).strip(),
                 bikini=str(entry["bikini"]).strip(),
                 clothes=str(entry["clothes"]).strip(),
