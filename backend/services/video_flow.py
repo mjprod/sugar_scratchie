@@ -53,7 +53,6 @@ from backend.services.grok import (
     request_id_sidecar,
 )
 from backend.services.garment_mask import generate_garment_mask
-from backend.services.mesh_boomerang import mirror_mesh_in_time
 from backend.services.mesh_symbols import clear_symbol_points, symbol_points_complete
 from backend.services.mesh_tracking import generate_mesh
 from backend.services.mesh_tune import build_mesh_tracking_env, mesh_tune_from_dict
@@ -72,6 +71,8 @@ MESH_DIR = ROOT / "public" / "mesh"
 WORK_DIR = ROOT / ".tmp" / "video-flow"
 STEP1_STYLE_MODEL = "seedream-v5-lite"
 PICTURE_CHOICE_COUNT = 3
+# Hot polls treat a clip as written once its mtime is this old (plus a moov box).
+VIDEO_SETTLE_SECONDS = 1.0
 # Same woman, framing, and even light on her body. Only the background light changes.
 PICTURE_SCENERY_VARIATIONS = (
     "bright daylight in the background only",
@@ -537,9 +538,46 @@ def write_state(work: Path, state: dict) -> None:
 
 
 def video_file_present(path: Path) -> bool:
-    """Fast existence check — no ffprobe. Used for list endpoints."""
+    """Fast existence check — no ffprobe."""
     try:
         return path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def video_looks_playable(path: Path) -> bool:
+    """ffprobe stand-in for hot polls: settled mtime and complete top-level MP4 boxes incl. moov.
+
+    A clip ffmpeg (or a download) is still writing has a recent mtime, no moov yet, or a
+    box that runs past the end of the file.
+    """
+    try:
+        stat = path.stat()
+        if not path.is_file() or stat.st_size == 0:
+            return False
+        if time.time() - stat.st_mtime < VIDEO_SETTLE_SECONDS:
+            return False
+        size = stat.st_size
+        has_moov = False
+        pos = 0
+        with path.open("rb") as fh:
+            while pos < size:
+                fh.seek(pos)
+                header = fh.read(16)
+                if len(header) < 8:
+                    return False
+                box_size = int.from_bytes(header[:4], "big")
+                if box_size == 1:
+                    if len(header) < 16:
+                        return False
+                    box_size = int.from_bytes(header[8:16], "big")
+                elif box_size == 0:
+                    box_size = size - pos
+                if box_size < 8 or pos + box_size > size:
+                    return False
+                has_moov = has_moov or header[4:8] == b"moov"
+                pos += box_size
+        return has_moov
     except OSError:
         return False
 
@@ -567,7 +605,7 @@ def artifact_paths(
     background_clip = _work_background_clip(work)
     foreground_dressed = work / "foreground-dressed.mp4"
     compress_report = work / "compress-report.json"
-    video_ok = output_video_ready if probe_videos else video_file_present
+    video_ok = output_video_ready if probe_videos else video_looks_playable
     # Prefer work-dir clips; fall back to published card videos so previews still
     # show after cleanup / remake / recovery.
     background_preview = ""
@@ -637,7 +675,7 @@ def step_artifact_ready(
         card_bg = CARDS_DIR / card_id / "background.mp4"
         card_fg = CARDS_DIR / card_id / "foreground.mp4"
         report = work / "compress-report.json"
-        video_ok = output_video_ready if probe_videos else video_file_present
+        video_ok = output_video_ready if probe_videos else video_looks_playable
         return video_ok(card_bg) and video_ok(card_fg) and report.exists()
     if step == "picture":
         if picture_preview_paths(work, state["approved"] if state else []):
@@ -647,7 +685,7 @@ def step_artifact_ready(
         return "background" in approved
     if step == "boomerang":
         paths = _paths(work)
-        video_ok = output_video_ready if probe_videos else video_file_present
+        video_ok = output_video_ready if probe_videos else video_looks_playable
         clips_ok = video_ok(paths["background_raw"]) and video_ok(paths["foreground_dressed"])
         if not clips_ok:
             card_bg = CARDS_DIR / card_id / "background.mp4"
@@ -666,7 +704,7 @@ def step_artifact_ready(
     for rel in paths:
         path = ROOT / rel
         if step in ("background", "dress", "card"):
-            video_ok = output_video_ready if probe_videos else video_file_present
+            video_ok = output_video_ready if probe_videos else video_looks_playable
             if not video_ok(path):
                 return False
         elif not path.exists():
@@ -924,9 +962,6 @@ def step_status(
 ) -> str:
     if not step_unlocked(state, step):
         return "locked"
-    # A review step still being written must not look finished: size > 0 is not playable.
-    if step in REVIEW_STEPS and step not in state["approved"]:
-        probe_videos = True
     if step in state["approved"]:
         if not step_artifact_ready(work, card_id, step, state, probe_videos=probe_videos):
             return "ready"
@@ -1309,7 +1344,7 @@ def recover_stale_approvals(
     card_dir = CARDS_DIR / card_id
     card_bg = card_dir / "background.mp4"
     card_fg = card_dir / "foreground.mp4"
-    video_ok = output_video_ready if probe_videos else video_file_present
+    video_ok = output_video_ready if probe_videos else video_looks_playable
     background_clip = _work_background_clip(work)
     published = (
         card_dir.exists()
@@ -1375,14 +1410,6 @@ def flow_state(card_id: str, *, probe_videos: bool = True) -> dict:
         ensure_active_mesh_snapshotted(work, card_id)
     write_state(work, state)
     previews = preview_paths(work, card_id, state, probe_videos=probe_videos)
-    if not probe_videos:
-        # Same rule as step_status: unapproved review steps list only playable clips.
-        strict = None
-        for step in REVIEW_STEPS:
-            if step in state["approved"]:
-                continue
-            strict = strict or preview_paths(work, card_id, state)
-            previews[step] = strict[step]
     steps = {
         step: {
             "status": step_status(work, card_id, step, state, probe_videos=probe_videos),
@@ -2719,7 +2746,7 @@ def _skipped_boomerang_report() -> dict:
     return {
         "skipped": True,
         "seconds": 0,
-        "mesh_mirrored": False,
+        "mesh_cleared": False,
         "applied_at": int(time.time() * 1000),
     }
 
@@ -2811,7 +2838,7 @@ def apply_boomerang_step(
 
     Runs after Video edit and before Create card. Re-running starts from the
     pre-boomerang copies. When the card is already published, the new clips are
-    republished and an existing mesh is mirrored in time so symbol points stay.
+    republished and compress + mesh are cleared so the new clip gets re-tracked.
     """
     work, state = _require_boomerang_unlocked(card_id)
     record_step_started(work, "boomerang")
@@ -2848,29 +2875,18 @@ def apply_boomerang_step(
 
     card_done = "card" in state["approved"]
     fps = float(fg_result["fps"])
-    pivot_t = (int(fg_result["forward_frames"]) - 1) / fps
-    total_duration = int(fg_result["frames_after"]) / fps
-    mesh_mirrored = False
+    mesh_cleared = False
     if card_done:
         _publish_card(
             card_id=card_id,
             card_label=_card_label_or_draft(card_id, card_label),
             paths=paths,
         )
-        pairs = _boomerang_mesh_pairs(work, card_id)
-        canonical_live, canonical_backup = pairs[0]
-        if canonical_backup.exists():
-            for live, backup in pairs:
-                if backup.exists():
-                    mirror_mesh_in_time(
-                        backup, live, pivot_t=pivot_t, total_duration=total_duration
-                    )
-            mesh_mirrored = True
-            print(f"Mirrored mesh in time around {pivot_t:.3f}s ({total_duration:.2f}s total)")
-        elif canonical_live.exists():
-            print("Mesh was generated after the previous boomerang — regenerate it.")
-            reject_flow_step(card_id, "mesh")
+        # The delivery clip changed, so compress and the mesh tracked on it are stale.
+        mesh_cleared = (MESH_DIR / f"{card_id}.json").exists()
         _invalidate_compress(work, card_id)
+        if mesh_cleared:
+            print("Mesh cleared — run Generate mesh again on the new clip.")
 
     written = {
         "skipped": False,
@@ -2880,7 +2896,7 @@ def apply_boomerang_step(
         "frames_before": int(fg_result["frames_before"]),
         "frames_after": int(fg_result["frames_after"]),
         "duration_after": float(fg_result["duration_after"]),
-        "mesh_mirrored": mesh_mirrored,
+        "mesh_cleared": mesh_cleared,
         "background_bytes": paths["background_raw"].stat().st_size,
         "foreground_bytes": paths["foreground_dressed"].stat().st_size,
         "applied_at": int(time.time() * 1000),

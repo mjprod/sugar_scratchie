@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import uuid
@@ -156,7 +157,7 @@ def test_boomerang_before_create_card_gates_publish(card_id):
 
     forward = 2 * FPS
     assert flow["boomerang"]["frames_after"] == 2 * forward - 1
-    assert flow["boomerang"]["mesh_mirrored"] is False
+    assert flow["boomerang"]["mesh_cleared"] is False
     assert flow["steps"]["boomerang"]["status"] == "review"
     assert flow["steps"]["card"]["status"] == "locked"
     assert "card" not in read_state(work)["approved"]
@@ -235,7 +236,7 @@ def test_boomerang_apply_and_undo(card_id, published_card):
 
     forward = 2 * FPS
     assert flow["boomerang"]["frames_after"] == 2 * forward - 1
-    assert flow["boomerang"]["mesh_mirrored"] is True
+    assert flow["boomerang"]["mesh_cleared"] is True
     assert probe_video_timing(cards_dir / card_id / "foreground.mp4")["frames"] == 2 * forward - 1
     approved = read_state(work)["approved"]
     # Compress is invalidated, so the stale mesh (file, candidates, timing) goes with it
@@ -368,3 +369,19 @@ def test_state_poll_does_not_review_partial_clip(card_id):
 
     assert flow["steps"]["background"]["status"] == "ready"
     assert flow["steps"]["background"]["artifacts"] == []
+
+
+@needs_ffmpeg
+def test_video_looks_playable_without_ffprobe(tmp_path):
+    clip = tmp_path / "clip.mp4"
+    _make_clip(clip)
+    assert not video_flow.video_looks_playable(clip)  # still settling
+
+    old = clip.stat().st_mtime - 10
+    os.utime(clip, (old, old))
+    assert video_flow.video_looks_playable(clip)
+
+    truncated = tmp_path / "truncated.mp4"
+    truncated.write_bytes(clip.read_bytes()[: clip.stat().st_size // 2])
+    os.utime(truncated, (old, old))
+    assert not video_flow.video_looks_playable(truncated)

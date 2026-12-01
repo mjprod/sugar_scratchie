@@ -11,7 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { api, uploadFile } from "../shared/api";
+import { api, operatorFetch, uploadFile } from "../shared/api";
 import { createMotionCardDraft, fetchModels, type ModelInfo } from "../shared/models";
 import { fetchThemes, type ThemeInfo } from "../shared/themes";
 import {
@@ -111,7 +111,9 @@ type LiteFlowState = {
   card_id: string;
   steps: Partial<Record<VideoFlowStepKey, LiteStepState>>;
   complete: boolean;
-  timings?: { steps?: Partial<Record<VideoFlowStepKey, { ended_at?: number }>> };
+  timings?: {
+    steps?: Partial<Record<VideoFlowStepKey, { started_at?: number; ended_at?: number }>>;
+  };
   /** Set once the boomerang step ran (applied) or was kept as-is (skipped). */
   boomerang?: {
     skipped?: boolean;
@@ -4203,13 +4205,15 @@ export function LeoUiPage() {
     input?.click();
   }
 
+  /** Only a draft 404 plus no catalog card means free; any other failure throws. */
   async function isCardIdTaken(id: string): Promise<boolean> {
-    try {
-      await api(`/api/video-flow/${encodeURIComponent(id)}/draft`);
-      return true;
-    } catch {
-      return false;
+    const response = await operatorFetch(`/api/video-flow/${encodeURIComponent(id)}/draft`);
+    if (response.ok) return true;
+    if (response.status !== 404) {
+      throw new Error(`Could not check the card name (${response.status}). Try again.`);
     }
+    const { cards } = await api<{ cards: { id: string }[] }>("/api/cards");
+    return cards.some((card) => card.id === id);
   }
 
   async function ensureCardAndRunPicture(force: boolean) {

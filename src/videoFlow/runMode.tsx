@@ -169,7 +169,7 @@ type BoomerangReport = {
   frames_before?: number;
   frames_after?: number;
   duration_after?: number;
-  mesh_mirrored?: boolean;
+  mesh_cleared?: boolean;
   applied_at?: number;
   skipped?: boolean;
 };
@@ -473,7 +473,7 @@ function BoomerangPanel({
         <Text color="gray" size="2">
           Boomerang: first {(report.forward_frames / report.fps).toFixed(1)}s forward + reverse,{" "}
           {report.duration_after.toFixed(1)}s total ({report.frames_after} frames)
-          {report.mesh_mirrored ? ", mesh mirrored" : ""}.
+          {report.mesh_cleared ? ". Mesh was cleared — run Generate mesh again" : ""}.
           {cardApproved
             ? " Published clips were replaced."
             : " Continue when the loop looks right."}

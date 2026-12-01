@@ -20,8 +20,10 @@ type LiteFlowState = {
   card_id: string;
   steps: Partial<Record<VideoFlowStepKey, LiteStepState>>;
   complete: boolean;
-  timings?: { steps?: Partial<Record<VideoFlowStepKey, { ended_at?: number }>> };
+  timings?: { steps?: Partial<Record<VideoFlowStepKey, StepTiming>> };
 };
+
+type StepTiming = { started_at?: number; ended_at?: number };
 
 /**
  * Mesh is created (tracked, artifacts on disk) — approved or not. Leo approves it on the
@@ -30,15 +32,20 @@ type LiteFlowState = {
  */
 export function meshFinished(state: {
   steps: { mesh?: { status: string; artifacts: string[] } };
-  timings?: { steps?: { mesh?: { ended_at?: number }; compress?: { ended_at?: number } } };
+  timings?: { steps?: { mesh?: StepTiming; compress?: StepTiming } };
 }): boolean {
   const mesh = state.steps.mesh;
   if (!mesh) return false;
-  if (mesh.status === "approved") return true;
-  const meshEnd = state.timings?.steps?.mesh?.ended_at;
-  const compressEnd = state.timings?.steps?.compress?.ended_at ?? 0;
+  const meshTiming = state.timings?.steps?.mesh;
+  const compress = state.timings?.steps?.compress;
+  // A running compress deletes the mesh when it lands.
+  if (compress?.started_at && !compress.ended_at) return false;
+  // Approvals recovered from disk carry no timings at all.
+  if (mesh.status === "approved" && !meshTiming && !compress) return true;
+  const meshEnd = meshTiming?.ended_at;
   // A mesh tracked before the latest compress is stale (wrong delivery clip).
-  return Boolean(meshEnd) && meshEnd! >= compressEnd && mesh.artifacts.length > 0;
+  if (!meshEnd || meshEnd < (compress?.ended_at ?? 0)) return false;
+  return mesh.status === "approved" || mesh.artifacts.length > 0;
 }
 
 /** Finalize delivery, then track once — Mask/Symbols edit that lattice. */
@@ -51,7 +58,7 @@ type FinishStep = (typeof FINISH_STEPS)[number];
 /** Survives leaving /leo-ui so publish can finish after navigating to Models. */
 const running = new Map<string, Promise<void>>();
 /** In-page mesh prefix (boomerang → card → mesh) — separate from background publish. */
-const meshPrefixRunning = new Set<string>();
+const meshPrefixRunning = new Map<string, { force: boolean; promise: Promise<LiteFlowState> }>();
 
 function sleep(ms: number) {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
@@ -165,52 +172,64 @@ export async function runThroughMesh(
 ): Promise<LiteFlowState> {
   const id = cardId.trim();
   if (!id) throw new Error("Missing card.");
-  if (meshPrefixRunning.has(id)) {
-    // Another call is already driving this card — poll until mesh lands.
-    for (let i = 0; i < 180; i += 1) {
-      const state = await loadState(id);
-      opts?.onState?.(state);
-      if (meshFinished(state)) return state;
-      await sleep(2000);
-    }
-    throw new Error("Timed out waiting for mesh.");
+  const force = Boolean(opts?.force);
+  const inFlight = meshPrefixRunning.get(id);
+  if (inFlight) {
+    // Share the running rebuild; a forced call after a plain run still gets its own rebuild.
+    const state = await inFlight.promise;
+    if (inFlight.force || !force) return state;
+    return runThroughMesh(id, fields, opts);
   }
-  meshPrefixRunning.add(id);
+  const promise = runMeshPrefix(id, fields, force, opts);
+  meshPrefixRunning.set(id, { force, promise });
   try {
-    await api(`/api/video-flow/${encodeURIComponent(id)}/draft`, {
-      method: "POST",
-      body: JSON.stringify(liteRequestBody({ ...fields, cardId: id })),
-    });
-
-    let state = await loadState(id);
-    opts?.onState?.(state);
-
-    for (const step of ["picture", "background", "dress"] as const) {
-      if (state.steps[step]?.status === "review") {
-        state = await approveWhenIdle(id, step);
-        opts?.onState?.(state);
-      }
-    }
-
-    const forceMesh = Boolean(opts?.force);
-    for (const step of MESH_PREFIX_STEPS) {
-      state = await loadState(id);
-      opts?.onState?.(state);
-      // Remake mesh: re-run compress (clears mesh) then track the delivery clip once.
-      const forceStep = forceMesh && (step === "mesh" || step === "compress");
-      const done = step === "mesh" ? meshFinished(state) : state.steps[step]?.status === "approved";
-      if (done && !forceStep) {
-        continue;
-      }
-      opts?.onStep?.(step);
-      if (!(await stepInFlight(id, step))) await enqueueStep(id, step, fields, forceStep);
-      state = await waitApproved(id, step, true);
-      opts?.onState?.(state);
-    }
-    return state;
+    return await promise;
   } finally {
-    meshPrefixRunning.delete(id);
+    if (meshPrefixRunning.get(id)?.promise === promise) meshPrefixRunning.delete(id);
   }
+}
+
+async function runMeshPrefix(
+  id: string,
+  fields: LiteDraftInput,
+  forceMesh: boolean,
+  opts?: {
+    onState?: (state: LiteFlowState) => void;
+    onStep?: (step: MeshPrefixStep) => void;
+  },
+): Promise<LiteFlowState> {
+  await api(`/api/video-flow/${encodeURIComponent(id)}/draft`, {
+    method: "POST",
+    body: JSON.stringify(liteRequestBody({ ...fields, cardId: id })),
+  });
+
+  let state = await loadState(id);
+  opts?.onState?.(state);
+
+  for (const step of ["picture", "background", "dress"] as const) {
+    if (state.steps[step]?.status === "review") {
+      state = await approveWhenIdle(id, step);
+      opts?.onState?.(state);
+    }
+  }
+
+  for (const step of MESH_PREFIX_STEPS) {
+    state = await loadState(id);
+    opts?.onState?.(state);
+    // Remake mesh: re-run compress (clears mesh) then track the delivery clip once.
+    const forceStep = forceMesh && (step === "mesh" || step === "compress");
+    const done = step === "mesh" ? meshFinished(state) : state.steps[step]?.status === "approved";
+    if (done && !forceStep) {
+      continue;
+    }
+    opts?.onStep?.(step);
+    // A forced re-run is only done once the step ends later than the run it replaces.
+    const replacedEnd = forceStep ? (state.timings?.steps?.[step]?.ended_at ?? 0) : 0;
+    if (!(await stepInFlight(id, step))) await enqueueStep(id, step, fields, forceStep);
+    state = await waitApproved(id, step, true, replacedEnd);
+    opts?.onState?.(state);
+  }
+  return state;
 }
 
 async function waitApproved(
@@ -218,9 +237,15 @@ async function waitApproved(
   step: FinishStep,
   /** Leo's Approve Mesh page approves mesh itself, so a finished-but-unapproved mesh is done. */
   returnWhenMeshFinished = false,
+  /** Ignore results whose `ended_at` is not newer than this (the run being replaced). */
+  endedAfter = 0,
 ): Promise<LiteFlowState> {
   for (let i = 0; i < 180; i += 1) {
     const state = await loadState(cardId);
+    if (endedAfter && (state.timings?.steps?.[step]?.ended_at ?? 0) <= endedAfter) {
+      await sleep(2000);
+      continue;
+    }
     if (state.complete) return state;
     const status = state.steps[step]?.status;
     if (status === "approved") return state;
