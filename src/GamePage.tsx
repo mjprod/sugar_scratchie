@@ -368,7 +368,7 @@ export function GamePage() {
             photos
           </span>
           <nav className="game-hub-nav">
-            <a href="/">Home</a>
+            <a href="/game">Home</a>
           </nav>
         </div>
       </header>

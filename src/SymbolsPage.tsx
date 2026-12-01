@@ -28,6 +28,12 @@ import {
 } from "@radix-ui/themes";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BubbleSlotGrid } from "./shared/BubbleSlotGrid";
+import { BubbleSoundGrid } from "./shared/BubbleSoundGrid";
+import {
+  fetchBubbleSounds,
+  uploadBubbleSound,
+  type BubbleSoundInfo,
+} from "./shared/bubbleSounds";
 import {
   createSymbolGroup,
   deleteSymbolGroup,
@@ -58,6 +64,8 @@ export function SymbolsPage() {
   const [error, setError] = useState("");
   const [busyId, setBusyId] = useState("");
   const [groupBusy, setGroupBusy] = useState(false);
+  const [tapSounds, setTapSounds] = useState<BubbleSoundInfo[]>([]);
+  const [tapSoundsBusy, setTapSoundsBusy] = useState(false);
   const [editingId, setEditingId] = useState("");
   const [editingLabel, setEditingLabel] = useState("");
   const [rewriteId, setRewriteId] = useState("");
@@ -182,6 +190,13 @@ export function SymbolsPage() {
         if (!cancelled) setError(caught instanceof Error ? caught.message : String(caught));
       });
     loadSymbolTypes().catch(() => undefined);
+    fetchBubbleSounds()
+      .then((sounds) => {
+        if (!cancelled) setTapSounds(sounds);
+      })
+      .catch((caught) => {
+        if (!cancelled) setError(caught instanceof Error ? caught.message : String(caught));
+      });
     return () => {
       cancelled = true;
       loadSeq.current += 1;
@@ -329,6 +344,18 @@ export function SymbolsPage() {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setGroupBusy(false);
+    }
+  }
+
+  async function handleReplaceTapSound(slot: string, file: File) {
+    setTapSoundsBusy(true);
+    setError("");
+    try {
+      setTapSounds(await uploadBubbleSound(slot, file));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setTapSoundsBusy(false);
     }
   }
 
@@ -583,6 +610,24 @@ export function SymbolsPage() {
                 canReplace={Boolean(selectedGroupId)}
                 onReplace={(slot, file) => {
                   void handleReplaceBubble(slot, file);
+                }}
+              />
+            </Flex>
+          </Card>
+
+          <Card size="2">
+            <Flex direction="column" gap="3">
+              <Box>
+                <Heading size="4">Tap sounds</Heading>
+                <Text size="2" color="gray" as="p">
+                  Played when a player taps a photo-scratch bubble. One set for every pack and theme.
+                </Text>
+              </Box>
+              <BubbleSoundGrid
+                sounds={tapSounds}
+                busy={tapSoundsBusy}
+                onReplace={(slot, file) => {
+                  void handleReplaceTapSound(slot, file);
                 }}
               />
             </Flex>

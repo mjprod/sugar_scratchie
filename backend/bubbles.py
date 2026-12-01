@@ -13,7 +13,6 @@ from backend.cards import versioned_public_url
 
 # slot id, filename, operator label
 BUBBLE_SLOTS: tuple[tuple[str, str, str], ...] = (
-    ("bubble", "lottieScratchieBubble.json", "Bubble"),
     ("blue", "lottieScratchieBubbleBlue.json", "Blue"),
     ("green", "lottieScratchieBubbleGreen.json", "Green"),
     ("orange", "lottieScratchieBubbleOrange.json", "Orange"),
