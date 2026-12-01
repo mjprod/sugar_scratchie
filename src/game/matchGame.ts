@@ -323,6 +323,25 @@ export function clickColorSequence(
   return { typeId, step, done: sequence.done };
 }
 
+/**
+ * Triple sets that can no longer finish because one of their copies popped
+ * after a wrong tap. Finished sets are never lost.
+ */
+export function lostColorSets(
+  body: readonly number[],
+  colors: ReadonlyMap<number, string>,
+  popped: readonly boolean[],
+  done: readonly number[],
+): Set<number> {
+  const lost = new Set<number>();
+  popped.forEach((isPopped, index) => {
+    const typeId = body[index];
+    if (!isPopped || typeId === undefined) return;
+    if (colors.has(typeId) && !done.includes(typeId)) lost.add(typeId);
+  });
+  return lost;
+}
+
 export function outcomeForColorSets(completed: number): MatchGameOutcome {
   const prize = prizeForMatches(completed);
   return {

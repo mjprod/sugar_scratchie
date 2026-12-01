@@ -1,57 +1,69 @@
 import { DotLottieReact } from "@lottiefiles/dotlottie-react";
 import { Volume2, VolumeX } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import {
-  GarmentGLRenderer,
-  MAX_PIXEL_RATIO,
-  PRESENT_ZOOM,
-  type ImageLayerCameras,
-} from "./glRenderer";
 import { GameSymbolIcon } from "./game/GameSymbolIcon";
 import {
-  beginPhotoPhase,
-  finishPhotoHand,
-  isGameModeUrl,
-  loadGameSession,
-  navigateTo,
-  recordPhotoCardResult,
-  type GameSession,
-} from "./game/gameSession";
-import {
-  buildBodySymbols,
-  buildTopSymbols,
-  clickColorSequence,
-  EMPTY_COLOR_SEQUENCE,
-  loadSymbolTypes,
-  outcomeForColorSets,
-  photoHuntSymbolCount,
-  tripleBubbleColors,
-  SYMBOL_TYPE_COUNT,
-  type ColorSequence,
-  type MatchGameOutcome,
-} from "./game/matchGame";
-import {
-  isCountdownSoundUnlocked,
-  unlockCountdownSound,
+    isCountdownSoundUnlocked,
+    unlockCountdownSound,
 } from "./game/InitialCountdown";
 import {
-  resolveStageCoachPhase,
-  StageCoachHint,
+    resolveStageCoachPhase,
+    StageCoachHint,
 } from "./game/StageCoachHint";
 import {
-  CANVAS_HEIGHT,
-  CANVAS_WIDTH,
-  PHOTO_SYMBOL_POINT_COUNT,
-  parseTrackedMesh,
-  sampleMeshUvToWorld,
-  sampleTrackedMesh,
-  trackedWorldToUv,
-  type TrackedMesh,
-  type TrackedMeshSample,
-  type Vec2,
+    beginPhotoPhase,
+    finishPhotoHand,
+    isGameModeUrl,
+    loadGameSession,
+    navigateTo,
+    recordPhotoCardResult,
+    type GameSession,
+} from "./game/gameSession";
+import {
+    buildBodySymbols,
+    buildTopSymbols,
+    clickColorSequence,
+    EMPTY_COLOR_SEQUENCE,
+    loadSymbolTypes,
+    lostColorSets,
+    outcomeForColorSets,
+    photoHuntSymbolCount,
+    SYMBOL_TYPE_COUNT,
+    tripleBubbleColors,
+    type ColorSequence,
+    type MatchGameOutcome,
+} from "./game/matchGame";
+import {
+    GarmentGLRenderer,
+    MAX_PIXEL_RATIO,
+    PRESENT_ZOOM,
+    type ImageLayerCameras,
+} from "./glRenderer";
+import {
+    CANVAS_HEIGHT,
+    CANVAS_WIDTH,
+    parseTrackedMesh,
+    PHOTO_SYMBOL_POINT_COUNT,
+    sampleMeshUvToWorld,
+    sampleTrackedMesh,
+    trackedWorldToUv,
+    type TrackedMesh,
+    type TrackedMeshSample,
+    type Vec2,
 } from "./meshGeometry";
-import { playThemeIntro, releaseMediaElement } from "./shared/media";
+import {
+  buildBubbleSoundBank,
+  comboSound,
+  correctTapSound,
+    EMPTY_BUBBLE_SOUND_BANK,
+    fetchBubbleSounds,
+    playBubbleSound,
+    preloadBubbleSounds,
+    wrongTapSound,
+    type BubbleSoundBank,
+} from "./shared/bubbleSounds";
 import { fetchCatalogPhotoCards, type CatalogPhotoCard } from "./shared/catalog";
+import { playThemeIntro, releaseMediaElement } from "./shared/media";
 import type { BubbleSlotInfo } from "./shared/symbols";
 import { fetchThemeCatalog } from "./shared/themes";
 import { useDeviceParallax, type ParallaxState } from "./useDeviceParallax";
@@ -82,9 +94,9 @@ const AUTO_SCRATCH_DIAGONAL_LINES = 18;
 const AUTO_SCRATCH_PATH_STEP_UV = AUTO_SCRATCH_RADIUS * 0.72;
 const AUTO_SCRATCH_FILL_BATCH = 36;
 const AUTO_SCRATCH_MAX_PER_FRAME = 32;
-const SYMBOL_NOTE_BASE_HZ = 523.25;
-const SYMBOL_NOTE_DURATION_S = 0.32;
 const FULL_REVEAL_MANUAL_THRESHOLD = 0.7;
+/** Once this share of the garment is scratched, auto scratch clears the rest. */
+const AUTO_FINISH_REVEAL_FRACTION = 0.9;
 const GAME_OUTCOME_OVERLAY_PAD_MS = 300;
 const GAME_OUTCOME_SILENT_DELAY_MS = 1500;
 const FOREGROUND_CHROMA = false;
@@ -166,6 +178,12 @@ type GameResult = "win" | "lose";
 
 function buildSessionSymbols(): number[] {
   return buildBodySymbols("photo");
+}
+
+/** True once enough is scratched for auto scratch to take over the last stretch. */
+function hasReachedAutoFinish(revealedCount: number, sampleCount: number) {
+  if (sampleCount === 0) return false;
+  return revealedCount >= Math.ceil(sampleCount * AUTO_FINISH_REVEAL_FRACTION);
 }
 
 function isGarmentFullyRevealed(
@@ -256,71 +274,6 @@ function ensureSymbolAudio(state: SymbolAudioState) {
   }
   if (state.ctx.state === "suspended") void state.ctx.resume();
   return state.ctx;
-}
-
-function symbolSlotFrequency(slotIndex: number) {
-  return SYMBOL_NOTE_BASE_HZ * 2 ** (slotIndex / PHOTO_SYMBOL_POINT_COUNT);
-}
-
-function playSymbolSlotNote(state: SymbolAudioState, slotIndex: number) {
-  const ctx = ensureSymbolAudio(state);
-  if (!ctx || slotIndex < 0 || slotIndex >= PHOTO_SYMBOL_POINT_COUNT) return;
-  const now = ctx.currentTime;
-  const osc = ctx.createOscillator();
-  const gain = ctx.createGain();
-  osc.type = "triangle";
-  osc.frequency.setValueAtTime(symbolSlotFrequency(slotIndex), now);
-  gain.gain.setValueAtTime(0.0001, now);
-  gain.gain.exponentialRampToValueAtTime(0.2, now + 0.01);
-  gain.gain.exponentialRampToValueAtTime(0.0001, now + SYMBOL_NOTE_DURATION_S);
-  osc.connect(gain);
-  gain.connect(ctx.destination);
-  osc.start(now);
-  osc.stop(now + SYMBOL_NOTE_DURATION_S + 0.02);
-}
-
-function playNewSymbolNotes(
-  state: SymbolAudioState,
-  prevCount: number,
-  nextCount: number,
-  enabled: boolean,
-) {
-  if (!enabled) return;
-  for (let slot = prevCount; slot < nextCount; slot += 1) {
-    playSymbolSlotNote(state, slot);
-  }
-}
-
-function playMatchFindSound(
-  state: SymbolAudioState,
-  enabled: boolean,
-  startOffsetS = 0,
-) {
-  if (!enabled) return;
-  const ctx = ensureSymbolAudio(state);
-  if (!ctx) return;
-  const t = ctx.currentTime + startOffsetS;
-  // Bright ascending ding — claims a top-bar slot.
-  scheduleTone(ctx, t, 659.25, 0.1, 0.2, "triangle");
-  scheduleTone(ctx, t + 0.055, 880, 0.12, 0.18, "sine");
-  scheduleTone(ctx, t + 0.11, 1174.66, 0.14, 0.12, "sine");
-}
-
-/** Ding when a revealed symbol is one of a colored set of three. */
-function playBodyFindSounds(
-  state: SymbolAudioState,
-  colors: ReadonlyMap<number, string>,
-  body: readonly number[],
-  newlyRevealed: readonly number[],
-  enabled: boolean,
-) {
-  if (!enabled || newlyRevealed.length === 0) return;
-  newlyRevealed.forEach((index, i) => {
-    const typeId = body[index];
-    if (typeId !== undefined && colors.has(typeId)) {
-      playMatchFindSound(state, true, i * 0.07);
-    }
-  });
 }
 
 function scheduleTone(
@@ -775,11 +728,18 @@ export function PhotoScratchTest() {
   const revealSamplesRef = useRef<Vec2[]>([]);
   const revealedRef = useRef<boolean[]>([]);
   const revealedCountRef = useRef(0);
+  /** The 90% hand-off to auto scratch happens once per round. */
+  const autoFinishStartedRef = useRef(false);
   const autoPathRef = useRef<Vec2[]>([]);
   const autoPathIndexRef = useRef(0);
   const autoPathProgressRef = useRef(0);
   const lastFrameTimeRef = useRef(0);
   const symbolAudioRef = useRef<SymbolAudioState>({ ctx: null });
+  // Tap sounds: right taps climb the scale, wrong taps pick an ouch at random.
+  const bubbleSoundBankRef = useRef<BubbleSoundBank>(EMPTY_BUBBLE_SOUND_BANK);
+  const tapStepRef = useRef(0);
+  const lastRightSoundRef = useRef<string | null>(null);
+  const lastWrongSoundRef = useRef<string | null>(null);
   const claimedRef = useRef(false);
   const gameResultPendingRef = useRef<GameResult | null>(null);
   const gameResultTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -864,6 +824,12 @@ export function PhotoScratchTest() {
   );
   const clickedBubblesRef = useRef(clickedBubbles);
   clickedBubblesRef.current = clickedBubbles;
+  /** Bubbles removed by a wrong tap. Their set can no longer finish. */
+  const [poppedBubbles, setPoppedBubbles] = useState<boolean[]>(() =>
+    Array.from({ length: PHOTO_SYMBOL_POINT_COUNT }, () => false),
+  );
+  const poppedBubblesRef = useRef(poppedBubbles);
+  poppedBubblesRef.current = poppedBubbles;
   const [popError, setPopError] = useState<{ index: number; token: number } | null>(null);
   const popErrorTimerRef = useRef<number | null>(null);
   const [bodyFindHits, setBodyFindHits] = useState<boolean[]>(() =>
@@ -1028,6 +994,11 @@ export function PhotoScratchTest() {
     const blankBubbles = Array.from({ length: PHOTO_SYMBOL_POINT_COUNT }, () => false);
     clickedBubblesRef.current = blankBubbles;
     setClickedBubbles(blankBubbles);
+    poppedBubblesRef.current = blankBubbles;
+    setPoppedBubbles(blankBubbles);
+    tapStepRef.current = 0;
+    lastRightSoundRef.current = null;
+    lastWrongSoundRef.current = null;
     setTopSymbols(buildTopSymbols("photo"));
     setMatchOutcome(null);
   }
@@ -1044,6 +1015,7 @@ export function PhotoScratchTest() {
       false,
     );
     revealedCountRef.current = 0;
+    autoFinishStartedRef.current = false;
     autoPathRef.current = buildAutoScratchPath(mesh);
     autoPathIndexRef.current = 0;
     autoPathProgressRef.current = 0;
@@ -1321,9 +1293,17 @@ export function PhotoScratchTest() {
       const huntComplete =
         !hasBodySymbolsRef.current ||
         photoHuntComplete(revealedSymbolsRef.current);
+      // Past 90% scratched, auto scratch may clear the rest even with symbols unfound.
+      const autoMayRun =
+        huntComplete ||
+        (autoFinishStartedRef.current &&
+          hasReachedAutoFinish(
+            revealedCountRef.current,
+            revealSamplesRef.current.length,
+          ));
       if (
         autoSettings.enabled &&
-        huntComplete &&
+        autoMayRun &&
         !isBodyScratchLocked() &&
         !introActiveRef.current &&
         sample &&
@@ -1548,6 +1528,14 @@ export function PhotoScratchTest() {
       }
     }
 
+    if (
+      !autoFinishStartedRef.current &&
+      hasReachedAutoFinish(revealedCountRef.current, samples.length)
+    ) {
+      autoFinishStartedRef.current = true;
+      beginFinishAutoScratch();
+    }
+
     const bodyPoints = trackedMeshRef.current?.symbolPoints;
     if (bodyPoints && photoHuntSymbolCount(bodyPoints.length) > 0) {
       const newlyRevealed: number[] = [];
@@ -1577,13 +1565,6 @@ export function PhotoScratchTest() {
         revealedSymbolsRef.current = nextSymbolCount;
         setRevealedSymbols(nextSymbolCount);
         setBodyRevealed(revealedPointsRef.current.slice());
-        playBodyFindSounds(
-          symbolAudioRef.current,
-          matchBubbleColorsRef.current,
-          sessionSymbolsRef.current,
-          newlyRevealed,
-          soundEnabledRef.current,
-        );
         if (nextSymbolCount >= bodyPoints.length) {
           beginFinishAutoScratch();
         }
@@ -1693,7 +1674,13 @@ export function PhotoScratchTest() {
     if (hasBodySymbolsRef.current) {
       const sets = matchBubbleColorsRef.current.size;
       const done = colorSequenceRef.current.done.length;
-      if (sets > 0 && done < sets) return;
+      const lost = lostColorSets(
+        sessionSymbolsRef.current,
+        matchBubbleColorsRef.current,
+        poppedBubblesRef.current,
+        colorSequenceRef.current.done,
+      ).size;
+      if (sets > 0 && done + lost < sets) return;
       match = outcomeForColorSets(done);
       outcome = match.result;
     } else {
@@ -1805,6 +1792,7 @@ export function PhotoScratchTest() {
       false,
     );
     revealedCountRef.current = 0;
+    autoFinishStartedRef.current = false;
     autoPathIndexRef.current = 0;
     autoPathProgressRef.current = 0;
     claimedRef.current = false;
@@ -1824,6 +1812,23 @@ export function PhotoScratchTest() {
   useEffect(() => () => {
     clearGameResultTimer();
     if (popErrorTimerRef.current !== null) window.clearTimeout(popErrorTimerRef.current);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchBubbleSounds()
+      .then((sounds) => {
+        if (cancelled) return;
+        const bank = buildBubbleSoundBank(sounds);
+        bubbleSoundBankRef.current = bank;
+        preloadBubbleSounds(bank);
+      })
+      .catch(() => {
+        // Without the catalog a correct tap falls back to the synthesized ding.
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -1967,18 +1972,83 @@ export function PhotoScratchTest() {
     }, POP_ERROR_MS);
   }
 
+  function playWrongTapSound() {
+    if (!soundEnabledRef.current) return;
+    const src = wrongTapSound(bubbleSoundBankRef.current, lastWrongSoundRef.current);
+    if (!src) {
+      refreshBubbleSoundBank();
+      return;
+    }
+    lastWrongSoundRef.current = src;
+    playBubbleSound(src);
+  }
+
+  /** Loads the tap-sound catalog. Taps never fall back to the old synthesized ding. */
+  function refreshBubbleSoundBank() {
+    void fetchBubbleSounds()
+      .then((sounds) => {
+        const bank = buildBubbleSoundBank(sounds);
+        bubbleSoundBankRef.current = bank;
+        preloadBubbleSounds(bank);
+      })
+      .catch(() => undefined);
+  }
+
+  /** Next note up the scale. */
+  function playRightTapSound() {
+    tapStepRef.current += 1;
+    if (!soundEnabledRef.current) return;
+    const src = correctTapSound(
+      bubbleSoundBankRef.current,
+      tapStepRef.current,
+      lastRightSoundRef.current,
+    );
+    if (!src) {
+      refreshBubbleSoundBank();
+      return;
+    }
+    lastRightSoundRef.current = src;
+    playBubbleSound(src);
+  }
+
+  /** A wrong tap plays the pop error, then the bubble is gone and its set is lost. */
+  function popBubble(index: number) {
+    const popped = poppedBubblesRef.current.slice();
+    popped[index] = true;
+    poppedBubblesRef.current = popped;
+    setPoppedBubbles(popped);
+    showPopError(index);
+    playWrongTapSound();
+    // Losing the last open set can end the round.
+    tryResolveGameRef.current();
+  }
+
+  /** Plays on top of the last tap of a set: 2nd set combo, 3rd nice combo, 4th on ultra. */
+  function playComboSoundForSet(setsDone: number) {
+    if (!soundEnabledRef.current) return;
+    const src = comboSound(bubbleSoundBankRef.current, setsDone);
+    if (src) playBubbleSound(src);
+  }
+
   function onBubbleClick(index: number) {
-    if (clickedBubblesRef.current[index]) return;
+    if (clickedBubblesRef.current[index] || poppedBubblesRef.current[index]) return;
     const body = sessionSymbolsRef.current;
     const typeId = body[index];
     const color = typeId === undefined ? undefined : matchBubbleColorsRef.current.get(typeId);
     if (typeId === undefined || color === undefined) return;
     const sequence = colorSequenceRef.current;
+    const lostSets = lostColorSets(
+      body,
+      matchBubbleColorsRef.current,
+      poppedBubblesRef.current,
+      sequence.done,
+    );
     const wrong =
+      lostSets.has(typeId) ||
       sequence.done.includes(typeId) ||
       (sequence.typeId !== null && sequence.typeId !== typeId);
     if (wrong) {
-      showPopError(index);
+      popBubble(index);
       return;
     }
     const next = clickColorSequence(
@@ -1988,7 +2058,7 @@ export function PhotoScratchTest() {
       index,
     );
     if (!next) {
-      showPopError(index);
+      popBubble(index);
       return;
     }
     const clicked = clickedBubblesRef.current.slice();
@@ -1998,14 +2068,23 @@ export function PhotoScratchTest() {
     const completed = next.done.length > sequence.done.length;
     colorSequenceRef.current = next;
     setColorSequence(next);
-    playMatchFindSound(symbolAudioRef.current, soundEnabledRef.current);
-    if (completed) tryResolveGameRef.current();
+    playRightTapSound();
+    if (completed) {
+      playComboSoundForSet(next.done.length);
+      tryResolveGameRef.current();
+    }
   }
 
   const parallaxState = parallaxStateRef.current;
   const symbolsHuntComplete =
     hasBodySymbols && huntTotal > 0 && revealedSymbols >= huntTotal;
-  const setsLeft = matchBubbleColors.size - colorSequence.done.length;
+  const lostSetCount = lostColorSets(
+    sessionSymbols,
+    matchBubbleColors,
+    poppedBubbles,
+    colorSequence.done,
+  ).size;
+  const setsLeft = matchBubbleColors.size - colorSequence.done.length - lostSetCount;
   const stageCoachPhase = resolveStageCoachPhase({
     active:
       hasBodySymbols &&
@@ -2333,7 +2412,7 @@ export function PhotoScratchTest() {
             <legend>Auto scratch</legend>
             {autoScratchLocked ? (
               <p className="auto-scratch-hint">
-                {`Find all ${huntTotal} matches first — auto scratch finishes the reveal.`}
+                {`Find all ${huntTotal} matches, or scratch ${Math.round(AUTO_FINISH_REVEAL_FRACTION * 100)}% — auto scratch finishes the reveal.`}
               </p>
             ) : null}
             <label className="checkbox-label">
@@ -2491,6 +2570,8 @@ export function PhotoScratchTest() {
                   const afterSrc = bubbleSlotSrc(activeBubbles, AFTER_CLICK_SLOT);
                   const popSrc = bubbleSlotSrc(activeBubbles, POP_ERROR_SLOT);
                   const showPop = popError?.index === index && Boolean(popSrc) && !reducedMotion;
+                  // A popped bubble shows its pop animation, then leaves the symbol bare.
+                  const bubbleGone = Boolean(poppedBubbles[index]) && !showPop;
                   const showAfter =
                     Boolean(clickedBubbles[index] && afterSrc && !reducedMotion && !showPop);
                   const overlaySrc = showPop ? popSrc : showAfter ? afterSrc : bubbleSrc;
@@ -2529,11 +2610,11 @@ export function PhotoScratchTest() {
                           />
                         </span>
                       ) : null}
-                      {claimed && revealed && color ? (
+                      {claimed && revealed && color && !bubbleGone ? (
                         <button
                           type="button"
                           className="bubble-hit"
-                          aria-disabled={clickedBubbles[index] || undefined}
+                          aria-disabled={clickedBubbles[index] || poppedBubbles[index] || undefined}
                           aria-label={`${color.charAt(0).toUpperCase()}${color.slice(1)} bubble`}
                           onPointerDown={(event) => event.stopPropagation()}
                           onClick={() => onBubbleClick(index)}
