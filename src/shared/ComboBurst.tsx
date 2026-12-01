@@ -51,7 +51,7 @@ export function ComboBurst({ src, onDone }: ComboBurstProps) {
     }
     const timer = window.setTimeout(() => onDoneRef.current(), COMBO_BURST_MAX_MS);
     return () => window.clearTimeout(timer);
-  }, [reducedMotion]);
+  }, [reducedMotion, src]);
 
   useEffect(() => {
     if (!player || reducedMotion) return;
