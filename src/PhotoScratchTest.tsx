@@ -1886,7 +1886,8 @@ export function PhotoScratchTest() {
   /** Plays on top of the last tap of a set: 2nd set combo, 3rd nice combo, 4th on ultra. */
   function playComboSoundForSet(setsDone: number) {
     const burstSrc = comboBurstSrc(setsDone);
-    if (burstSrc) {
+    // The full-stage burst is motion. The note still plays.
+    if (burstSrc && !prefersReducedMotion()) {
       setComboBurst((current) => ({ src: burstSrc, token: (current?.token ?? 0) + 1 }));
     }
     if (!soundEnabledRef.current) return;

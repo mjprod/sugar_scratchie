@@ -12,6 +12,17 @@ const COMBO_BURSTS: readonly { sets: number; src: string }[] = [
 /** Safety net so the burst always leaves, even if the "complete" event never fires. */
 const COMBO_BURST_MAX_MS = 4000;
 
+/** Matches `.combo-burst` max size. Without an explicit square buffer the player
+ * falls back to 300×150 when it cannot measure the box and squashes the art. */
+const COMBO_BURST_SIZE_PX = 360;
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
 /** Lottie for finishing the `setsDone`-th set of three; null for the 1st set. */
 export function comboBurstSrc(setsDone: number): string | null {
   let best: { sets: number; src: string } | null = null;
@@ -28,21 +39,28 @@ type ComboBurstProps = {
 
 /** Plays a combo lottie once on top of the stage, then reports done so the caller can hide it. */
 export function ComboBurst({ src, onDone }: ComboBurstProps) {
+  const reducedMotion = prefersReducedMotion();
   const [player, setPlayer] = useState<DotLottie | null>(null);
   const onDoneRef = useRef(onDone);
   onDoneRef.current = onDone;
 
   useEffect(() => {
+    if (reducedMotion) {
+      onDoneRef.current();
+      return;
+    }
     const timer = window.setTimeout(() => onDoneRef.current(), COMBO_BURST_MAX_MS);
     return () => window.clearTimeout(timer);
-  }, []);
+  }, [reducedMotion]);
 
   useEffect(() => {
-    if (!player) return;
+    if (!player || reducedMotion) return;
     const onComplete = () => onDoneRef.current();
     player.addEventListener("complete", onComplete);
     return () => player.removeEventListener("complete", onComplete);
-  }, [player]);
+  }, [player, reducedMotion]);
+
+  if (reducedMotion) return null;
 
   return (
     <div className="combo-burst" aria-hidden="true">
@@ -52,6 +70,8 @@ export function ComboBurst({ src, onDone }: ComboBurstProps) {
         loop={false}
         useFrameInterpolation={false}
         dotLottieRefCallback={setPlayer}
+        width={COMBO_BURST_SIZE_PX}
+        height={COMBO_BURST_SIZE_PX}
         style={{ width: "100%", height: "100%" }}
       />
     </div>
