@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   ChevronDown,
   ChevronUp,
+  Image,
   LoaderCircle,
   Music2,
   Pencil,
@@ -30,12 +31,14 @@ import {
   deleteDefaultBgm,
   deleteTheme,
   deleteThemeBgm,
+  deleteThemePoster,
   fetchThemeCatalog,
   reorderThemes,
   updateTheme,
   uploadDefaultBgm,
   uploadThemeBgm,
   uploadThemeBubble,
+  uploadThemePoster,
   type ThemeInfo,
 } from "./shared/themes";
 import { labelFromProjectId, PROJECT_ID_PATTERN, slugifyProjectId } from "./videoFlow/projects";
@@ -273,6 +276,32 @@ function trackName(url: string | null | undefined): string {
   }
 }
 
+function ThemeBackgroundThumb({ src }: { src: string }) {
+  const [attempt, setAttempt] = useState(0);
+  const shown =
+    attempt === 0 ? src : `${src}${src.includes("?") ? "&" : "?"}retry=${attempt}`;
+  return (
+    <img
+      alt=""
+      height={83}
+      src={shown}
+      width={48}
+      style={{
+        objectFit: "cover",
+        borderRadius: 6,
+        background: "var(--gray-3)",
+        flexShrink: 0,
+      }}
+      onError={() => {
+        if (attempt >= 2) return;
+        window.setTimeout(() => {
+          setAttempt((current) => (current < 2 ? current + 1 : current));
+        }, 200);
+      }}
+    />
+  );
+}
+
 export function ThemesPage() {
   const [themes, setThemes] = useState<ThemeInfo[]>([]);
   const [symbolGroups, setSymbolGroups] = useState<SymbolGroupInfo[]>([]);
@@ -296,6 +325,37 @@ export function ThemesPage() {
   const defaultBgmInputRef = useRef<HTMLInputElement>(null);
   const themeBgmInputRef = useRef<HTMLInputElement>(null);
   const themeBgmTargetIdRef = useRef<string>("");
+  const themeBackgroundInputRef = useRef<HTMLInputElement>(null);
+  const themeBackgroundTargetIdRef = useRef<string>("");
+  const backgroundPreviewUrls = useRef<Map<string, string>>(new Map());
+  const [backgroundPreview, setBackgroundPreview] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    const urls = backgroundPreviewUrls.current;
+    return () => {
+      for (const url of urls.values()) URL.revokeObjectURL(url);
+    };
+  }, []);
+
+  function showBackgroundPreview(themeId: string, file: File) {
+    const next = URL.createObjectURL(file);
+    const prev = backgroundPreviewUrls.current.get(themeId);
+    if (prev) URL.revokeObjectURL(prev);
+    backgroundPreviewUrls.current.set(themeId, next);
+    setBackgroundPreview((current) => ({ ...current, [themeId]: next }));
+  }
+
+  function hideBackgroundPreview(themeId: string) {
+    const prev = backgroundPreviewUrls.current.get(themeId);
+    if (prev) URL.revokeObjectURL(prev);
+    backgroundPreviewUrls.current.delete(themeId);
+    setBackgroundPreview((current) => {
+      if (!current[themeId]) return current;
+      const next = { ...current };
+      delete next[themeId];
+      return next;
+    });
+  }
 
 
   const refresh = useCallback(async () => {
@@ -414,6 +474,33 @@ export function ThemesPage() {
     }
   }
 
+  async function handleThemeBackgroundUpload(themeId: string, file: File) {
+    setBusy(true);
+    setError("");
+    try {
+      const updated = await uploadThemePoster(themeId, file);
+      setThemes((current) => current.map((theme) => (theme.id === updated.id ? updated : theme)));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleClearThemeBackground(theme: ThemeInfo) {
+    if (!window.confirm(`Remove the background photo for “${theme.label}”?`)) return;
+    setBusy(true);
+    setError("");
+    try {
+      const updated = await deleteThemePoster(theme.id);
+      setThemes((current) => current.map((entry) => (entry.id === updated.id ? updated : entry)));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleThemeBgmUpload(themeId: string, file: File) {
     setBusy(true);
     setError("");
@@ -510,8 +597,9 @@ export function ThemesPage() {
               <Heading size="7">Themes</Heading>
               <Text color="gray" size="2">
                 Categories for motion cards and photo scratch. Pick one in Video Flow Setup.
-                Upload intro videos on the model page under each theme header. Set the game’s
-                default music here, and optionally a track that replaces it for one theme.
+                Each theme has its own background photo, uploaded here. Intro videos stay on the
+                model page under each theme header. Set the game’s default music here, and
+                optionally a track that replaces it for one theme.
                 Which of these themes players see is chosen on Seasons. Each theme reuses a symbol pack’s bubbles, or uploads its own.
               </Text>
             </Box>
@@ -647,6 +735,19 @@ export function ThemesPage() {
               }}
             />
             <input
+              ref={themeBackgroundInputRef}
+              accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+              hidden
+              type="file"
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
+                const themeId = themeBackgroundTargetIdRef.current;
+                themeBackgroundTargetIdRef.current = "";
+                event.currentTarget.value = "";
+                if (file && themeId) void handleThemeBackgroundUpload(themeId, file);
+              }}
+            />
+            <input
               ref={themeBgmInputRef}
               accept="audio/mpeg,.mp3"
               hidden
@@ -760,6 +861,11 @@ export function ThemesPage() {
                                 intro
                               </Badge>
                             ) : null}
+                            {theme.poster?.trim() ? (
+                              <Badge color="orange" size="1" variant="soft">
+                                background
+                              </Badge>
+                            ) : null}
                             {theme.bgm?.trim() ? (
                               <Badge color="green" size="1" variant="soft">
                                 music
@@ -778,6 +884,51 @@ export function ThemesPage() {
                               end={theme.cardLightColor2}
                             />
                           </Flex>
+                        </Flex>
+                      )}
+                      {editing ? null : (
+                        <Flex align="center" gap="2" mt="2" wrap="wrap">
+                          {theme.poster?.trim() ? (
+                            <img
+                              alt=""
+                              height={83}
+                              src={theme.poster}
+                              width={48}
+                              style={{
+                                objectFit: "cover",
+                                borderRadius: 6,
+                                background: "var(--gray-3)",
+                                flexShrink: 0,
+                              }}
+                            />
+                          ) : (
+                            <Text color="gray" size="1">
+                              No background photo
+                            </Text>
+                          )}
+                          <Button
+                            disabled={busy}
+                            size="1"
+                            variant="soft"
+                            onClick={() => {
+                              themeBackgroundTargetIdRef.current = theme.id;
+                              themeBackgroundInputRef.current?.click();
+                            }}
+                          >
+                            <Image size={14} strokeWidth={2} />
+                            {theme.poster?.trim() ? "Replace background" : "Add background"}
+                          </Button>
+                          {theme.poster?.trim() ? (
+                            <Button
+                              color="red"
+                              disabled={busy}
+                              size="1"
+                              variant="soft"
+                              onClick={() => void handleClearThemeBackground(theme)}
+                            >
+                              Clear
+                            </Button>
+                          ) : null}
                         </Flex>
                       )}
                       {editing ? null : (

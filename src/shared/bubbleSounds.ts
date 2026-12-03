@@ -104,13 +104,13 @@ export function correctTapSound(
 }
 
 /**
- * Combo moan for finishing the `setsDone`-th set of three. The 1st set has none; each
- * later set steps up (combo, nice combo, ultra combo) and the last one holds.
+ * Combo moan for a streak of consecutive finished sets (wrong tap resets to 0).
+ * Streak 1 has none; later steps up (combo, nice combo, ultra combo) and the last holds.
  */
-export function comboSound(bank: BubbleSoundBank, setsDone: number): string | null {
+export function comboSound(bank: BubbleSoundBank, streak: number): string | null {
   let best: { sets: number; src: string } | null = null;
   for (const [sets, src] of bank.combos) {
-    if (sets <= setsDone && (best === null || sets > best.sets)) best = { sets, src };
+    if (sets <= streak && (best === null || sets > best.sets)) best = { sets, src };
   }
   return best?.src ?? null;
 }
@@ -143,7 +143,13 @@ export function preloadBubbleSounds(bank: BubbleSoundBank): void {
 }
 
 /** Fire-and-forget playback. Each call gets its own element so quick taps overlap. */
-export function playBubbleSound(src: string | null, volume = 1): void {
+/** Default level for tap / wrong / moan / combo one-shots (HTMLAudio, outside the WebAudio mix). */
+const BUBBLE_SOUND_VOLUME = 0.18;
+
+export function playBubbleSound(
+  src: string | null,
+  volume = BUBBLE_SOUND_VOLUME,
+): void {
   if (!src || typeof Audio === "undefined") return;
   const base = preloaded.get(src);
   const audio = base ? (base.cloneNode(true) as HTMLAudioElement) : new Audio(src);
