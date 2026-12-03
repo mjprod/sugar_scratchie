@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from backend.cards import CardStatus, optional_card_price
 from backend.db.models import Creator, MotionCard, PhotoScratchCard, Theme
-from backend.themes_store import find_theme_intro
+from backend.themes_store import find_theme_intro, find_theme_poster
 
 PUBLISHED_ID_PATTERN = re.compile(r"^(?P<card_id>.+)_(?P<slot_id>slot_[0-9]{2})$")
 
@@ -29,6 +29,7 @@ class PhotoScratchCardInfo(BaseModel):
     model_id: str | None = None
     theme_id: str | None = None
     intro: str | None = None
+    poster: str | None = None
     card_price: int | None = None
     # published: in the store. unpublished: hidden unless already owned or played.
     status: CardStatus = "published"
@@ -83,6 +84,7 @@ def _read_legacy_index(root: Path) -> list[dict]:
 
 def _row_to_info(row: PhotoScratchCard, themes_dir: Path) -> PhotoScratchCardInfo:
     intro = find_theme_intro(themes_dir, row.theme_id) if row.theme_id else None
+    poster = find_theme_poster(themes_dir, row.theme_id) if row.theme_id else None
     return PhotoScratchCardInfo(
         id=row.id,
         card_id=row.card_id,
@@ -95,6 +97,7 @@ def _row_to_info(row: PhotoScratchCard, themes_dir: Path) -> PhotoScratchCardInf
         model_id=row.model_id,
         theme_id=row.theme_id,
         intro=intro,
+        poster=poster,
         card_price=row.card_price,
         status=row.status if row.status in ("published", "unpublished") else "published",
         sort_order=row.sort_order,
@@ -131,6 +134,7 @@ def list_photo_scratch_cards(
                 update={
                     "theme_id": inherited,
                     "intro": find_theme_intro(themes_dir, inherited),
+                    "poster": find_theme_poster(themes_dir, inherited),
                 }
             )
         infos.append(info)

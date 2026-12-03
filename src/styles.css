@@ -926,6 +926,7 @@ textarea:focus-visible {
 }
 
 .photo-scratch-intro-video video,
+.photo-scratch-intro-video img,
 .photo-scratch-intro-freeze {
   position: absolute;
   inset: 0;

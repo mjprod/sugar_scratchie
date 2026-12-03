@@ -77,6 +77,7 @@ const BACK_LAYER_SRC = "/photo-scratch/background.jpg";
 const MID_LAYER_SRC = "/photo-scratch/mid.png";
 const FRONT_LAYER_SRC = "/photo-scratch/foreground.png";
 const MESH_SRC = "/photo-scratch/mesh.json";
+const THEME_POSTER_COVER_MS = 1600;
 
 type PhotoScratchCardEntry = CatalogPhotoCard;
 
@@ -753,6 +754,13 @@ export function PhotoScratchTest() {
   const pendingIntroEntryRef = useRef<{
     entry: PhotoScratchCardEntry | undefined;
   } | null>(null);
+  const introShownForThemeRef = useRef(new Set<string>());
+  const themePosterByIdRef = useRef(new Map<string, string>());
+  const posterCoverTimerRef = useRef<number | null>(null);
+  const playlistRef = useRef(playlist);
+  playlistRef.current = playlist;
+  const selectedCardIdRef = useRef(selectedCardId);
+  selectedCardIdRef.current = selectedCardId;
   const [themeBubbles, setThemeBubbles] = useState<ReadonlyMap<string, BubbleSlotInfo[]>>(
     () => new Map(),
   );
@@ -794,16 +802,50 @@ export function PhotoScratchTest() {
     setEntryReady(true);
   }
 
-  function armIntroForEntry(_entry: PhotoScratchCardEntry | undefined) {
-    // Theme intro clips stay off in every game, including photo scratch.
-    // Motion play uses the same rule via THEME_INTROS_ENABLED.
+  function clearPosterCoverTimer() {
+    if (posterCoverTimerRef.current != null) {
+      window.clearTimeout(posterCoverTimerRef.current);
+      posterCoverTimerRef.current = null;
+    }
+  }
+
+  function posterForEntry(entry: PhotoScratchCardEntry | undefined): string {
+    const fromCard = entry?.poster?.trim() || "";
+    if (fromCard) return fromCard;
+    const themeId = entry?.theme_id?.trim() || "";
+    if (!themeId) return "";
+    return themePosterByIdRef.current.get(themeId) ?? "";
+  }
+
+  function armIntroForEntry(entry: PhotoScratchCardEntry | undefined) {
+    if (!entryReadyRef.current) {
+      pendingIntroEntryRef.current = { entry };
+      return;
+    }
     pendingIntroEntryRef.current = null;
-    setIntroVideoUrl("");
-    setIntroActive(false);
-    introActiveRef.current = false;
+    const themeId = entry?.theme_id?.trim() || "";
+    if (!themeId || introShownForThemeRef.current.has(themeId)) return;
+    const url = posterForEntry(entry);
+    if (!url || revealedSymbolsRef.current > 0) {
+      clearPosterCoverTimer();
+      setIntroVideoUrl("");
+      setIntroActive(false);
+      introActiveRef.current = false;
+      return;
+    }
+    introShownForThemeRef.current.add(themeId);
+    setIntroVideoUrl(url);
+    setIntroActive(true);
+    introActiveRef.current = true;
+    clearPosterCoverTimer();
+    posterCoverTimerRef.current = window.setTimeout(() => {
+      posterCoverTimerRef.current = null;
+      dismissIntro();
+    }, THEME_POSTER_COVER_MS);
   }
 
   function dismissIntro() {
+    clearPosterCoverTimer();
     const intro = introVideoElRef.current;
     if (intro) {
       try {
@@ -1664,6 +1706,9 @@ export function PhotoScratchTest() {
 
   useEffect(() => () => {
     clearGameResultTimer();
+    if (posterCoverTimerRef.current != null) {
+      window.clearTimeout(posterCoverTimerRef.current);
+    }
     if (popErrorTimerRef.current !== null) window.clearTimeout(popErrorTimerRef.current);
   }, []);
 
@@ -1690,10 +1735,18 @@ export function PhotoScratchTest() {
       .then((catalog) => {
         if (cancelled) return;
         const next = new Map<string, BubbleSlotInfo[]>();
+        const posters = new Map<string, string>();
         for (const theme of catalog.themes) {
           if (theme.id && theme.bubbles?.length) next.set(theme.id, theme.bubbles);
+          const poster = theme.poster?.trim();
+          if (theme.id && poster) posters.set(theme.id, poster);
         }
+        themePosterByIdRef.current = posters;
         setThemeBubbles(next);
+        const current = playlistRef.current.find(
+          (item) => item.id === selectedCardIdRef.current,
+        );
+        if (current) armIntroForEntry(current);
       })
       .catch(() => {
         // A missing catalog still lets the round play; finds fall back to the symbol icon.
@@ -2395,14 +2448,11 @@ export function PhotoScratchTest() {
           ) : null}
           {introActive && introVideoUrl ? (
             <div className="photo-scratch-intro-video" aria-hidden="true">
-              <video
-                ref={introVideoElRef}
-                autoPlay
-                muted={introMuted}
-                playsInline
-                preload="auto"
+              <img
+                alt=""
+                decoding="async"
+                fetchPriority="high"
                 src={introVideoUrl}
-                onEnded={dismissIntro}
                 onError={dismissIntro}
               />
             </div>

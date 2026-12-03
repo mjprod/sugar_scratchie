@@ -28,6 +28,7 @@ export type CatalogPhotoCard = {
   model_id?: string;
   theme_id?: string;
   intro?: string;
+  poster?: string;
   /** From the API's `card_price`; undefined when no price is set. */
   cardPrice?: number;
 };
@@ -174,6 +175,7 @@ function parsePhotoPayload(data: PhotoPayload): CatalogPhotoCard[] {
       continue;
     }
     const introRaw = optionalString(entry.intro);
+    const posterRaw = optionalString(entry.poster);
     cards.push({
       id: entry.id,
       label: entry.label,
@@ -184,6 +186,7 @@ function parsePhotoPayload(data: PhotoPayload): CatalogPhotoCard[] {
       model_id: optionalString(entry.model_id),
       theme_id: optionalString(entry.theme_id),
       intro: introRaw ? toPublicMediaUrl(introRaw) : undefined,
+      poster: posterRaw ? toPublicMediaUrl(posterRaw) : undefined,
       cardPrice: typeof entry.card_price === "number" ? entry.card_price : undefined,
     });
   }
