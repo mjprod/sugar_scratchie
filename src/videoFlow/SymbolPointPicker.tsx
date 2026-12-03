@@ -1,5 +1,5 @@
 import { Button, Flex, Text } from "@radix-ui/themes";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import {
   CANVAS_HEIGHT,
   CANVAS_WIDTH,
@@ -27,12 +27,33 @@ type SymbolPointsSaveResult = {
   steps: Record<string, { status?: string }>;
 };
 
+/** Live picker state for hosts that render their own tools (Leo). */
+export type SymbolPickerMeta = {
+  count: number;
+  showMesh: boolean;
+  showPoints: boolean;
+  saving: boolean;
+};
+
+export type SymbolPointPickerHandle = {
+  randomize: () => void;
+  undo: () => void;
+  clear: () => void;
+  toggleMesh: () => void;
+  togglePoints: () => void;
+  /** Resolves true when the 12 points were saved. */
+  save: () => Promise<boolean>;
+};
+
 type SymbolPointPickerProps = {
   cardId: string;
   foregroundVideo: string;
   meshJsonPath: string;
   onSaved: (flowState: SymbolPointsSaveResult) => void;
   onError: (message: string) => void;
+  /** Stage only — no copy or buttons; the host drives it through the ref handle. */
+  embedded?: boolean;
+  onMeta?: (meta: SymbolPickerMeta) => void;
 };
 
 function canvasPointFromEvent(
@@ -48,15 +69,19 @@ function canvasPointFromEvent(
   };
 }
 
-export function SymbolPointPicker({
+export const SymbolPointPicker = forwardRef<SymbolPointPickerHandle, SymbolPointPickerProps>(
+function SymbolPointPicker({
   cardId,
   foregroundVideo,
   meshJsonPath,
   onSaved,
   onError,
-}: SymbolPointPickerProps) {
+  embedded = false,
+  onMeta,
+}, ref) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const timeRef = useRef(0);
   const meshRef = useRef<TrackedMesh | null>(null);
   const [points, setPoints] = useState<SymbolPoint[]>([]);
   const [mesh, setMesh] = useState<TrackedMesh | null>(null);
@@ -67,7 +92,13 @@ export function SymbolPointPicker({
   const [reloadToken, setReloadToken] = useState(0);
   const [meshTime, setMeshTime] = useState(0);
 
+  // Hosts pass inline callbacks; keep them out of loadData's deps or every parent
+  // render reloads the mesh and re-seeds (wiping cleared / hand-placed points).
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+
   const loadData = useCallback(async () => {
+    const onError = (message: string) => onErrorRef.current(message);
     setLoading(true);
     onError("");
     try {
@@ -112,7 +143,7 @@ export function SymbolPointPicker({
     } finally {
       setLoading(false);
     }
-  }, [cardId, meshJsonPath, onError]);
+  }, [cardId, meshJsonPath]);
 
   useEffect(() => {
     void loadData();
@@ -156,10 +187,24 @@ export function SymbolPointPicker({
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
-    const onTimeUpdate = () => setMeshTime(video.currentTime);
+    const onTimeUpdate = () => {
+      timeRef.current = video.currentTime;
+      setMeshTime(video.currentTime);
+    };
     video.addEventListener("timeupdate", onTimeUpdate);
     return () => video.removeEventListener("timeupdate", onTimeUpdate);
   }, [mesh]);
+
+  // Swapping the clip (e.g. the swimwear peek) restarts it; resume at the same point so the mesh stays in step.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    const resume = () => {
+      video.currentTime = timeRef.current;
+    };
+    video.addEventListener("loadedmetadata", resume);
+    return () => video.removeEventListener("loadedmetadata", resume);
+  }, [foregroundVideo]);
 
   function handleCanvasClick(event: React.MouseEvent<HTMLCanvasElement>) {
     if (points.length >= SYMBOL_POINT_COUNT) return;
@@ -193,8 +238,11 @@ export function SymbolPointPicker({
     setPoints(generated);
   }
 
-  async function handleSave() {
-    if (points.length !== SYMBOL_POINT_COUNT) return;
+  async function handleSave(): Promise<boolean> {
+    if (points.length !== SYMBOL_POINT_COUNT) {
+      onError(`Place all ${SYMBOL_POINT_COUNT} points first (${points.length}/${SYMBOL_POINT_COUNT}).`);
+      return false;
+    }
     setSaving(true);
     onError("");
     try {
@@ -206,12 +254,53 @@ export function SymbolPointPicker({
         },
       );
       onSaved(data);
+      return true;
     } catch (caught) {
       onError(caught instanceof Error ? caught.message : String(caught));
+      return false;
     } finally {
       setSaving(false);
     }
   }
+
+  useImperativeHandle(ref, () => ({
+    randomize: handleGenerateRandom,
+    undo: () => setPoints((current) => current.slice(0, -1)),
+    clear: () => setPoints([]),
+    toggleMesh: () => setShowMesh((current) => !current),
+    togglePoints: () => setShowPoints((current) => !current),
+    save: handleSave,
+  }));
+
+  const onMetaRef = useRef(onMeta);
+  onMetaRef.current = onMeta;
+  useEffect(() => {
+    onMetaRef.current?.({ count: points.length, showMesh, showPoints, saving });
+  }, [points.length, showMesh, showPoints, saving]);
+
+  const stage = (
+    <div className="symbol-picker-stage">
+      <video
+        ref={videoRef}
+        className="symbol-picker-video"
+        src={foregroundVideo}
+        muted
+        playsInline
+        loop
+        autoPlay
+      />
+      <canvas
+        ref={canvasRef}
+        className="symbol-picker-canvas"
+        width={CANVAS_WIDTH}
+        height={CANVAS_HEIGHT}
+        onClick={handleCanvasClick}
+      />
+    </div>
+  );
+
+  // Embedded hosts show load/mesh errors through onError; keep the stage mounted.
+  if (embedded) return stage;
 
   if (loading) {
     return <Text size="2">Loading mesh…</Text>;
@@ -233,24 +322,7 @@ export function SymbolPointPicker({
         save. Coordinates stay in mesh UV space at runtime.
       </Text>
 
-      <div className="symbol-picker-stage">
-        <video
-          ref={videoRef}
-          className="symbol-picker-video"
-          src={foregroundVideo}
-          muted
-          playsInline
-          loop
-          autoPlay
-        />
-        <canvas
-          ref={canvasRef}
-          className="symbol-picker-canvas"
-          width={CANVAS_WIDTH}
-          height={CANVAS_HEIGHT}
-          onClick={handleCanvasClick}
-        />
-      </div>
+      {stage}
 
       <Flex gap="2" wrap="wrap">
         <Button type="button" onClick={handleGenerateRandom}>
@@ -298,4 +370,4 @@ export function SymbolPointPicker({
       </Flex>
     </Flex>
   );
-}
+});

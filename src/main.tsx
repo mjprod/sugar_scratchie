@@ -19,6 +19,7 @@ import { VideoFlowHubPage } from "./videoFlow/VideoFlowHubPage";
 import { LiteFlowPage } from "./videoFlow/lite/LiteFlowPage";
 import { VideoFlowRunPage } from "./videoFlow/VideoFlowRunPage";
 import { SugarDressPage } from "./sugarDress/SugarDressPage";
+import { LeoUiPage } from "./leoUi/LeoUiPage";
 import "@radix-ui/themes/styles.css";
 import "./styles.css";
 
@@ -75,6 +76,7 @@ const GatedVideoFlowRunPage = withOperatorGate(VideoFlowRunPage);
 const GatedVideoFlowLitePage = withOperatorGate(LiteFlowPage);
 const GatedVideoFlowHubPage = withOperatorGate(VideoFlowHubPage);
 const GatedSugarDressPage = withOperatorGate(SugarDressPage);
+const GatedLeoUiPage = withOperatorGate(LeoUiPage);
 const DashboardPlayerGame = lazy(() =>
   import("./dashGame/DashboardPlayerGame").then((m) => ({
     default: m.DashboardPlayerGame,
@@ -129,6 +131,7 @@ function pickApp(pathname: string) {
   if (path === "/dashboard") return RedirectHome;
   if (path === "/photo-scratch") return PhotoScratchTest;
   if (path === "/video-transition") return VideoTransitionPlaygroundRoute;
+  if (path === "/leo-ui" || path === "/backend-leo-ui") return GatedLeoUiPage;
   if (path === "/game") return GamePage;
   return HomePage;
 }
@@ -180,7 +183,11 @@ function App() {
 
   const Page = pickApp(location.path);
   const path = normalizePath(location.path);
-  const bare = path === "/dashboard/video-flow/dress" || path === "/dress";
+  const bare =
+    path === "/dashboard/video-flow/dress" ||
+    path === "/dress" ||
+    path === "/leo-ui" ||
+    path === "/backend-leo-ui";
   const page = <Page key={`${path}${location.search}`} />;
   if (bare) return page;
   return (

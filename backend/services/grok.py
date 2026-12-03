@@ -19,6 +19,8 @@ POLL_PATH = "/v1/videos/{request_id}"
 CHAT_PATH = "/v1/chat/completions"
 IMAGE_GENERATIONS_PATH = "/v1/images/generations"
 IMAGE_EDITS_PATH = "/v1/images/edits"
+# ffprobe can hang on a clip still being written; never let it block a request forever.
+PROBE_TIMEOUT_S = 20
 
 # Card framing from public/guides/influencer-position.png.
 # Head stays under the top band; body is centered; crop ends around mid-thigh.
@@ -346,8 +348,11 @@ def chosen_image_model(model: str | None = None) -> str:
     return chosen or image_generation_model()
 
 
-def run_media_command(cmd: list[str]) -> bytes:
-    result = subprocess.run(cmd, check=False, capture_output=True)
+def run_media_command(cmd: list[str], timeout: float | None = None) -> bytes:
+    try:
+        result = subprocess.run(cmd, check=False, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"{cmd[0]} timed out after {timeout}s") from exc
     if result.returncode != 0:
         raise RuntimeError(f"{cmd[0]} failed:\n{result.stderr.decode(errors='replace')}")
     return result.stdout
@@ -390,7 +395,8 @@ def probe_video(path: Path) -> dict[str, int | float | str]:
             "-of",
             "json",
             str(path),
-        ]
+        ],
+        timeout=PROBE_TIMEOUT_S,
     )
     info = json.loads(out)
     stream = info["streams"][0]

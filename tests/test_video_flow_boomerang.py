@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import uuid
@@ -156,7 +157,7 @@ def test_boomerang_before_create_card_gates_publish(card_id):
 
     forward = 2 * FPS
     assert flow["boomerang"]["frames_after"] == 2 * forward - 1
-    assert flow["boomerang"]["mesh_mirrored"] is False
+    assert flow["boomerang"]["mesh_cleared"] is False
     assert flow["steps"]["boomerang"]["status"] == "review"
     assert flow["steps"]["card"]["status"] == "locked"
     assert "card" not in read_state(work)["approved"]
@@ -182,9 +183,9 @@ def test_boomerang_backfill_keeps_later_steps(card_id):
         "dress",
         "boomerang",
         "card",
+        "compress",
         "mesh",
         "symbols",
-        "compress",
     ]
 
 
@@ -230,22 +231,23 @@ def test_boomerang_apply_and_undo(card_id, published_card):
     work = published_card["work"]
     cards_dir = published_card["cards_dir"]
     mesh = published_card["mesh"]
-    original_mesh = published_card["original_mesh"]
 
     flow = video_flow.apply_boomerang_step(card_id, card_label="Test", seconds=2)
 
     forward = 2 * FPS
     assert flow["boomerang"]["frames_after"] == 2 * forward - 1
-    assert flow["boomerang"]["mesh_mirrored"] is True
+    assert flow["boomerang"]["mesh_cleared"] is True
     assert probe_video_timing(cards_dir / card_id / "foreground.mp4")["frames"] == 2 * forward - 1
-    mirrored = json.loads(mesh.read_text())
-    assert len(mirrored["frames"]) == 2 * forward - 1
-    assert mirrored["frames"][-1]["verts"] == mirrored["frames"][0]["verts"]
-    assert mirrored["symbolPoints"] == original_mesh["symbolPoints"]
-    candidate = json.loads(video_flow.mesh_candidate_path(work, "blend").read_text())
-    assert len(candidate["frames"]) == 2 * forward - 1
     approved = read_state(work)["approved"]
-    assert "symbols" in approved and "compress" not in approved
+    # Compress is invalidated, so the stale mesh (file, candidates, timing) goes with it
+    # and the next run must re-track the new delivery clip.
+    assert "compress" not in approved
+    assert "mesh" not in approved
+    assert "symbols" not in approved
+    assert "card" in approved
+    assert not mesh.exists()
+    assert not video_flow.mesh_candidate_path(work, "blend").exists()
+    assert "mesh" not in video_flow.read_timings(work)["steps"]
 
     # Re-running starts from the originals instead of stacking boomerangs.
     video_flow.apply_boomerang_step(card_id, card_label="Test", seconds=1)
@@ -255,7 +257,7 @@ def test_boomerang_apply_and_undo(card_id, published_card):
 
     assert flow["boomerang"] is None
     assert probe_video_timing(cards_dir / card_id / "background.mp4")["frames"] == SOURCE_SECONDS * FPS
-    assert json.loads(mesh.read_text())["frames"] == original_mesh["frames"]
+    assert not mesh.exists()
     assert not (work / "background-pre-boomerang.mp4").exists()
     assert not (work / "mesh-pre-boomerang.json").exists()
 
@@ -355,3 +357,31 @@ def test_existing_boomerang_cut_survives_flow_state(card_id):
     assert flow["boomerang"]["frames_after"] == 2 * forward - 1
     assert flow["steps"]["boomerang"]["status"] == "review"
     assert flow["steps"]["card"]["status"] == "locked"
+
+
+def test_state_poll_does_not_review_partial_clip(card_id):
+    """probe_videos=False must not promote a half-written mp4 to review."""
+    work = work_dir(card_id)
+    (work / "background-raw.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42")  # no moov yet
+    write_state(work, {"approved": ["picture"]})
+
+    flow = video_flow.flow_state(card_id, probe_videos=False)
+
+    assert flow["steps"]["background"]["status"] == "ready"
+    assert flow["steps"]["background"]["artifacts"] == []
+
+
+@needs_ffmpeg
+def test_video_looks_playable_without_ffprobe(tmp_path):
+    clip = tmp_path / "clip.mp4"
+    _make_clip(clip)
+    assert not video_flow.video_looks_playable(clip)  # still settling
+
+    old = clip.stat().st_mtime - 10
+    os.utime(clip, (old, old))
+    assert video_flow.video_looks_playable(clip)
+
+    truncated = tmp_path / "truncated.mp4"
+    truncated.write_bytes(clip.read_bytes()[: clip.stat().st_size // 2])
+    os.utime(truncated, (old, old))
+    assert not video_flow.video_looks_playable(truncated)

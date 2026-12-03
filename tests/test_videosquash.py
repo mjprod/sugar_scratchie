@@ -242,6 +242,41 @@ def test_failed_job_raises(monkeypatch, tmp_path: Path):
         videosquash.encode_files([clip], tmp_path / "out")
 
 
+def test_transient_poll_timeout_retries_and_succeeds(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("VIDEOSQUASH_URL", "https://videosquash.mxjprod.work")
+    monkeypatch.setenv("VIDEOSQUASH_TOKEN", "secret-token")
+    monkeypatch.setattr(videosquash, "TOKEN_FILE", tmp_path / "absent-token")
+    monkeypatch.setattr(videosquash, "GET_RETRY_BACKOFF_S", 0.0)
+    monkeypatch.setattr(videosquash, "POLL_INTERVAL_S", 0.0)
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"video")
+
+    polls = {"count": 0}
+
+    def urlopen(req, timeout=0):
+        del timeout
+        if req.full_url.endswith("/convert"):
+            return _Resp(
+                json.dumps({"jobs": [{"id": "job-1", "status": "queued"}]}).encode()
+            )
+        if req.full_url.endswith("/jobs/job-1"):
+            polls["count"] += 1
+            if polls["count"] <= 2:
+                raise urllib.error.URLError(TimeoutError("[Errno 60] Operation timed out"))
+            return _Resp(json.dumps({"id": "job-1", "status": "succeeded"}).encode())
+        if req.full_url.endswith("/download/hd"):
+            return _Resp(b"hd-bytes", content_type="video/mp4")
+        if req.full_url.endswith("/download/sd"):
+            return _Resp(b"sd-bytes", content_type="video/mp4")
+        raise AssertionError(f"unexpected url: {req.full_url}")
+
+    monkeypatch.setattr(videosquash, "_open", urlopen)
+    encoded = videosquash.encode_files([clip], tmp_path / "out")
+    assert polls["count"] == 3
+    assert Path(encoded[0]["hd"]).read_bytes() == b"hd-bytes"
+    assert Path(encoded[0]["sd"]).read_bytes() == b"sd-bytes"
+
+
 @needs_ffmpeg
 def test_install_places_sd_and_hd_on_the_card(tmp_path: Path):
     card = tmp_path / "card"

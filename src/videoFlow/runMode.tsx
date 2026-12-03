@@ -169,7 +169,7 @@ type BoomerangReport = {
   frames_before?: number;
   frames_after?: number;
   duration_after?: number;
-  mesh_mirrored?: boolean;
+  mesh_cleared?: boolean;
   applied_at?: number;
   skipped?: boolean;
 };
@@ -473,7 +473,7 @@ function BoomerangPanel({
         <Text color="gray" size="2">
           Boomerang: first {(report.forward_frames / report.fps).toFixed(1)}s forward + reverse,{" "}
           {report.duration_after.toFixed(1)}s total ({report.frames_after} frames)
-          {report.mesh_mirrored ? ", mesh mirrored" : ""}.
+          {report.mesh_cleared ? ". Mesh was cleared — run Generate mesh again" : ""}.
           {cardApproved
             ? " Published clips were replaced."
             : " Continue when the loop looks right."}
@@ -2908,7 +2908,7 @@ export function RunMode(props: RunModeProps) {
   const meshStepApproved = flowState?.steps.mesh?.status === "approved";
   const meshInReview = flowState?.steps.mesh?.status === "review";
   // Only pin while the user still needs to pick a tracker. After approve, let
-  // the pipeline advance to Place symbols / Compress.
+  // the pipeline advance to Finalize / Place symbols.
   const meshComparePin = meshInReview && meshCompareCount >= 1;
 
   const [meshFocusOverride, setMeshFocusOverride] = useState(false);
@@ -3053,6 +3053,23 @@ export function RunMode(props: RunModeProps) {
       setActiveNode(stepToNodeMap.mesh);
     }
   }, [failedStep, shouldPinMesh, stepToNodeMap]);
+
+  // Mesh just became approved (job auto-approve or tracker pick): leave the mesh
+  // panel for Place symbols. Only on a live transition, so reopening an approved
+  // card or revisiting the mesh node doesn't bounce.
+  const prevMeshStatusRef = useRef({ card: "", status: "" });
+  useEffect(() => {
+    const card = cardId.trim();
+    const status = flowState?.steps.mesh?.status ?? "";
+    const prev = prevMeshStatusRef.current;
+    prevMeshStatusRef.current = { card, status };
+    if (prev.card !== card || !prev.status || status !== "approved" || prev.status === status) return;
+    const meshNode = stepToNodeMap.mesh;
+    const symbolsNode = stepToNodeMap.symbols;
+    if (!meshNode || !symbolsNode || flowState?.steps.symbols?.status !== "ready") return;
+    setMeshFocusOverride(true);
+    setActiveNode((current) => (current === meshNode ? symbolsNode : current));
+  }, [flowState, cardId, stepToNodeMap]);
 
   useEffect(() => {
     if (!staleRunningStep || !stepJob) return;
@@ -4345,8 +4362,9 @@ export function RunMode(props: RunModeProps) {
             flowState?.steps.mesh?.status !== "approved" ? (
               <Callout.Root color="blue">
                 <Callout.Text>
-                  Choose <strong>All (compare &amp; pick)</strong>, then generate the mesh — it
-                  usually takes several minutes and logs will appear here.
+                  Generate the mesh with the tracker selected above (<strong>Blend</strong> by
+                  default; choose <strong>All (compare &amp; pick)</strong> to compare) — it usually
+                  takes several minutes and logs will appear here.
                 </Callout.Text>
                 <Flex mt="3">
                   <Button

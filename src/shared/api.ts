@@ -64,10 +64,22 @@ export async function uploadFile(file: File): Promise<UploadedFileInfo> {
   return response.json() as Promise<UploadedFileInfo>;
 }
 
+/** AbortSignal.timeout with AbortController fallback for older runtimes. */
+function abortTimeout(ms: number): AbortSignal {
+  if (typeof AbortSignal.timeout === "function") {
+    return AbortSignal.timeout(ms);
+  }
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), ms);
+  return controller.signal;
+}
+
 export async function fetchOperatorSession(): Promise<boolean> {
   const response = await fetch("/api/auth/operator/session", {
     credentials: "include",
     headers: dashboardAuthHeaders(),
+    // Dead/hung API must not leave the dashboard on "Checking operator access…" forever.
+    signal: abortTimeout(8_000),
   });
   return response.ok;
 }

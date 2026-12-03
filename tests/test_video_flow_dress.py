@@ -119,3 +119,25 @@ def test_import_dress_happy_path_moves_to_review_and_resets_downstream(
     assert result["steps"]["card"]["status"] == "locked"
     assert result["steps"]["mesh"]["status"] == "locked"
     assert result["steps"]["compress"]["status"] == "locked"
+
+
+def test_dress_reference_change_forces_a_new_outfit_clip(tmp_path):
+    from backend.services.video_flow import dress_reference_changed
+
+    import os
+
+    clip = tmp_path / "foreground-dressed.mp4"
+    clip.write_bytes(b"clip")
+    old_ref = tmp_path / "old.png"
+    old_ref.write_bytes(b"png")
+    os.utime(old_ref, (clip.stat().st_mtime - 60,) * 2)
+    new_ref = tmp_path / "new.png"
+    new_ref.write_bytes(b"png")
+    os.utime(new_ref, (clip.stat().st_mtime + 60,) * 2)
+    # No record (clip made before this change): fall back to file times.
+    assert dress_reference_changed(tmp_path, str(old_ref)) is False
+    assert dress_reference_changed(tmp_path, str(new_ref)) is True
+
+    (tmp_path / "dress-reference.txt").write_text("uploads/a.png", encoding="utf-8")
+    assert dress_reference_changed(tmp_path, "uploads/a.png") is False
+    assert dress_reference_changed(tmp_path, "uploads/b.png") is True

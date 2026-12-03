@@ -9,12 +9,18 @@ type Props = {
 };
 
 /**
- * Gates /dashboard/* behind an operator cookie (or optional VITE_DASHBOARD_TOKEN).
+ * Gates operator tools behind an operator cookie (or optional VITE_DASHBOARD_TOKEN).
  * Login lives at /dashboard/login and is not wrapped.
+ * Full-screen shells skip the dashboard nav.
  */
-function isCanvasRoute() {
+function skipsOperatorFrame() {
   const path = window.location.pathname.replace(/\/+$/, "") || "/";
-  return path === "/dress" || path === "/dashboard/video-flow/dress";
+  return (
+    path === "/dress" ||
+    path === "/dashboard/video-flow/dress" ||
+    path === "/leo-ui" ||
+    path === "/backend-leo-ui"
+  );
 }
 
 export function OperatorGate({ children }: Props) {
@@ -36,6 +42,7 @@ export function OperatorGate({ children }: Props) {
         window.dispatchEvent(new PopStateEvent("popstate"));
       })
       .catch(() => {
+        // Timeout / network / dead API — send to login instead of spinning forever.
         if (cancelled) return;
         setState("denied");
         const next = `${window.location.pathname}${window.location.search}`;
@@ -49,7 +56,7 @@ export function OperatorGate({ children }: Props) {
   }, []);
 
   if (state === "ok") {
-    if (isCanvasRoute()) return children;
+    if (skipsOperatorFrame()) return children;
     return <OperatorFrame>{children}</OperatorFrame>;
   }
 
