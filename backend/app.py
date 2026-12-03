@@ -139,6 +139,7 @@ from backend.themes_store import (
     delete_theme,
     delete_theme_bgm,
     delete_theme_intro,
+    delete_theme_poster,
     ensure_themes_bootstrapped,
     find_default_bgm,
     list_themes,
@@ -148,6 +149,7 @@ from backend.themes_store import (
     upload_theme_bgm,
     upload_theme_bubble,
     upload_theme_intro,
+    upload_theme_poster,
 )
 from backend.generation_models_store import (
     CheckProviderModelRequest,
@@ -1794,6 +1796,25 @@ def remove_theme(
 ) -> dict:
     delete_theme(db, THEMES_DIR, theme_id)
     return {"ok": True, "id": theme_id}
+
+
+@app.post("/api/themes/{theme_id}/poster")
+async def post_theme_poster(
+    theme_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+) -> dict:
+    theme = await upload_theme_poster(db, THEMES_DIR, theme_id, file, lotties_dir=LOTTIES_DIR)
+    return theme.dict()
+
+
+@app.delete("/api/themes/{theme_id}/poster")
+def remove_theme_poster(
+    theme_id: str,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    theme = delete_theme_poster(db, THEMES_DIR, theme_id, lotties_dir=LOTTIES_DIR)
+    return theme.dict()
 
 
 @app.post("/api/themes/{theme_id}/intro")

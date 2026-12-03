@@ -23,14 +23,17 @@ import {
 import {
     buildBodySymbols,
     buildTopSymbols,
+    clearInProgressSequence,
     clickColorSequence,
     EMPTY_COLOR_SEQUENCE,
     loadSymbolTypes,
     lostColorSets,
     outcomeForColorSets,
     photoHuntSymbolCount,
+    popEntireColorSet,
     SYMBOL_TYPE_COUNT,
     tripleBubbleColors,
+    unclickColorSet,
     type ColorSequence,
     type MatchGameOutcome,
 } from "./game/matchGame";
@@ -122,7 +125,7 @@ const IDLE_SWAY_PERIOD_MS = 4200;
 const IDLE_SWAY_EASE = 0.04;
 // Softly ease girl cam toward lock (center) / unlock — no hard snap.
 const GIRL_CAM_EASE = 0.085;
-// Room blur/zoom ease slower than girl lock; keep blur subtle.
+// Room blur eases slower than the girl lock; keep blur subtle.
 const BG_FX_EASE = 0.035;
 const BG_BLUR_PX = 7;
 const BG_BRIGHTNESS_DIM = 0.8;
@@ -603,6 +606,8 @@ export function PhotoScratchTest() {
   // Tap sounds: right taps climb the scale, wrong taps pick an ouch at random.
   const bubbleSoundBankRef = useRef<BubbleSoundBank>(EMPTY_BUBBLE_SOUND_BANK);
   const tapStepRef = useRef(0);
+  /** Consecutive finished sets without a wrong tap — drives combo moan / burst. */
+  const comboStreakRef = useRef(0);
   const lastRightSoundRef = useRef<string | null>(null);
   const lastWrongSoundRef = useRef<string | null>(null);
   const claimedRef = useRef(false);
@@ -852,6 +857,7 @@ export function PhotoScratchTest() {
     poppedBubblesRef.current = blankBubbles;
     setPoppedBubbles(blankBubbles);
     tapStepRef.current = 0;
+    comboStreakRef.current = 0;
     lastRightSoundRef.current = null;
     lastWrongSoundRef.current = null;
     setTopSymbols(buildTopSymbols("photo"));
@@ -1857,27 +1863,67 @@ export function PhotoScratchTest() {
     playBubbleSound(src);
   }
 
-  /** A wrong tap plays the pop error, then the bubble is gone and its set is lost. */
-  function popBubble(index: number) {
-    const popped = poppedBubblesRef.current.slice();
-    popped[index] = true;
+  /**
+   * Wrong color while a same-color set is in play (or tapping a lost set):
+   * - First miss: one error pop + ouch, combo streak restarts, in-progress taps clear.
+   * - Leftover bubbles of that lost color: remove silently (no second error).
+   */
+  function penalizeWrongTap(index: number, typeId: number) {
+    const body = sessionSymbolsRef.current;
+    const sequence = colorSequenceRef.current;
+    const alreadyLost = lostColorSets(
+      body,
+      matchBubbleColorsRef.current,
+      poppedBubblesRef.current,
+      sequence.done,
+    ).has(typeId);
+
+    if (alreadyLost) {
+      const popped = poppedBubblesRef.current.slice();
+      popped[index] = true;
+      poppedBubblesRef.current = popped;
+      setPoppedBubbles(popped);
+      tryResolveGameRef.current();
+      return;
+    }
+
+    const popped = popEntireColorSet(body, poppedBubblesRef.current, typeId);
     poppedBubblesRef.current = popped;
     setPoppedBubbles(popped);
+
+    if (
+      sequence.typeId !== null &&
+      sequence.typeId !== typeId &&
+      !sequence.done.includes(sequence.typeId)
+    ) {
+      const clicked = unclickColorSet(
+        body,
+        clickedBubblesRef.current,
+        sequence.typeId,
+      );
+      clickedBubblesRef.current = clicked;
+      setClickedBubbles(clicked);
+    }
+
+    const cleared = clearInProgressSequence(sequence);
+    colorSequenceRef.current = cleared;
+    setColorSequence(cleared);
+
     showPopError(index);
     playWrongTapSound();
-    // Losing the last open set can end the round.
+    comboStreakRef.current = 0;
     tryResolveGameRef.current();
   }
 
-  /** Plays on top of the last tap of a set: 2nd set combo, 3rd nice combo, 4th on ultra. */
-  function playComboSoundForSet(setsDone: number) {
-    const burstSrc = comboBurstSrc(setsDone);
+  /** Plays on top of the last tap of a set: streak 2 = combo, 3 = nice, 4+ = ultra. */
+  function playComboSoundForSet(streak: number) {
+    const burstSrc = comboBurstSrc(streak);
     // The full-stage burst is motion. The note still plays.
     if (burstSrc && !prefersReducedMotion()) {
       setComboBurst((current) => ({ src: burstSrc, token: (current?.token ?? 0) + 1 }));
     }
     if (!soundEnabledRef.current) return;
-    const src = comboSound(bubbleSoundBankRef.current, setsDone);
+    const src = comboSound(bubbleSoundBankRef.current, streak);
     if (src) playBubbleSound(src);
   }
 
@@ -1894,12 +1940,13 @@ export function PhotoScratchTest() {
       poppedBubblesRef.current,
       sequence.done,
     );
+    // Combo / sequence needs the same color: any other color in play is wrong.
     const wrong =
       lostSets.has(typeId) ||
       sequence.done.includes(typeId) ||
       (sequence.typeId !== null && sequence.typeId !== typeId);
     if (wrong) {
-      popBubble(index);
+      penalizeWrongTap(index, typeId);
       return;
     }
     const next = clickColorSequence(
@@ -1909,7 +1956,7 @@ export function PhotoScratchTest() {
       index,
     );
     if (!next) {
-      popBubble(index);
+      penalizeWrongTap(index, typeId);
       return;
     }
     const clicked = clickedBubblesRef.current.slice();
@@ -1921,7 +1968,8 @@ export function PhotoScratchTest() {
     setColorSequence(next);
     playRightTapSound();
     if (completed) {
-      playComboSoundForSet(next.done.length);
+      comboStreakRef.current += 1;
+      playComboSoundForSet(comboStreakRef.current);
       tryResolveGameRef.current();
     }
   }

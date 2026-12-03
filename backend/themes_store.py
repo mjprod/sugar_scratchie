@@ -41,6 +41,10 @@ _THEME_COLOR_COLUMNS = {
 THEME_ID_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
 INTRO_EXTENSIONS = {".mp4", ".webm"}
 BGM_EXTENSIONS = {".mp3"}
+# Background photo for a theme. Independent of any intro clip.
+THEME_POSTER_STEM = "poster"
+# 2× the 390×672 stage on the long side.
+THEME_POSTER_MAX_PX = 1344
 # Under /themes/ so the player media proxy (already used for intros) can load it.
 DEFAULT_BGM_REL = "themes/_default/bgm.mp3"
 
@@ -61,6 +65,8 @@ class ThemeInfo(BaseModel):
     # One-time intro clip played in-game before the player's first scratch on
     # any motion card that belongs to this theme.
     intro: str | None = None
+    # Background photo for this theme. Not a frame of the intro clip.
+    poster: str | None = None
     # Optional loop that replaces the game-wide default while this theme's card is on stage.
     bgm: str | None = None
     cardOverlayColorStart: str | None = None
@@ -134,6 +140,17 @@ def find_theme_bgm(themes_dir: Path, theme_id: str) -> str | None:
     if not candidate.is_file():
         return None
     return versioned_public_url(candidate, f"themes/{theme_id}/bgm.mp3")
+
+
+def find_theme_poster(themes_dir: Path, theme_id: str) -> str | None:
+    theme_dir = themes_dir / theme_id
+    if not theme_dir.is_dir():
+        return None
+    for ext in (".webp", ".jpg", ".jpeg", ".png"):
+        candidate = theme_dir / f"{THEME_POSTER_STEM}{ext}"
+        if candidate.is_file():
+            return versioned_public_url(candidate, f"themes/{theme_id}/{THEME_POSTER_STEM}{ext}")
+    return None
 
 
 def find_theme_intro(themes_dir: Path, theme_id: str) -> str | None:
@@ -213,6 +230,7 @@ def _row_to_info(
         sort_order=row.sort_order,
         created_at=_created_at_unix(row.created_at),
         intro=find_theme_intro(themes_dir, row.id),
+        poster=find_theme_poster(themes_dir, row.id),
         bgm=find_theme_bgm(themes_dir, row.id),
         cardOverlayColorStart=row.card_overlay_color_start,
         cardOverlayColorEnd=row.card_overlay_color_end,
@@ -479,6 +497,48 @@ def reorder_themes(
     db.flush()
     catalog = _bubble_catalog(db, lotties_dir)
     return [_row_to_info(row, themes_dir, catalog=catalog) for row in ordered]
+
+
+async def upload_theme_poster(
+    db: Session,
+    themes_dir: Path,
+    theme_id: str,
+    upload: UploadFile,
+    *,
+    lotties_dir: Path | None = None,
+) -> ThemeInfo:
+    from backend.models_store import AVATAR_EXTENSIONS, write_optimized_still
+
+    theme = get_theme(db, themes_dir, theme_id)
+    original = Path(upload.filename or "").name
+    ext = Path(original).suffix.lower()
+    if ext not in AVATAR_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Poster must be JPG, PNG, or WebP")
+    data = await upload.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="Uploaded poster is empty")
+    write_optimized_still(themes_dir / theme.id, THEME_POSTER_STEM, data, THEME_POSTER_MAX_PX)
+    return get_theme(db, themes_dir, theme.id, lotties_dir=lotties_dir)
+
+
+def delete_theme_poster(
+    db: Session,
+    themes_dir: Path,
+    theme_id: str,
+    *,
+    lotties_dir: Path | None = None,
+) -> ThemeInfo:
+    theme = get_theme(db, themes_dir, theme_id)
+    theme_dir = themes_dir / theme.id
+    removed = False
+    for ext in (".webp", ".jpg", ".jpeg", ".png"):
+        path = theme_dir / f"{THEME_POSTER_STEM}{ext}"
+        if path.is_file():
+            path.unlink()
+            removed = True
+    if not removed:
+        raise HTTPException(status_code=404, detail=f"Background photo not found for theme: {theme.id}")
+    return get_theme(db, themes_dir, theme.id, lotties_dir=lotties_dir)
 
 
 async def upload_theme_intro(

@@ -200,6 +200,7 @@ export function photoHuntSymbolCount(pointCount: number): number {
 
 /** A photo symbol is placed once, twice, or three times. Three share one color. */
 export const PHOTO_SYMBOL_REPEAT_MAX = 3;
+/** Only these bubble arts exist — never assign more triples than this or colors collide. */
 export const COLOR_BUBBLE_SLOTS = ["blue", "green", "pink", "orange"] as const;
 
 function shuffleIds(ids: number[]): number[] {
@@ -209,6 +210,25 @@ function shuffleIds(ids: number[]): number[] {
     const swap = next[i]!;
     next[i] = next[j]!;
     next[j] = swap;
+  }
+  return next;
+}
+
+/**
+ * At most one triple per bubble color. Extra 3s become a 2 + 1 so "tap the same
+ * color" never points at two different sets that share a wrapped palette slot.
+ */
+function limitTripleGroups(
+  sizes: number[],
+  maxTriples: number = COLOR_BUBBLE_SLOTS.length,
+): number[] {
+  const next = sizes.slice();
+  let triples = next.filter((size) => size === PHOTO_SYMBOL_REPEAT_MAX).length;
+  for (let i = 0; i < next.length && triples > maxTriples; i += 1) {
+    if (next[i] !== PHOTO_SYMBOL_REPEAT_MAX) continue;
+    next[i] = 2;
+    next.push(1);
+    triples -= 1;
   }
   return next;
 }
@@ -228,12 +248,30 @@ function partitionPhotoRepeats(count: number, typeCount: number): number[] {
       const pick = roll < 0.4 ? 1 : roll < 0.7 ? 2 : 3;
       size = Math.min(maxSize, Math.max(minSize, pick));
     }
+    const triplesSoFar = sizes.filter((s) => s === PHOTO_SYMBOL_REPEAT_MAX).length;
+    if (size === PHOTO_SYMBOL_REPEAT_MAX && triplesSoFar >= COLOR_BUBBLE_SLOTS.length) {
+      size = Math.min(2, maxSize);
+      if (size < minSize) size = minSize;
+    }
     sizes.push(size);
     left -= size;
   }
   while (left > 0) {
     const at = sizes.findIndex((size) => size < PHOTO_SYMBOL_REPEAT_MAX);
     if (at === -1) break;
+    const triplesSoFar = sizes.filter((s) => s === PHOTO_SYMBOL_REPEAT_MAX).length;
+    if (
+      sizes[at] === 2 &&
+      triplesSoFar >= COLOR_BUBBLE_SLOTS.length
+    ) {
+      const other = sizes.findIndex(
+        (size, i) => i !== at && size < 2,
+      );
+      if (other === -1) break;
+      sizes[other] = sizes[other]! + 1;
+      left -= 1;
+      continue;
+    }
     sizes[at] = sizes[at]! + 1;
     left -= 1;
   }
@@ -245,7 +283,7 @@ function partitionPhotoRepeats(count: number, typeCount: number): number[] {
     sizes[at] = sizes[at]! + 1;
     left -= 1;
   }
-  return sizes;
+  return limitTripleGroups(sizes);
 }
 
 /** Photo body: each symbol appears 1–3 times. Motion stays a free roll. */
@@ -265,7 +303,7 @@ export function buildPhotoBodySymbols(
 
 /**
  * Symbol types that appear exactly three times, in the order their first
- * copy sits on the body. Each gets the next color, then the palette wraps.
+ * copy sits on the body. Each gets a unique bubble color (no palette wrap).
  */
 export function tripleBubbleColors(body: readonly number[]): Map<number, string> {
   const counts = new Map<number, number>();
@@ -279,13 +317,14 @@ export function tripleBubbleColors(body: readonly number[]): Map<number, string>
     .sort((a, b) => (firstAt.get(a[0]) ?? 0) - (firstAt.get(b[0]) ?? 0));
   const colors = new Map<number, string>();
   triples.forEach(([typeId], index) => {
-    colors.set(typeId, COLOR_BUBBLE_SLOTS[index % COLOR_BUBBLE_SLOTS.length]!);
+    const slot = COLOR_BUBBLE_SLOTS[index];
+    if (slot) colors.set(typeId, slot);
   });
   return colors;
 }
 
 export type ColorSequence = {
-  /** Symbol type in play, or null when any set may start. Colors can repeat. */
+  /** Symbol type in play, or null when any set may start. One color per set. */
   typeId: number | null;
   /** How many copies of that symbol have been tapped. */
   step: number;
@@ -300,9 +339,9 @@ export const EMPTY_COLOR_SEQUENCE: ColorSequence = {
 };
 
 /**
- * Tap any remaining copy of the symbol in play. A different symbol does not
- * advance, even when it wears the same bubble color. Returns null when the
- * tap does not count. That copy stays in its set.
+ * Tap any remaining copy of the same-color set in play. A different color does
+ * not advance. Returns null when the tap does not count — caller treats that
+ * as a wrong tap. Colors are unique per set (see COLOR_BUBBLE_SLOTS).
  */
 export function clickColorSequence(
   body: readonly number[],
@@ -321,6 +360,41 @@ export function clickColorSequence(
     return { typeId: null, step: 0, done: [...sequence.done, typeId] };
   }
   return { typeId, step, done: sequence.done };
+}
+
+/** Drop in-progress taps; finished sets in `done` stay. */
+export function clearInProgressSequence(sequence: ColorSequence): ColorSequence {
+  if (sequence.typeId === null && sequence.step === 0) return sequence;
+  return { typeId: null, step: 0, done: sequence.done };
+}
+
+/**
+ * Mark every body copy of `typeId` as popped. Used so a wrong-color tap removes
+ * the whole set with a single error pop.
+ */
+export function popEntireColorSet(
+  body: readonly number[],
+  popped: readonly boolean[],
+  typeId: number,
+): boolean[] {
+  const next = popped.slice();
+  body.forEach((id, index) => {
+    if (id === typeId) next[index] = true;
+  });
+  return next;
+}
+
+/** Un-mark clicked copies of an interrupted in-progress set so it can restart. */
+export function unclickColorSet(
+  body: readonly number[],
+  clicked: readonly boolean[],
+  typeId: number,
+): boolean[] {
+  const next = clicked.slice();
+  body.forEach((id, index) => {
+    if (id === typeId) next[index] = false;
+  });
+  return next;
 }
 
 /**

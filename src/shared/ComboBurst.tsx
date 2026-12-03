@@ -2,7 +2,7 @@ import { DotLottieReact } from "@lottiefiles/dotlottie-react";
 import type { DotLottie } from "@lottiefiles/dotlottie-web";
 import { useEffect, useRef, useState } from "react";
 
-/** Finished-set count at which each combo burst starts; the last one holds. */
+/** Streak length (consecutive finished sets) at which each combo burst starts; the last holds. */
 const COMBO_BURSTS: readonly { sets: number; src: string }[] = [
   { sets: 2, src: "/lotties/combo/combo-2x.json" },
   { sets: 3, src: "/lotties/combo/combo-3x.json" },
@@ -23,11 +23,11 @@ function prefersReducedMotion(): boolean {
   );
 }
 
-/** Lottie for finishing the `setsDone`-th set of three; null for the 1st set. */
-export function comboBurstSrc(setsDone: number): string | null {
+/** Lottie for a combo streak of `streak` finished sets in a row; null for streak 1. */
+export function comboBurstSrc(streak: number): string | null {
   let best: { sets: number; src: string } | null = null;
   for (const burst of COMBO_BURSTS) {
-    if (burst.sets <= setsDone && (best === null || burst.sets > best.sets)) best = burst;
+    if (burst.sets <= streak && (best === null || burst.sets > best.sets)) best = burst;
   }
   return best?.src ?? null;
 }
