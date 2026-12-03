@@ -57,8 +57,22 @@ type FinishStep = (typeof FINISH_STEPS)[number];
 
 /** Survives leaving /leo-ui so publish can finish after navigating to Models. */
 const running = new Map<string, Promise<void>>();
+
+type MeshPrefixOpts = {
+  force?: boolean;
+  onState?: (state: LiteFlowState) => void;
+  onStep?: (step: MeshPrefixStep) => void;
+};
+
+type MeshPrefixEntry = {
+  force: boolean;
+  promise: Promise<LiteFlowState>;
+  /** Re-Run asked for force while a plain run was still going — chain it before resolve. */
+  pendingForce?: { fields: LiteDraftInput; opts?: MeshPrefixOpts };
+};
+
 /** In-page mesh prefix (boomerang → card → mesh) — separate from background publish. */
-const meshPrefixRunning = new Map<string, { force: boolean; promise: Promise<LiteFlowState> }>();
+const meshPrefixRunning = new Map<string, MeshPrefixEntry>();
 
 function sleep(ms: number) {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
@@ -160,32 +174,55 @@ async function approveWhenIdle(
 /**
  * Run boomerang → card → compress → mesh so Mask/Symbols use the delivery mesh.
  * Skips steps already approved. Safe to await on the Meshing screen.
+ *
+ * Re-Run (force) while a plain run is in flight upgrades that same promise so Next
+ * and Re-Run both wait for the forced mesh — otherwise Next opens Approve Mesh on
+ * the lattice the force job is about to delete.
  */
 export async function runThroughMesh(
   cardId: string,
   fields: LiteDraftInput,
-  opts?: {
-    force?: boolean;
-    onState?: (state: LiteFlowState) => void;
-    onStep?: (step: MeshPrefixStep) => void;
-  },
+  opts?: MeshPrefixOpts,
 ): Promise<LiteFlowState> {
   const id = cardId.trim();
   if (!id) throw new Error("Missing card.");
   const force = Boolean(opts?.force);
   const inFlight = meshPrefixRunning.get(id);
   if (inFlight) {
-    // Share the running rebuild; a forced call after a plain run still gets its own rebuild.
+    if (force && !inFlight.force) {
+      inFlight.force = true;
+      inFlight.pendingForce = { fields, opts };
+    }
     const state = await inFlight.promise;
-    if (inFlight.force || !force) return state;
-    return runThroughMesh(id, fields, opts);
+    opts?.onState?.(state);
+    return state;
   }
-  const promise = runMeshPrefix(id, fields, force, opts);
-  meshPrefixRunning.set(id, { force, promise });
+
+  const entry: MeshPrefixEntry = { force, promise: null as unknown as Promise<LiteFlowState> };
+  entry.promise = (async () => {
+    let state: LiteFlowState | undefined;
+    let error: unknown;
+    try {
+      state = await runMeshPrefix(id, fields, force, opts);
+    } catch (caught) {
+      error = caught;
+    }
+    // Drain Re-Run upgrades before resolving so every waiter sees the forced mesh.
+    while (entry.pendingForce) {
+      const next = entry.pendingForce;
+      entry.pendingForce = undefined;
+      entry.force = true;
+      state = await runMeshPrefix(id, next.fields, true, next.opts);
+      error = undefined;
+    }
+    if (error) throw error;
+    return state!;
+  })();
+  meshPrefixRunning.set(id, entry);
   try {
-    return await promise;
+    return await entry.promise;
   } finally {
-    if (meshPrefixRunning.get(id)?.promise === promise) meshPrefixRunning.delete(id);
+    if (meshPrefixRunning.get(id) === entry) meshPrefixRunning.delete(id);
   }
 }
 
@@ -193,10 +230,7 @@ async function runMeshPrefix(
   id: string,
   fields: LiteDraftInput,
   forceMesh: boolean,
-  opts?: {
-    onState?: (state: LiteFlowState) => void;
-    onStep?: (step: MeshPrefixStep) => void;
-  },
+  opts?: MeshPrefixOpts,
 ): Promise<LiteFlowState> {
   await api(`/api/video-flow/${encodeURIComponent(id)}/draft`, {
     method: "POST",
