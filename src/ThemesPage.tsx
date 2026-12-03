@@ -489,6 +489,7 @@ export function ThemesPage() {
     try {
       const updated = await uploadThemePoster(themeId, file);
       setThemes((current) => current.map((theme) => (theme.id === updated.id ? updated : theme)));
+      hideBackgroundPreview(themeId);
     } catch (caught) {
       hideBackgroundPreview(themeId);
       setError(caught instanceof Error ? caught.message : String(caught));
