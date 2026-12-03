@@ -214,21 +214,59 @@ function shuffleIds(ids: number[]): number[] {
   return next;
 }
 
+function countTriples(sizes: readonly number[]): number {
+  return sizes.filter((size) => size === PHOTO_SYMBOL_REPEAT_MAX).length;
+}
+
 /**
- * At most one triple per bubble color. Extra 3s become a 2 + 1 so "tap the same
- * color" never points at two different sets that share a wrapped palette slot.
+ * At most one triple per bubble color, and never more groups than symbol types.
+ * A spare type can take the split 2 + 1. With no spare type, the extra copy
+ * moves onto a group that will not itself become a triple — a new group would
+ * wrap onto an earlier type and rebuild the triple just removed.
  */
 function limitTripleGroups(
   sizes: number[],
   maxTriples: number = COLOR_BUBBLE_SLOTS.length,
+  maxGroups: number = sizes.length,
 ): number[] {
   const next = sizes.slice();
-  let triples = next.filter((size) => size === PHOTO_SYMBOL_REPEAT_MAX).length;
-  for (let i = 0; i < next.length && triples > maxTriples; i += 1) {
-    if (next[i] !== PHOTO_SYMBOL_REPEAT_MAX) continue;
-    next[i] = 2;
-    next.push(1);
-    triples -= 1;
+  while (countTriples(next) > maxTriples) {
+    const tripleAt = next.findIndex((size) => size === PHOTO_SYMBOL_REPEAT_MAX);
+    if (tripleAt === -1) break;
+
+    if (next.length < maxGroups) {
+      next[tripleAt] = 2;
+      next.push(1);
+      continue;
+    }
+
+    const absorbAt = next.findIndex(
+      (size, index) =>
+        index !== tripleAt && size !== 2 && size !== PHOTO_SYMBOL_REPEAT_MAX,
+    );
+    if (absorbAt !== -1) {
+      next[tripleAt] = 2;
+      next[absorbAt] = next[absorbAt]! + 1;
+      continue;
+    }
+
+    const otherTriple = next.findIndex(
+      (size, index) => index !== tripleAt && size === PHOTO_SYMBOL_REPEAT_MAX,
+    );
+    if (otherTriple !== -1) {
+      next[tripleAt] = PHOTO_SYMBOL_REPEAT_MAX + 1;
+      next[otherTriple] = 2;
+      continue;
+    }
+
+    const pair = next.findIndex((size, index) => index !== tripleAt && size === 2);
+    if (pair !== -1) {
+      next[tripleAt] = PHOTO_SYMBOL_REPEAT_MAX + 1;
+      next[pair] = 1;
+      continue;
+    }
+
+    break;
   }
   return next;
 }
@@ -250,8 +288,8 @@ function partitionPhotoRepeats(count: number, typeCount: number): number[] {
     }
     const triplesSoFar = sizes.filter((s) => s === PHOTO_SYMBOL_REPEAT_MAX).length;
     if (size === PHOTO_SYMBOL_REPEAT_MAX && triplesSoFar >= COLOR_BUBBLE_SLOTS.length) {
+      // minSize is already 3 on a tight pack. Putting it back would skip the cap.
       size = Math.min(2, maxSize);
-      if (size < minSize) size = minSize;
     }
     sizes.push(size);
     left -= size;
@@ -283,7 +321,7 @@ function partitionPhotoRepeats(count: number, typeCount: number): number[] {
     sizes[at] = sizes[at]! + 1;
     left -= 1;
   }
-  return limitTripleGroups(sizes);
+  return limitTripleGroups(sizes, COLOR_BUBBLE_SLOTS.length, types);
 }
 
 /** Photo body: each symbol appears 1–3 times. Motion stays a free roll. */
@@ -295,7 +333,8 @@ export function buildPhotoBodySymbols(
   const sizes = partitionPhotoRepeats(count, types.length);
   const symbols: number[] = [];
   sizes.forEach((size, group) => {
-    const typeId = types[group % types.length]!;
+    const typeId = types[group];
+    if (typeId === undefined) return;
     for (let n = 0; n < size; n += 1) symbols.push(typeId);
   });
   return shuffleIds(symbols);
