@@ -220,9 +220,11 @@ function countTriples(sizes: readonly number[]): number {
 
 /**
  * At most one triple per bubble color, and never more groups than symbol types.
- * A spare type can take the split 2 + 1. With no spare type, the extra copy
- * moves onto a group that will not itself become a triple — a new group would
- * wrap onto an earlier type and rebuild the triple just removed.
+ * A spare type takes the extra copy as 2 + 1. A single already in the list can
+ * take it (1 → 2). Both stay inside 1–3 repeats.
+ * When every remaining group is already a pair or a triple, the only splits
+ * left would be a 4th copy. Leave the extra triples instead of breaking the
+ * repeat cap.
  */
 function limitTripleGroups(
   sizes: number[],
@@ -241,28 +243,11 @@ function limitTripleGroups(
     }
 
     const absorbAt = next.findIndex(
-      (size, index) =>
-        index !== tripleAt && size !== 2 && size !== PHOTO_SYMBOL_REPEAT_MAX,
+      (size, index) => index !== tripleAt && size === 1,
     );
     if (absorbAt !== -1) {
       next[tripleAt] = 2;
-      next[absorbAt] = next[absorbAt]! + 1;
-      continue;
-    }
-
-    const otherTriple = next.findIndex(
-      (size, index) => index !== tripleAt && size === PHOTO_SYMBOL_REPEAT_MAX,
-    );
-    if (otherTriple !== -1) {
-      next[tripleAt] = PHOTO_SYMBOL_REPEAT_MAX + 1;
-      next[otherTriple] = 2;
-      continue;
-    }
-
-    const pair = next.findIndex((size, index) => index !== tripleAt && size === 2);
-    if (pair !== -1) {
-      next[tripleAt] = PHOTO_SYMBOL_REPEAT_MAX + 1;
-      next[pair] = 1;
+      next[absorbAt] = 2;
       continue;
     }
 
@@ -287,37 +272,25 @@ function partitionPhotoRepeats(count: number, typeCount: number): number[] {
       size = Math.min(maxSize, Math.max(minSize, pick));
     }
     const triplesSoFar = sizes.filter((s) => s === PHOTO_SYMBOL_REPEAT_MAX).length;
-    if (size === PHOTO_SYMBOL_REPEAT_MAX && triplesSoFar >= COLOR_BUBBLE_SLOTS.length) {
-      // minSize is already 3 on a tight pack. Putting it back would skip the cap.
+    if (
+      size === PHOTO_SYMBOL_REPEAT_MAX &&
+      triplesSoFar >= COLOR_BUBBLE_SLOTS.length &&
+      minSize < PHOTO_SYMBOL_REPEAT_MAX
+    ) {
+      // Room to stay a pair. Forcing a pair when minSize is already 3
+      // would leave a copy that can only land as a 4th repeat.
       size = Math.min(2, maxSize);
     }
     sizes.push(size);
     left -= size;
   }
   while (left > 0) {
-    const at = sizes.findIndex((size) => size < PHOTO_SYMBOL_REPEAT_MAX);
+    let at = -1;
+    for (let i = 0; i < sizes.length; i += 1) {
+      if (sizes[i]! >= PHOTO_SYMBOL_REPEAT_MAX) continue;
+      if (at === -1 || sizes[i]! < sizes[at]!) at = i;
+    }
     if (at === -1) break;
-    const triplesSoFar = sizes.filter((s) => s === PHOTO_SYMBOL_REPEAT_MAX).length;
-    if (
-      sizes[at] === 2 &&
-      triplesSoFar >= COLOR_BUBBLE_SLOTS.length
-    ) {
-      const other = sizes.findIndex(
-        (size, i) => i !== at && size < 2,
-      );
-      if (other === -1) break;
-      sizes[other] = sizes[other]! + 1;
-      left -= 1;
-      continue;
-    }
-    sizes[at] = sizes[at]! + 1;
-    left -= 1;
-  }
-  while (left > 0 && sizes.length > 0) {
-    let at = 0;
-    for (let i = 1; i < sizes.length; i += 1) {
-      if (sizes[i]! < sizes[at]!) at = i;
-    }
     sizes[at] = sizes[at]! + 1;
     left -= 1;
   }

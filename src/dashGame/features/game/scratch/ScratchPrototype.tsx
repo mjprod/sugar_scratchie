@@ -233,7 +233,7 @@ import {
   setThemeIntroSound,
   unbindThemeIntroVideo,
 } from "../shared/media";
-import { fetchThemes, isThemePosterUrl } from "../shared/themes";
+import { THEME_INTROS_ENABLED, fetchThemes } from "../shared/themes";
 import { StageCoinCount } from "../StageCoinCount";
 import { DiamondLottie } from "@/components/ui/DiamondLottie";
 import { formatBalance } from "@/lib/formatBalance";
@@ -1680,7 +1680,6 @@ export function ScratchPrototype({
   const introLeavingRef = useRef(false);
   introLeavingRef.current = introLeaving;
   const introVideoElRef = useRef<HTMLVideoElement | null>(null);
-  const introIsPosterRef = useRef(false);
   const setIntroVideoEl = useCallback((el: HTMLVideoElement | null) => {
     const prev = introVideoElRef.current;
     if (prev && prev !== el) unbindThemeIntroVideo(prev);
@@ -2470,7 +2469,6 @@ export function ScratchPrototype({
     unbindThemeIntroVideo(intro);
     setIntroActive(false);
     introActiveRef.current = false;
-    introIsPosterRef.current = false;
     setIntroVideoUrl("");
 
     if (options?.immediate || reduceMotion || !captured) {
@@ -2511,7 +2509,6 @@ export function ScratchPrototype({
       setIntroVideoUrl("");
       setIntroActive(false);
       introActiveRef.current = false;
-      introIsPosterRef.current = false;
       setIntroCover(false);
       introCoverRef.current = false;
       setHandStartIntroResolved(true);
@@ -2525,10 +2522,10 @@ export function ScratchPrototype({
       return;
     }
 
-    const url = themeKey
-      ? (themeIntroByKeyRef.current.get(themeKey.toLowerCase()) ?? "")
-      : "";
-    introIsPosterRef.current = isThemePosterUrl(url);
+    const url =
+      THEME_INTROS_ENABLED && themeKey
+        ? (themeIntroByKeyRef.current.get(themeKey.toLowerCase()) ?? "")
+        : "";
     // Always park game clips until intro/countdown finish — playlist used to
     // start with gameVideosReady=true and immediately dissolve the cover.
     setGameVideosReady(false);
@@ -2689,13 +2686,8 @@ export function ScratchPrototype({
     setIntroGateActive(false);
     introGateActiveRef.current = false;
     setHandStartCountdownPending(false);
-    // A poster has no ended event — drop it when 3-2-1 finishes.
-    if (introIsPosterRef.current) {
-      dismissThemeIntro();
-      return;
-    }
-    // Countdown often ends before a clip — if the cover already finished,
-    // make sure the stage clips are running.
+    // Countdown often ends before the theme intro — if the intro already
+    // finished (or never painted), make sure the stage clips are running.
     if (!introActiveRef.current) kickGameVideos();
   }
 
@@ -2733,6 +2725,11 @@ export function ScratchPrototype({
     handCountdownDoneRef.current = false;
     setHandStartIntroResolved(false);
     setHandStartResetEpoch((n) => n + 1);
+    if (!THEME_INTROS_ENABLED) {
+      themeIntroByKeyRef.current = new Map();
+      setThemeIntrosReady(true);
+      return;
+    }
     setThemeIntrosReady(false);
     let cancelled = false;
     void fetchThemes()
@@ -2740,7 +2737,7 @@ export function ScratchPrototype({
         if (cancelled) return;
         const map = new Map<string, string>();
         for (const theme of themes) {
-          const url = theme.poster?.trim() || "";
+          const url = theme.intro?.trim() || "";
           if (!url) continue;
           map.set(theme.id.toLowerCase(), url);
           map.set(theme.label.toLowerCase(), url);
@@ -5835,28 +5832,18 @@ export function ScratchPrototype({
             >
               <div className="photo-scratch-intro-media">
                 {introActive && introVideoUrl ? (
-                  isThemePosterUrl(introVideoUrl) ? (
-                    <img
-                      alt=""
-                      decoding="async"
-                      fetchPriority="high"
-                      src={introVideoUrl}
-                      onError={() => dismissThemeIntro({ immediate: true })}
-                    />
-                  ) : (
-                    <video
-                      ref={(el) => {
-                        setIntroVideoEl(el);
-                        if (el) bindThemeIntroVideo(el);
-                      }}
-                      autoPlay
-                      playsInline
-                      preload="auto"
-                      src={introVideoUrl}
-                      onEnded={() => dismissThemeIntro()}
-                      onError={() => dismissThemeIntro({ immediate: true })}
-                    />
-                  )
+                  <video
+                    ref={(el) => {
+                      setIntroVideoEl(el);
+                      if (el) bindThemeIntroVideo(el);
+                    }}
+                    autoPlay
+                    playsInline
+                    preload="auto"
+                    src={introVideoUrl}
+                    onEnded={() => dismissThemeIntro()}
+                    onError={() => dismissThemeIntro({ immediate: true })}
+                  />
                 ) : null}
                 <canvas
                   ref={introFreezeCanvasRef}
@@ -5871,7 +5858,7 @@ export function ScratchPrototype({
                   className="photo-scratch-intro-skip"
                   onClick={skipIntro}
                 >
-                  Skip
+                  Skip intro
                 </button>
               ) : null}
             </div>

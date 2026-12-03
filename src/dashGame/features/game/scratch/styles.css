@@ -2090,7 +2090,6 @@ html[data-toast-plate-outline="1"] .scratch-frame-progress__feedback::after {
 }
 
 .photo-scratch-intro-video video,
-.photo-scratch-intro-video img,
 .photo-scratch-intro-freeze {
   position: absolute;
   inset: 0;

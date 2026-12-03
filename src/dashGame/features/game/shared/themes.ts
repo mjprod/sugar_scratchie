@@ -9,8 +9,6 @@ export type ThemeInfo = {
   created_at?: number | null
   /** One-time in-game intro clip shared by every motion card in this theme. */
   intro?: string | null
-  /** Opening still for this theme. Not a frame of the intro clip. */
-  poster?: string | null
   /** Optional loop that replaces the game-wide default for this theme. */
   bgm?: string | null
   cardOverlayColorStart?: string | null
@@ -24,13 +22,8 @@ export type ThemeCatalog = {
   defaultBgm: string | null
 }
 
-/** Intro clips stay off. The opening cover is the theme poster photo. */
+/** Theme intro clips are off for performance; flip to re-enable. */
 export const THEME_INTROS_ENABLED = false
-
-export function isThemePosterUrl(url: string): boolean {
-  const path = url.split(/[?#]/)[0] ?? ''
-  return /\.(webp|jpe?g|png)$/i.test(path)
-}
 
 function emptyCatalog(): ThemeCatalog {
   return { themes: [], defaultBgm: null }
@@ -50,14 +43,8 @@ export function fetchThemeCatalog(): Promise<ThemeCatalog> {
       return {
         themes: Array.isArray(data.themes)
           ? data.themes.map((theme) => {
-              const bgm = typeof theme?.bgm === 'string' ? theme.bgm.trim() : ''
-              const poster = typeof theme?.poster === 'string' ? theme.poster.trim() : ''
-              if (!bgm && !poster) return theme
-              return {
-                ...theme,
-                ...(bgm ? { bgm: normalizeMediaUrl(bgm) } : {}),
-                ...(poster ? { poster: normalizeMediaUrl(poster) } : {}),
-              }
+              const raw = typeof theme?.bgm === 'string' ? theme.bgm.trim() : ''
+              return raw ? { ...theme, bgm: normalizeMediaUrl(raw) } : theme
             })
           : [],
         defaultBgm: defaultBgm || null,
