@@ -278,6 +278,13 @@ function trackName(url: string | null | undefined): string {
 
 function ThemeBackgroundThumb({ src }: { src: string }) {
   const [attempt, setAttempt] = useState(0);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
   const shown =
     attempt === 0 ? src : `${src}${src.includes("?") ? "&" : "?"}retry=${attempt}`;
   return (
@@ -295,6 +302,7 @@ function ThemeBackgroundThumb({ src }: { src: string }) {
       onError={() => {
         if (attempt >= 2) return;
         window.setTimeout(() => {
+          if (!alive.current) return;
           setAttempt((current) => (current < 2 ? current + 1 : current));
         }, 200);
       }}
@@ -475,12 +483,14 @@ export function ThemesPage() {
   }
 
   async function handleThemeBackgroundUpload(themeId: string, file: File) {
+    showBackgroundPreview(themeId, file);
     setBusy(true);
     setError("");
     try {
       const updated = await uploadThemePoster(themeId, file);
       setThemes((current) => current.map((theme) => (theme.id === updated.id ? updated : theme)));
     } catch (caught) {
+      hideBackgroundPreview(themeId);
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setBusy(false);
@@ -493,6 +503,7 @@ export function ThemesPage() {
     setError("");
     try {
       const updated = await deleteThemePoster(theme.id);
+      hideBackgroundPreview(theme.id);
       setThemes((current) => current.map((entry) => (entry.id === updated.id ? updated : entry)));
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -888,18 +899,10 @@ export function ThemesPage() {
                       )}
                       {editing ? null : (
                         <Flex align="center" gap="2" mt="2" wrap="wrap">
-                          {theme.poster?.trim() ? (
-                            <img
-                              alt=""
-                              height={83}
-                              src={theme.poster}
-                              width={48}
-                              style={{
-                                objectFit: "cover",
-                                borderRadius: 6,
-                                background: "var(--gray-3)",
-                                flexShrink: 0,
-                              }}
+                          {backgroundPreview[theme.id] || theme.poster?.trim() ? (
+                            <ThemeBackgroundThumb
+                              key={backgroundPreview[theme.id] || theme.poster}
+                              src={backgroundPreview[theme.id] || theme.poster || ""}
                             />
                           ) : (
                             <Text color="gray" size="1">
