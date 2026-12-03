@@ -1408,7 +1408,8 @@ def flow_state(card_id: str, *, probe_videos: bool = True) -> dict:
         dirty = True
     if "mesh" in state["approved"]:
         ensure_active_mesh_snapshotted(work, card_id)
-    write_state(work, state)
+    if dirty:
+        write_state(work, state)
     previews = preview_paths(work, card_id, state, probe_videos=probe_videos)
     steps = {
         step: {
