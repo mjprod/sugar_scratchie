@@ -609,8 +609,7 @@ export function ThemesPage() {
               <Heading size="7">Themes</Heading>
               <Text color="gray" size="2">
                 Categories for motion cards and photo scratch. Pick one in Video Flow Setup.
-                Each theme has its own background photo, uploaded here. Intro videos stay on the
-                model page under each theme header. Set the game’s default music here, and
+                Each theme has its own background photo, uploaded here. Set the game’s default music here, and
                 optionally a track that replaces it for one theme.
                 Which of these themes players see is chosen on Seasons. Each theme reuses a symbol pack’s bubbles, or uploads its own.
               </Text>
@@ -868,11 +867,6 @@ export function ThemesPage() {
                             <Badge color="iris" size="1" variant="soft">
                               {theme.id}
                             </Badge>
-                            {theme.intro?.trim() ? (
-                              <Badge color="blue" size="1" variant="soft">
-                                intro
-                              </Badge>
-                            ) : null}
                             {theme.poster?.trim() ? (
                               <Badge color="orange" size="1" variant="soft">
                                 background

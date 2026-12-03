@@ -70,7 +70,6 @@ import {
   uploadModelVideo,
   uploadModelPoster,
   uploadModelCover,
-  uploadModelProfileDress,
   CARD_STATUS_OPTIONS,
   INFLUENCER_STATUS_OPTIONS,
   MODEL_SOCIAL_FIELDS,
@@ -89,7 +88,7 @@ import {
   type PhotoScratchSlot,
 } from "./shared/models";
 import { CardPricingControl, CardTierBadge } from "./CardPricingControl";
-import { fetchThemes, uploadThemeIntro, type ThemeInfo } from "./shared/themes";
+import { fetchThemes, uploadThemePoster, type ThemeInfo } from "./shared/themes";
 import {
   labelFromProjectId,
   PROJECT_ID_PATTERN,
@@ -612,12 +611,11 @@ export function ModelsPage() {
   const avatarInputRef = useRef<HTMLInputElement>(null);
   const themeAvatarInputRef = useRef<HTMLInputElement>(null);
   const trailerInputRef = useRef<HTMLInputElement>(null);
-  const introInputRef = useRef<HTMLInputElement>(null);
+  const themePosterInputRef = useRef<HTMLInputElement>(null);
   const flagInputRef = useRef<HTMLInputElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
   const modelPosterInputRef = useRef<HTMLInputElement>(null);
   const coverInputRef = useRef<HTMLInputElement>(null);
-  const profileDressInputRef = useRef<HTMLInputElement>(null);
   const trailerPosterInputRef = useRef<HTMLInputElement>(null);
   const motionPosterInputRef = useRef<HTMLInputElement>(null);
   const [avatarTargetId, setAvatarTargetId] = useState("");
@@ -628,7 +626,8 @@ export function ModelsPage() {
   const [trailerTargetId, setTrailerTargetId] = useState("");
   const [trailerPosterTargetId, setTrailerPosterTargetId] = useState("");
   const [motionPosterTargetId, setMotionPosterTargetId] = useState("");
-  const [introTargetId, setIntroTargetId] = useState("");
+  const [themePosterTargetId, setThemePosterTargetId] = useState("");
+  const [themePosterPreview, setThemePosterPreview] = useState<Record<string, string>>({});
   const [flagTargetId, setFlagTargetId] = useState("");
   const [videoTarget, setVideoTarget] = useState<{
     modelId: string;
@@ -639,7 +638,6 @@ export function ModelsPage() {
     kind: ModelVideoKind;
   } | null>(null);
   const [coverTargetId, setCoverTargetId] = useState("");
-  const [profileDressTargetId, setProfileDressTargetId] = useState("");
   /** First-frame poster previews keyed by `modelVideoPosterKey`. */
   const [videoPosters, setVideoPosters] = useState<Record<string, string>>({});
 
@@ -652,6 +650,16 @@ export function ModelsPage() {
   useEffect(() => {
     if (selectedModelId) writeCurrentModelId(selectedModelId);
   }, [selectedModelId]);
+
+  const themePosterPreviewRef = useRef(themePosterPreview);
+  themePosterPreviewRef.current = themePosterPreview;
+  useEffect(() => {
+    return () => {
+      for (const url of Object.values(themePosterPreviewRef.current)) {
+        if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+      }
+    };
+  }, []);
 
   async function refresh() {
     const [nextModels, assets, flowData, nextThemes] = await Promise.all([
@@ -1218,13 +1226,28 @@ export function ModelsPage() {
     }
   }
 
-  async function handleIntroUpload(themeId: string, file: File) {
+  async function handleThemePosterUpload(themeId: string, file: File) {
+    const preview = URL.createObjectURL(file);
+    setThemePosterPreview((current) => {
+      const previous = current[themeId];
+      if (previous?.startsWith("blob:")) URL.revokeObjectURL(previous);
+      return { ...current, [themeId]: preview };
+    });
     setBusy(true);
     setError("");
     try {
-      await uploadThemeIntro(themeId, file);
+      await uploadThemePoster(themeId, file);
       await refresh();
     } catch (caught) {
+      setThemePosterPreview((current) => {
+        if (current[themeId] === preview) {
+          URL.revokeObjectURL(preview);
+          const next = { ...current };
+          delete next[themeId];
+          return next;
+        }
+        return current;
+      });
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setBusy(false);
@@ -1329,19 +1352,6 @@ export function ModelsPage() {
     setError("");
     try {
       await uploadModelCover(modelId, file);
-      await refresh();
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleProfileDressUpload(modelId: string, file: File) {
-    setBusy(true);
-    setError("");
-    try {
-      await uploadModelProfileDress(modelId, file);
       await refresh();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -1502,10 +1512,11 @@ export function ModelsPage() {
               onGenerateMotionPoster={(cardId, motionUrl) =>
                 void handleGenerateMotionPoster(cardId, motionUrl)
               }
-              onIntroClick={(themeId) => {
-                setIntroTargetId(themeId);
-                introInputRef.current?.click();
+              onThemePosterClick={(themeId) => {
+                setThemePosterTargetId(themeId);
+                themePosterInputRef.current?.click();
               }}
+              themePosterPreview={themePosterPreview}
               onFlagClick={() => {
                 setFlagTargetId(selectedModel.id);
                 flagInputRef.current?.click();
@@ -1532,10 +1543,6 @@ export function ModelsPage() {
               onCoverClick={() => {
                 setCoverTargetId(selectedModel.id);
                 coverInputRef.current?.click();
-              }}
-              onProfileDressClick={() => {
-                setProfileDressTargetId(selectedModel.id);
-                profileDressInputRef.current?.click();
               }}
               onSaveStatus={(status) => void handleSaveStatus(selectedModel.id, status)}
               onSaveTags={(tags) => void handleSaveTags(selectedModel.id, tags)}
@@ -2074,6 +2081,19 @@ export function ModelsPage() {
         }}
       />
       <input
+        ref={themePosterInputRef}
+        accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+        hidden
+        type="file"
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = "";
+          if (file && themePosterTargetId) {
+            void handleThemePosterUpload(themePosterTargetId, file);
+          }
+        }}
+      />
+      <input
         ref={trailerPosterInputRef}
         accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
         hidden
@@ -2097,17 +2117,6 @@ export function ModelsPage() {
           if (file && motionPosterTargetId) {
             void handleMotionPosterUpload(motionPosterTargetId, file);
           }
-        }}
-      />
-      <input
-        ref={introInputRef}
-        accept="video/mp4,video/webm,.mp4,.webm"
-        hidden
-        type="file"
-        onChange={(event) => {
-          const file = event.currentTarget.files?.[0];
-          event.currentTarget.value = "";
-          if (file && introTargetId) void handleIntroUpload(introTargetId, file);
         }}
       />
       <input
@@ -2156,19 +2165,6 @@ export function ModelsPage() {
           const file = event.currentTarget.files?.[0];
           event.currentTarget.value = "";
           if (file && coverTargetId) void handleCoverUpload(coverTargetId, file);
-        }}
-      />
-      <input
-        ref={profileDressInputRef}
-        accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
-        hidden
-        type="file"
-        onChange={(event) => {
-          const file = event.currentTarget.files?.[0];
-          event.currentTarget.value = "";
-          if (file && profileDressTargetId) {
-            void handleProfileDressUpload(profileDressTargetId, file);
-          }
         }}
       />
     </main>
@@ -2334,15 +2330,6 @@ const MODEL_COVER_THUMB = {
   marginBottom: 8,
 } as const;
 
-/** Transparent profile dress cutout (1× 347×626 / 2× 566×1024). */
-const MODEL_PROFILE_DRESS_THUMB = {
-  width: "100%",
-  maxWidth: 200,
-  aspectRatio: "347 / 626",
-  borderRadius: 8,
-  marginBottom: 8,
-} as const;
-
 const MODEL_MEDIA_CARD_STYLE = {
   border: "1px solid var(--gray-a6)",
   borderRadius: 12,
@@ -2455,125 +2442,6 @@ function ModelCoverSlot({
                   width: "100%",
                   height: "100%",
                   objectFit: "cover",
-                  display: "block",
-                }}
-              />
-            </Box>
-            <Flex justify="end">
-              <Dialog.Close>
-                <Button size="2" variant="soft">
-                  Close
-                </Button>
-              </Dialog.Close>
-            </Flex>
-          </Dialog.Content>
-        </Dialog.Root>
-      ) : null}
-    </Box>
-  );
-}
-
-function ModelProfileDressSlot({
-  busy,
-  pathHint,
-  url,
-  url2x,
-  onUpload,
-}: {
-  busy: boolean;
-  pathHint: string;
-  url?: string | null;
-  url2x?: string | null;
-  onUpload: () => void;
-}) {
-  const src1x = url?.trim() || "";
-  const src2x = url2x?.trim() || "";
-  const src = src2x || src1x;
-  const [previewOpen, setPreviewOpen] = useState(false);
-  const thumbShellStyle = {
-    position: "relative" as const,
-    ...MODEL_PROFILE_DRESS_THUMB,
-    overflow: "hidden" as const,
-    background: "var(--gray-a3)",
-  };
-
-  return (
-    <Box style={{ ...MODEL_MEDIA_CARD_STYLE, height: "auto" }}>
-      <Text as="div" mb="1" size="1" weight="medium">
-        Profile Dress Image
-      </Text>
-      <Text as="div" color="gray" mb="2" size="1">
-        Recommended 347 × 626 (1×). 2× file is 566 × 1024. Transparent cutout.
-      </Text>
-      {src ? (
-        <button
-          type="button"
-          aria-label="Enlarge profile dress image preview"
-          title="Click preview to enlarge"
-          onClick={() => setPreviewOpen(true)}
-          style={{
-            ...thumbShellStyle,
-            display: "block",
-            border: "none",
-            padding: 0,
-            cursor: "pointer",
-          }}
-        >
-          <img
-            alt="Profile dress"
-            src={src}
-            style={{
-              width: "100%",
-              height: "100%",
-              objectFit: "contain",
-              display: "block",
-            }}
-          />
-        </button>
-      ) : (
-        <Box
-          style={{
-            ...thumbShellStyle,
-            display: "grid",
-            placeItems: "center",
-            color: "var(--gray-a9)",
-            fontSize: 12,
-          }}
-        >
-          No dress yet
-        </Box>
-      )}
-      <Text as="div" color="gray" mb="2" size="1">
-        <CodeInline>{pathHint}</CodeInline>
-        {src1x ? ` · ${mediaPathBasename(src1x)}` : null}
-        {src2x ? ` · ${mediaPathBasename(src2x)}` : null}
-      </Text>
-      <Flex gap="2" wrap="wrap">
-        <Button disabled={busy} size="1" variant="soft" onClick={onUpload}>
-          <Upload {...iconProps} />
-          {src ? "Replace dress" : "Upload dress"}
-        </Button>
-      </Flex>
-      {src ? (
-        <Dialog.Root open={previewOpen} onOpenChange={setPreviewOpen}>
-          <Dialog.Content style={{ maxWidth: 420 }}>
-            <Dialog.Title>Profile Dress Image</Dialog.Title>
-            <Box
-              my="3"
-              style={{
-                aspectRatio: "347 / 626",
-                overflow: "hidden",
-                borderRadius: 8,
-                background: "var(--gray-a3)",
-              }}
-            >
-              <img
-                alt="Profile dress"
-                src={src}
-                style={{
-                  width: "100%",
-                  height: "100%",
-                  objectFit: "contain",
                   display: "block",
                 }}
               />
@@ -3030,6 +2898,7 @@ function ModelDetail({
   preferredThemeOrder,
   suggestedTags,
   themeCatalog,
+  themePosterPreview,
   videoPosters,
   onAssignCard,
   onAvatarClick,
@@ -3039,7 +2908,7 @@ function ModelDetail({
   onGenerateTrailerPoster,
   onMotionPosterClick,
   onGenerateMotionPoster,
-  onIntroClick,
+  onThemePosterClick,
   onCancelCreateCard,
   onCancelRename,
   onCardIdChange,
@@ -3070,7 +2939,6 @@ function ModelDetail({
   onGeneratePoster,
   onSwipePosterClick,
   onCoverClick,
-  onProfileDressClick,
   onSaveStatus,
   onSaveTags,
   onSetDefaultModal,
@@ -3100,6 +2968,7 @@ function ModelDetail({
   preferredThemeOrder: string[];
   suggestedTags: string[];
   themeCatalog: ThemeInfo[];
+  themePosterPreview: Record<string, string>;
   videoPosters: Record<string, string>;
   onAssignCard: (cardId: string, modelId: string) => void;
   onAvatarClick: () => void;
@@ -3109,7 +2978,7 @@ function ModelDetail({
   onGenerateTrailerPoster: (cardId: string, trailerUrl: string) => void;
   onMotionPosterClick: (cardId: string) => void;
   onGenerateMotionPoster: (cardId: string, motionUrl: string) => void;
-  onIntroClick: (themeId: string) => void;
+  onThemePosterClick: (themeId: string) => void;
   onCancelCreateCard: () => void;
   onCancelRename: () => void;
   onCardIdChange: (value: string) => void;
@@ -3140,7 +3009,6 @@ function ModelDetail({
   onGeneratePoster: (kind: ModelVideoKind, videoUrl: string) => void;
   onSwipePosterClick: () => void;
   onCoverClick: () => void;
-  onProfileDressClick: () => void;
   onSaveStatus: (status: InfluencerStatus) => void;
   onSaveTags: (tags: string[]) => void;
   onSetDefaultModal: (cardId: string | null) => void;
@@ -3620,7 +3488,7 @@ function ModelDetail({
             Global media
           </Text>
           <Text as="div" color="gray" mb="2" size="1">
-            Cover, profile dress, home swipe, and ultra trailer for this model — served to the
+            Cover, home swipe, and ultra trailer for this model — served to the
             product app via <CodeInline>/api/models</CodeInline>. Foil packs are on the Packs
             page.
           </Text>
@@ -3630,13 +3498,6 @@ function ModelDetail({
               pathHint={`models/${model.id}/cover.*`}
               url={model.coverUrl}
               onUpload={onCoverClick}
-            />
-            <ModelProfileDressSlot
-              busy={busy}
-              pathHint={`models/${model.id}/profile-dress.webp`}
-              url={model.profileDressUrl}
-              url2x={model.profileDress2xUrl}
-              onUpload={onProfileDressClick}
             />
           </Grid>
           <Grid columns={{ initial: "1", sm: "2" }} gap="3" style={{ alignItems: "stretch" }}>
@@ -3722,10 +3583,12 @@ function ModelDetail({
                 resolveThemeCatalogId(group.theme, themeCatalog);
               const themeAvatarUrl =
                 themeId && model.theme_avatars ? model.theme_avatars[themeId] : undefined;
-              const themeIntroUrl =
-                themeId
-                  ? themeCatalog.find((theme) => theme.id === themeId)?.intro?.trim() || ""
-                  : "";
+              const savedPoster = themeId
+                ? themeCatalog.find((theme) => theme.id === themeId)?.poster?.trim() || ""
+                : "";
+              const themePosterUrl = themeId
+                ? themePosterPreview[themeId] || savedPoster
+                : "";
               return (
                 <div key={themeKey(group.theme)} className="models-theme-group">
                   <div className="models-theme-group-header">
@@ -3740,19 +3603,19 @@ function ModelDetail({
                         <Badge color="iris" size="1" variant="soft">
                           {group.cards.length}
                         </Badge>
-                        {themeIntroUrl ? (
-                          <Badge color="blue" size="1" variant="soft">
-                            intro
-                          </Badge>
-                        ) : null}
                       </Flex>
                       <Flex align="center" gap="2">
                         {themeId ? (
-                          <ThemeIntroControl
+                          <ThemePosterCard
                             busy={busy}
-                            label={`${group.theme} intro`}
-                            src={themeIntroUrl ? previewSource(themeIntroUrl) : ""}
-                            onUpload={() => onIntroClick(themeId)}
+                            src={
+                              themePosterUrl.startsWith("blob:")
+                                ? themePosterUrl
+                                : themePosterUrl
+                                  ? previewSource(themePosterUrl)
+                                  : ""
+                            }
+                            onUpload={() => onThemePosterClick(themeId)}
                           />
                         ) : null}
                         {themeId ? (
@@ -4286,80 +4149,60 @@ function TrailerThumb({ card }: { card: CardInfo }) {
   );
 }
 
-function ThemeIntroControl({
+function ThemePosterCard({
   busy,
-  label,
   src,
   onUpload,
 }: {
   busy: boolean;
-  label: string;
   src: string;
   onUpload: () => void;
 }) {
+  const [attempt, setAttempt] = useState(0);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    setAttempt(0);
+    return () => {
+      alive.current = false;
+    };
+  }, [src]);
+  const shown =
+    !src || src.startsWith("blob:") || attempt === 0
+      ? src
+      : `${src}${src.includes("?") ? "&" : "?"}retry=${attempt}`;
   return (
     <Flex align="center" gap="1">
-      <CardVideoThumb label={label} src={src} />
+      {shown ? (
+        <div className="models-card-thumb">
+          <img
+            alt=""
+            className="models-card-thumb-media"
+            decoding="async"
+            src={shown}
+            onError={() => {
+              if (src.startsWith("blob:") || attempt >= 2) return;
+              window.setTimeout(() => {
+                if (!alive.current) return;
+                setAttempt((current) => (current < 2 ? current + 1 : current));
+              }, 200);
+            }}
+          />
+        </div>
+      ) : (
+        <div aria-hidden className="models-card-thumb models-card-thumb--empty" />
+      )}
       <Button
         disabled={busy}
         size="1"
-        title={src ? "Replace intro video" : "Upload intro video"}
+        title={src ? "Replace poster photo" : "Upload poster photo"}
         variant="soft"
         onClick={onUpload}
       >
         <Upload size={14} strokeWidth={2} />
-        {src ? "Replace" : "Intro"}
+        {src ? "Replace" : "Poster"}
       </Button>
     </Flex>
-  );
-}
-
-function CardVideoThumb({ label, src }: { label: string; src: string }) {
-  const [peek, setPeek] = useState<{ point: PeekPoint } | null>(null);
-  const peekHandlers = useInstagramPeek(
-    (point) => setPeek({ point }),
-    () => setPeek(null),
-  );
-
-  if (!src) {
-    return <div aria-hidden className="models-card-thumb models-card-thumb--empty" />;
-  }
-
-  return (
-    <>
-      <button
-        aria-label={`Hold to preview ${label}`}
-        className="models-card-thumb models-card-thumb--button"
-        type="button"
-        title="Hold to preview · release to close"
-        onClick={(event) => {
-          if (peekHandlers.consumeSuppressClick()) event.preventDefault();
-        }}
-        {...peekHandlers.bind}
-      >
-        <video
-          aria-hidden
-          className="models-card-thumb-media"
-          muted
-          playsInline
-          preload="metadata"
-          src={src}
-          onLoadedData={(event) => {
-            const video = event.currentTarget;
-            if (video.readyState >= 2 && video.currentTime < 0.05) {
-              try {
-                video.currentTime = Math.min(0.15, (video.duration || 1) * 0.08);
-              } catch {
-                /* ignore seek failures */
-              }
-            }
-          }}
-        />
-      </button>
-      {peek ? (
-        <MiniMediaOverlay label={label} point={peek.point} src={src} type="video" />
-      ) : null}
-    </>
   );
 }
 
