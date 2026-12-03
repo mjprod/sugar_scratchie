@@ -187,6 +187,7 @@ from backend.symbols_store import (
     upload_group_bubble,
     upload_symbol_lottie,
 )
+from backend.bubble_sounds import list_bubble_sounds, replace_bubble_sound
 from backend.services.ai_provider import AiProvider, BackgroundVideoModel, DressVideoModel, SourceImageModel
 from backend.services.grok import (
     edit_video,
@@ -1955,6 +1956,17 @@ async def post_symbol_group_bubble(
 ) -> dict:
     group = await upload_group_bubble(db, LOTTIES_DIR, group_id, slot, file)
     return group.dict()
+
+
+@app.get("/api/bubble-sounds")
+def get_bubble_sounds() -> dict:
+    return {"sounds": [sound.dict() for sound in list_bubble_sounds(PUBLIC)]}
+
+
+@app.post("/api/bubble-sounds/{slot}")
+async def post_bubble_sound(slot: str, file: UploadFile = File(...)) -> dict:
+    sounds = await replace_bubble_sound(PUBLIC, slot, file)
+    return {"sounds": [sound.dict() for sound in sounds]}
 
 
 @app.post("/api/themes/{theme_id}/bubbles/{slot}")

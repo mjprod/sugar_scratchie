@@ -16,9 +16,8 @@
     "noEmit": true,
     "jsx": "react-jsx",
     "types": ["vite/client"],
-    "baseUrl": ".",
     "paths": {
-      "@/*": ["src/dashGame/*"]
+      "@/*": ["./src/dashGame/*"]
     }
   },
   "include": ["src"],

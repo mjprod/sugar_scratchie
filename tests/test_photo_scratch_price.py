@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from backend.cards import CARD_PRICE_MAX, optional_card_price
-from backend.db.models import MotionCard, PhotoScratchCard
+from backend.db.models import MotionCard, PhotoScratchCard, Theme
 from backend.photo_scratch_store import list_photo_scratch_cards, upsert_published
 
 
@@ -101,6 +101,46 @@ def test_publish_carries_price_to_catalog(db_session, tmp_path):
 
     cards = {card.id: card for card in list_photo_scratch_cards(db_session, tmp_path)}
     assert cards[entry_id].card_price == 25
+
+
+def test_publish_inherits_the_motion_theme_when_the_slot_has_none(db_session, tmp_path):
+    suffix = uuid.uuid4().hex[:8]
+    theme_id = f"inherit_{suffix}"
+    card_id = f"test_theme_{suffix}"
+    db_session.add(Theme(id=theme_id, label=f"Inherit {suffix}"))
+    db_session.flush()
+    db_session.add(MotionCard(id=card_id, label="Theme parent", theme_id=theme_id))
+    db_session.flush()
+    entry_id = _publish_slot(db_session, card_id, "slot_01", None)
+
+    cards = {card.id: card for card in list_photo_scratch_cards(db_session, tmp_path)}
+    assert cards[entry_id].theme_id == theme_id
+
+
+def test_listed_slot_borrows_the_parent_theme_when_its_own_is_empty(db_session, tmp_path):
+    suffix = uuid.uuid4().hex[:8]
+    theme_id = f"borrow_{suffix}"
+    card_id = f"test_borrow_{suffix}"
+    entry_id = f"{card_id}_slot_01"
+    db_session.add(Theme(id=theme_id, label=f"Borrow {suffix}"))
+    db_session.flush()
+    db_session.add(MotionCard(id=card_id, label="Borrow parent", theme_id=theme_id))
+    db_session.add(
+        PhotoScratchCard(
+            id=entry_id,
+            card_id=card_id,
+            slot_id="slot_01",
+            label="Borrowed slot",
+            background="/bg.png",
+            bikini="/bikini.png",
+            clothes="/clothes.png",
+            mesh="/mesh.json",
+        )
+    )
+    db_session.flush()
+
+    cards = {card.id: card for card in list_photo_scratch_cards(db_session, tmp_path)}
+    assert cards[entry_id].theme_id == theme_id
 
 
 def test_publish_drops_invalid_price(db_session, tmp_path):

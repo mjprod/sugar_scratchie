@@ -3910,14 +3910,12 @@ dd {
   animation: none;
 }
 
-.photo-scratch-stage .body-symbol-marker.is-color,
-.photo-scratch-stage .body-symbol-marker.is-plain {
+.photo-scratch-stage .body-symbol-marker.is-color {
   overflow: visible;
   z-index: 8;
 }
 
-.photo-scratch-stage .body-symbol-marker.is-color .body-symbol-icon,
-.photo-scratch-stage .body-symbol-marker.is-plain .body-symbol-icon {
+.photo-scratch-stage .body-symbol-marker.is-color .body-symbol-icon {
   position: relative;
   z-index: 1;
   width: 44px;
@@ -3925,20 +3923,38 @@ dd {
   pointer-events: none;
 }
 
+/* Combo lottie plays once above the whole stage, then unmounts. */
+.photo-scratch-stage .combo-burst {
+  position: absolute;
+  left: 50%;
+  top: 32%;
+  z-index: 40;
+  width: min(100%, 360px);
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.photo-scratch-stage {
+  --bubble-size: 64px;
+  --bubble-ring-size: 52px;
+  --bubble-ring-width: 3px;
+}
+
 .photo-scratch-stage .bubble-hit,
 .photo-scratch-stage .body-symbol-bubble-overlay {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 88px;
-  height: 88px;
-  margin: -44px 0 0 -44px;
+  width: var(--bubble-size);
+  height: var(--bubble-size);
+  margin: calc(var(--bubble-size) / -2) 0 0 calc(var(--bubble-size) / -2);
   z-index: 2;
 }
 
 .photo-scratch-stage .body-symbol-bubble {
-  width: 88px;
-  height: 88px;
+  width: var(--bubble-size);
+  height: var(--bubble-size);
   pointer-events: none;
 }
 
@@ -3958,19 +3974,42 @@ dd {
 }
 
 .photo-scratch-stage .bubble-ring {
-  width: 72px;
-  height: 72px;
+  width: var(--bubble-ring-size);
+  height: var(--bubble-ring-size);
   border-radius: 50%;
-  box-shadow: inset 0 0 0 4px rgb(255 255 255 / 0.92);
+  box-shadow: inset 0 0 0 var(--bubble-ring-width) rgb(255 255 255 / 0.92);
   pointer-events: none;
 }
 
-.photo-scratch-stage .bubble-ring[data-color="blue"] { box-shadow: inset 0 0 0 4px #3b82f6; }
-.photo-scratch-stage .bubble-ring[data-color="green"] { box-shadow: inset 0 0 0 4px #22c55e; }
-.photo-scratch-stage .bubble-ring[data-color="pink"] { box-shadow: inset 0 0 0 4px #ec4899; }
-.photo-scratch-stage .bubble-ring[data-color="orange"] { box-shadow: inset 0 0 0 4px #f97316; }
+.photo-scratch-stage .bubble-ring[data-color="blue"] { box-shadow: inset 0 0 0 var(--bubble-ring-width) #3b82f6; }
+.photo-scratch-stage .bubble-ring[data-color="green"] { box-shadow: inset 0 0 0 var(--bubble-ring-width) #22c55e; }
+.photo-scratch-stage .bubble-ring[data-color="pink"] { box-shadow: inset 0 0 0 var(--bubble-ring-width) #ec4899; }
+.photo-scratch-stage .bubble-ring[data-color="orange"] { box-shadow: inset 0 0 0 var(--bubble-ring-width) #f97316; }
+
+@keyframes bubble-bounce-in {
+  0% {
+    transform: scale(0);
+  }
+  55% {
+    transform: scale(1.25);
+  }
+  75% {
+    transform: scale(0.88);
+  }
+  90% {
+    transform: scale(1.06);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
 
 @media (prefers-reduced-motion: no-preference) {
+  .photo-scratch-stage .bubble-hit {
+    /* `backwards` keeps the bubble hidden through its stagger delay. */
+    animation: bubble-bounce-in 520ms cubic-bezier(0.34, 1.2, 0.5, 1) backwards;
+  }
+
   .photo-scratch-stage .bubble-hit:active {
     scale: 0.97;
   }
@@ -3980,6 +4019,10 @@ dd {
 .body-symbol-marker.is-missed {
   filter: saturate(0) brightness(1.25);
   opacity: 0.45;
+}
+
+.photo-scratch-stage .body-symbol-marker {
+  transition: filter 240ms ease, opacity 240ms ease;
 }
 
 /* Soft rings on one unfound body mark at a time when ≤3 remain (idle). */

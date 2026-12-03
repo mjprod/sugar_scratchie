@@ -14,6 +14,13 @@ export const CANVAS_HEIGHT = 672;
 export const SYMBOL_POINT_COUNT = 12;
 /** Body symbol points on a photo scratch card. */
 export const PHOTO_SYMBOL_POINT_COUNT = 16;
+/** Motion cards stay spread so bare icons don't stack. Canvas px. */
+const MOTION_SYMBOL_MIN_DISTANCES_PX = [90, 70, 55, 40, 28, 18, 10, 0];
+/**
+ * Photo finds can cluster. The bubble ring marks each one, so anchors only
+ * need to stay off the same spot. Canvas px; first entry that fills the set wins.
+ */
+export const PHOTO_SYMBOL_MIN_DISTANCES_PX = [32, 22, 12, 0];
 
 export type TrackedMeshFrame = {
   t: number;
@@ -294,6 +301,7 @@ export function randomSymbolPoints(
   sample: TrackedMeshSample,
   count: number = SYMBOL_POINT_COUNT,
   garment: number[] | null = null,
+  minDistances: readonly number[] = MOTION_SYMBOL_MIN_DISTANCES_PX,
 ): SymbolPoint[] {
   // Try eroded interior first; relax if the mask is thin (sleeves-only clips, etc.).
   let cells = collectBodyCells(sample, garment, 2);
@@ -331,8 +339,7 @@ export function randomSymbolPoints(
     return true;
   };
 
-  // Canvas is 390×672; start ~torso-cell spacing and relax until we fill the set.
-  const minDistances = [90, 70, 55, 40, 28, 18, 10, 0];
+  // Canvas is 390×672. Use the widest spacing that still fills the set.
   for (const minDist of minDistances) {
     const points: SymbolPoint[] = [];
     const maxAttempts = count * 160;
