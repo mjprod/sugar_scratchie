@@ -117,7 +117,8 @@ def test_publish_inherits_the_motion_theme_when_the_slot_has_none(db_session, tm
     assert cards[entry_id].theme_id == theme_id
 
 
-def test_listed_slot_borrows_the_parent_theme_when_its_own_is_empty(db_session, tmp_path):
+def test_listed_slot_keeps_empty_theme_even_when_parent_has_one(db_session, tmp_path):
+    """Catalog reads the photo's own theme_id; it does not join the motion parent."""
     suffix = uuid.uuid4().hex[:8]
     theme_id = f"borrow_{suffix}"
     card_id = f"test_borrow_{suffix}"
@@ -140,7 +141,7 @@ def test_listed_slot_borrows_the_parent_theme_when_its_own_is_empty(db_session, 
     db_session.flush()
 
     cards = {card.id: card for card in list_photo_scratch_cards(db_session, tmp_path)}
-    assert cards[entry_id].theme_id == theme_id
+    assert cards[entry_id].theme_id is None
 
 
 def test_publish_drops_invalid_price(db_session, tmp_path):
