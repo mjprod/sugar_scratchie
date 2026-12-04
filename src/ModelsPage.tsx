@@ -1308,24 +1308,39 @@ export function ModelsPage() {
     const poster = await captureVideoFirstFrame(file).catch(() => null);
     if (poster) setMovieStickerPreview((current) => ({ ...current, [themeId]: poster }));
     try {
-      await uploadThemeMovieSticker(themeId, file);
-      if (poster) {
-        await uploadThemeMovieStickerPoster(themeId, dataUrlToFile(poster, "movie-sticker-poster.webp"));
+      try {
+        await uploadThemeMovieSticker(themeId, file);
+      } catch (caught) {
+        if (poster) {
+          setMovieStickerPreview((current) => {
+            if (current[themeId] !== poster) return current;
+            const next = { ...current };
+            delete next[themeId];
+            return next;
+          });
+        }
+        setError(caught instanceof Error ? caught.message : String(caught));
+        return;
       }
-      await refresh();
+
+      // The clip upload removes the previous poster. Refresh before the new
+      // frame is stored so a poster failure cannot keep that deleted URL.
+      await refresh().catch(() => undefined);
       if (!poster) {
         setError("Movie sticker saved, but a poster frame could not be generated.");
+        return;
       }
-    } catch (caught) {
-      if (poster) {
-        setMovieStickerPreview((current) => {
-          if (current[themeId] !== poster) return current;
-          const next = { ...current };
-          delete next[themeId];
-          return next;
-        });
+
+      try {
+        await uploadThemeMovieStickerPoster(
+          themeId,
+          dataUrlToFile(poster, "movie-sticker-poster.webp"),
+        );
+        await refresh();
+      } catch (caught) {
+        const detail = caught instanceof Error ? caught.message : String(caught);
+        setError(`Movie sticker saved, but the poster was not stored. ${detail}`);
       }
-      setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setBusy(false);
     }
