@@ -45,7 +45,9 @@ from backend.cards_store import (
     delete_card_photo,
     delete_card_trailer,
     delete_card_trailer_poster,
+    get_motion_play,
     list_cards,
+    list_motion_shelf,
     reorder_model_cards,
     update_card,
     upload_card_motion_poster,
@@ -167,7 +169,9 @@ from backend.generation_models_store import (
 )
 from backend.photo_scratch_store import (
     ensure_photo_scratch_bootstrapped,
+    get_photo_play,
     list_photo_scratch_cards,
+    list_photo_shelf,
     set_published_card_price,
     set_published_card_status,
 )
@@ -837,14 +841,22 @@ def get_cards(
 ) -> dict:
     # Public list is the store shelf. Owned unpublished cards stay off this
     # endpoint and show on the creator board instead.
-    cards = list_cards(
-        db,
-        ROOT,
-        CARDS_DIR,
-        MESH_DIR,
-        player_catalog=not _operator_request(request),
-    )
-    return {"cards": [card.dict() for card in cards]}
+    if _operator_request(request):
+        cards = list_cards(db, ROOT, CARDS_DIR, MESH_DIR)
+        return {"cards": [card.dict() for card in cards]}
+    return {"cards": list_motion_shelf(db, ROOT, CARDS_DIR)}
+
+
+@app.get("/api/cards/{card_id}/play")
+def get_card_play(
+    card_id: str,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    """Player play media for one published motion card."""
+    payload = get_motion_play(db, ROOT, CARDS_DIR, MESH_DIR, card_id)
+    if payload is None:
+        raise HTTPException(status_code=404, detail=f"Card not found: {card_id}")
+    return payload
 
 
 @app.post("/api/cards")
@@ -968,10 +980,10 @@ def remove_card_motion_poster(
 def get_published_photo_scratch(
     request: Request, db: Annotated[Session, Depends(get_session)]
 ) -> dict:
-    cards = list_photo_scratch_cards(
-        db, ROOT, player_catalog=not _operator_request(request)
-    )
-    return {"cards": [card.dict() for card in cards]}
+    if _operator_request(request):
+        cards = list_photo_scratch_cards(db, ROOT)
+        return {"cards": [card.dict() for card in cards]}
+    return {"cards": list_photo_shelf(db)}
 
 
 @app.get("/api/photo-scratch/variations")
@@ -998,6 +1010,18 @@ def put_photo_scratch_variations(request: PhotoScratchVariationCatalogBody) -> d
         return save_photo_scratch_variation_catalog(request.model_dump())
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/photo-scratch/{photo_id}/play")
+def get_photo_scratch_play(
+    photo_id: str,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    """Player play media for one published photo card."""
+    payload = get_photo_play(db, ROOT, photo_id)
+    if payload is None:
+        raise HTTPException(status_code=404, detail=f"Photo card not found: {photo_id}")
+    return payload
 
 
 # ── Photo-scratch slot endpoints ──────────────────────────────────────────────
@@ -1689,6 +1713,7 @@ def get_collection(
             theme_name = str(draft.get("theme") or "").strip()
         if card_id and theme_name:
             draft_themes[card_id] = theme_name
+    player = not _operator_request(request)
     return build_collection_catalog(
         ROOT,
         CARDS_DIR,
@@ -1699,7 +1724,8 @@ def get_collection(
         model_filter=model or None,
         theme_filter=theme or None,
         allowed_theme_ids=running_theme_ids(db),
-        player_catalog=not _operator_request(request),
+        player_catalog=player,
+        photo_cards=list_photo_scratch_cards(db, ROOT, player_catalog=player),
     )
 
 

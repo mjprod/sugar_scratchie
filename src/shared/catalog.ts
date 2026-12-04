@@ -1,55 +1,61 @@
 import { api } from "./api";
 
-export type CatalogPhoto = {
-  id: string;
-  src: string;
-};
-
+/** Slim shelf row from GET /api/cards (player). */
 export type CatalogMotionCard = {
   id: string;
   label: string;
-  bottom: string;
-  foreground: string;
-  mesh: string;
-  chromaKey: boolean;
   model_id?: string;
   theme_id?: string;
+  tier?: string;
   sort_order?: number;
-  photos?: CatalogPhoto[];
+  price?: number;
+  replayPrice?: number;
+  maxWin?: number;
+  poster?: string;
 };
 
+/** Play media from GET /api/cards/{id}/play. */
+export type MotionPlayCard = {
+  id: string;
+  label: string;
+  model_id?: string;
+  theme_id?: string;
+  bottom: string;
+  foreground: string;
+  bottomHd?: string;
+  foregroundHd?: string;
+  mesh: string;
+  poster?: string;
+  chromaKey: boolean;
+};
+
+/** Slim shelf row from GET /api/photo-scratch (player). */
 export type CatalogPhotoCard = {
   id: string;
   label: string;
+  model_id?: string;
+  theme_id?: string;
+  sort_order?: number;
+  cardPrice?: number;
+  poster?: string;
+};
+
+/** Play media from GET /api/photo-scratch/{id}/play. */
+export type PhotoPlayCard = {
+  id: string;
+  label: string;
+  model_id?: string;
+  theme_id?: string;
   background: string;
   bikini: string;
   clothes: string;
   mesh: string;
-  model_id?: string;
-  theme_id?: string;
   intro?: string;
-  /** From the API's `card_price`; undefined when no price is set. */
   cardPrice?: number;
 };
 
-type ApiPhotoCard = Omit<CatalogPhotoCard, "cardPrice"> & { card_price?: unknown };
-
-type ApiMotionCard = {
-  id?: unknown;
-  label?: unknown;
-  background?: unknown;
-  foreground?: unknown;
-  bottom?: unknown;
-  mesh?: unknown;
-  chroma_key?: unknown;
-  model_id?: unknown;
-  theme_id?: unknown;
-  sort_order?: unknown;
-  photos?: unknown;
-};
-
-type CardsPayload = { cards?: ApiMotionCard[] };
-type PhotoPayload = { cards?: ApiPhotoCard[] };
+type CardsPayload = { cards?: unknown[] };
+type PhotoPayload = { cards?: unknown[] };
 
 /** Media prefixes served same-origin (or via the Vite media proxy in frontend-new). */
 const PROXIED_MEDIA_PREFIXES = [
@@ -116,84 +122,155 @@ function optionalString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
-function parsePhotos(value: unknown): CatalogPhoto[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const photos: CatalogPhoto[] = [];
-  for (const entry of value) {
-    if (!entry || typeof entry !== "object") continue;
-    const id = optionalString((entry as { id?: unknown }).id);
-    const src = optionalString((entry as { src?: unknown }).src);
-    if (id && src) photos.push({ id, src: toPublicMediaUrl(src) });
-  }
-  return photos.length > 0 ? photos : undefined;
+function optionalNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
-function motionFromRow(entry: ApiMotionCard): CatalogMotionCard | null {
-  const id = optionalString(entry.id);
-  const label = optionalString(entry.label);
-  const mesh = optionalString(entry.mesh);
-  const bottomRaw = optionalString(entry.bottom) ?? optionalString(entry.background);
-  const foregroundRaw = optionalString(entry.foreground);
-  if (!id || !label || !mesh || !bottomRaw || !foregroundRaw) return null;
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object"
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function motionShelfFromRow(entry: unknown): CatalogMotionCard | null {
+  const row = asRecord(entry);
+  if (!row) return null;
+  const id = optionalString(row.id);
+  const label = optionalString(row.label);
+  if (!id || !label) return null;
+  const posterRaw =
+    optionalString(row.poster) ??
+    optionalString(row.motionPoster) ??
+    optionalString(row.trailerPoster);
   return {
     id,
     label,
-    bottom: toPublicMediaUrl(bottomRaw),
-    foreground: toPublicMediaUrl(foregroundRaw),
-    mesh,
-    chromaKey: entry.chroma_key === true || id === "original",
-    model_id: optionalString(entry.model_id),
-    theme_id: optionalString(entry.theme_id),
-    sort_order: typeof entry.sort_order === "number" ? entry.sort_order : 0,
-    photos: parsePhotos(entry.photos),
+    model_id: optionalString(row.modelId) ?? optionalString(row.model_id),
+    theme_id: optionalString(row.themeId) ?? optionalString(row.theme_id),
+    tier: optionalString(row.tier),
+    sort_order:
+      optionalNumber(row.sortOrder) ?? optionalNumber(row.sort_order) ?? 0,
+    price: optionalNumber(row.price),
+    replayPrice:
+      optionalNumber(row.replayPrice) ?? optionalNumber(row.replay_price),
+    maxWin: optionalNumber(row.maxWin) ?? optionalNumber(row.max_win),
+    poster: posterRaw ? toPublicMediaUrl(posterRaw) : undefined,
   };
 }
 
-function parseMotionPayload(data: CardsPayload): CatalogMotionCard[] {
+function parseMotionShelf(data: CardsPayload): CatalogMotionCard[] {
   if (!Array.isArray(data.cards)) return [];
   const cards: CatalogMotionCard[] = [];
   for (const entry of data.cards) {
-    const card = motionFromRow(entry);
+    const card = motionShelfFromRow(entry);
     if (card) cards.push(card);
   }
   return cards;
 }
 
-function parsePhotoPayload(data: PhotoPayload): CatalogPhotoCard[] {
+function photoShelfFromRow(entry: unknown): CatalogPhotoCard | null {
+  const row = asRecord(entry);
+  if (!row) return null;
+  const id = optionalString(row.id);
+  const label = optionalString(row.label);
+  if (!id || !label) return null;
+  const posterRaw =
+    optionalString(row.poster) ??
+    optionalString(row.clothes) ??
+    optionalString(row.bikini) ??
+    optionalString(row.background);
+  return {
+    id,
+    label,
+    model_id: optionalString(row.modelId) ?? optionalString(row.model_id),
+    theme_id: optionalString(row.themeId) ?? optionalString(row.theme_id),
+    sort_order:
+      optionalNumber(row.sortOrder) ?? optionalNumber(row.sort_order) ?? 0,
+    cardPrice:
+      optionalNumber(row.price) ??
+      optionalNumber(row.cardPrice) ??
+      optionalNumber(row.card_price),
+    poster: posterRaw ? toPublicMediaUrl(posterRaw) : undefined,
+  };
+}
+
+function parsePhotoShelf(data: PhotoPayload): CatalogPhotoCard[] {
   if (!Array.isArray(data.cards)) return [];
   const cards: CatalogPhotoCard[] = [];
   for (const entry of data.cards) {
-    if (
-      typeof entry.id !== "string" ||
-      typeof entry.label !== "string" ||
-      typeof entry.background !== "string" ||
-      typeof entry.bikini !== "string" ||
-      typeof entry.clothes !== "string" ||
-      typeof entry.mesh !== "string"
-    ) {
-      continue;
-    }
-    const introRaw = optionalString(entry.intro);
-    cards.push({
-      id: entry.id,
-      label: entry.label,
-      background: toPublicMediaUrl(entry.background),
-      bikini: toPublicMediaUrl(entry.bikini),
-      clothes: toPublicMediaUrl(entry.clothes),
-      mesh: toPublicMediaUrl(entry.mesh),
-      model_id: optionalString(entry.model_id),
-      theme_id: optionalString(entry.theme_id),
-      intro: introRaw ? toPublicMediaUrl(introRaw) : undefined,
-      cardPrice: typeof entry.card_price === "number" ? entry.card_price : undefined,
-    });
+    const card = photoShelfFromRow(entry);
+    if (card) cards.push(card);
   }
   return cards;
+}
+
+function motionPlayFromRow(entry: unknown): MotionPlayCard | null {
+  const row = asRecord(entry);
+  if (!row) return null;
+  const id = optionalString(row.id);
+  const label = optionalString(row.label);
+  const bottom =
+    optionalString(row.bottom) ?? optionalString(row.background);
+  const foreground = optionalString(row.foreground);
+  const meshRaw = optionalString(row.mesh);
+  if (!id || !label || !bottom || !foreground || !meshRaw) return null;
+  const bottomHd =
+    optionalString(row.backgroundHd) ?? optionalString(row.background_hd);
+  const foregroundHd =
+    optionalString(row.foregroundHd) ?? optionalString(row.foreground_hd);
+  const posterRaw = optionalString(row.poster);
+  const mesh = meshRaw.includes("/")
+    ? toPublicMediaUrl(meshRaw)
+    : toPublicMediaUrl(`mesh/${meshRaw}`);
+  return {
+    id,
+    label,
+    model_id: optionalString(row.modelId) ?? optionalString(row.model_id),
+    theme_id: optionalString(row.themeId) ?? optionalString(row.theme_id),
+    bottom: toPublicMediaUrl(bottom),
+    foreground: toPublicMediaUrl(foreground),
+    ...(bottomHd && foregroundHd
+      ? {
+          bottomHd: toPublicMediaUrl(bottomHd),
+          foregroundHd: toPublicMediaUrl(foregroundHd),
+        }
+      : {}),
+    mesh,
+    poster: posterRaw ? toPublicMediaUrl(posterRaw) : undefined,
+    chromaKey:
+      row.chromaKey === true || row.chroma_key === true || id === "original",
+  };
+}
+
+function photoPlayFromRow(entry: unknown): PhotoPlayCard | null {
+  const row = asRecord(entry);
+  if (!row) return null;
+  const id = optionalString(row.id);
+  const label = optionalString(row.label);
+  const background = optionalString(row.background);
+  const bikini = optionalString(row.bikini);
+  const clothes = optionalString(row.clothes);
+  const mesh = optionalString(row.mesh);
+  if (!id || !label || !background || !bikini || !clothes || !mesh) return null;
+  const introRaw = optionalString(row.intro);
+  return {
+    id,
+    label,
+    model_id: optionalString(row.modelId) ?? optionalString(row.model_id),
+    theme_id: optionalString(row.themeId) ?? optionalString(row.theme_id),
+    background: toPublicMediaUrl(background),
+    bikini: toPublicMediaUrl(bikini),
+    clothes: toPublicMediaUrl(clothes),
+    mesh: toPublicMediaUrl(mesh),
+    intro: introRaw ? toPublicMediaUrl(introRaw) : undefined,
+    cardPrice: optionalNumber(row.price) ?? optionalNumber(row.cardPrice),
+  };
 }
 
 export async function fetchCatalogMotionCards(): Promise<CatalogMotionCard[]> {
   try {
     const data = await api<CardsPayload>("/api/cards");
-    const cards = parseMotionPayload(data);
+    const cards = parseMotionShelf(data);
     if (cards.length > 0) return cards;
   } catch {
     // API down — use the static write-through mirror.
@@ -201,7 +278,7 @@ export async function fetchCatalogMotionCards(): Promise<CatalogMotionCard[]> {
   try {
     const response = await fetch("/cards/index.json", { cache: "no-store" });
     if (!response.ok) return [];
-    return parseMotionPayload((await response.json()) as CardsPayload);
+    return parseMotionShelf((await response.json()) as CardsPayload);
   } catch {
     return [];
   }
@@ -210,7 +287,7 @@ export async function fetchCatalogMotionCards(): Promise<CatalogMotionCard[]> {
 export async function fetchCatalogPhotoCards(): Promise<CatalogPhotoCard[]> {
   try {
     const data = await api<PhotoPayload>("/api/photo-scratch");
-    const cards = parsePhotoPayload(data);
+    const cards = parsePhotoShelf(data);
     if (cards.length > 0) return cards;
   } catch {
     // API down — use the static write-through mirror.
@@ -218,8 +295,36 @@ export async function fetchCatalogPhotoCards(): Promise<CatalogPhotoCard[]> {
   try {
     const response = await fetch("/photo-scratch/index.json", { cache: "no-store" });
     if (!response.ok) return [];
-    return parsePhotoPayload((await response.json()) as PhotoPayload);
+    return parsePhotoShelf((await response.json()) as PhotoPayload);
   } catch {
     return [];
+  }
+}
+
+export async function fetchMotionPlay(
+  cardId: string,
+): Promise<MotionPlayCard | null> {
+  const id = cardId.trim();
+  if (!id) return null;
+  try {
+    const data = await api<unknown>(`/api/cards/${encodeURIComponent(id)}/play`);
+    return motionPlayFromRow(data);
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchPhotoPlay(
+  cardId: string,
+): Promise<PhotoPlayCard | null> {
+  const id = cardId.trim();
+  if (!id) return null;
+  try {
+    const data = await api<unknown>(
+      `/api/photo-scratch/${encodeURIComponent(id)}/play`,
+    );
+    return photoPlayFromRow(data);
+  } catch {
+    return null;
   }
 }

@@ -8,7 +8,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { loadVideoSrc, releaseMediaElement } from "./shared/media";
-import { fetchCatalogMotionCards } from "./shared/catalog";
+import { fetchCatalogMotionCards, fetchMotionPlay } from "./shared/catalog";
 import type {
   ChannelKey,
   ChannelKeyframe,
@@ -599,10 +599,15 @@ function sanitizeDurationMs(value: number, fallback = DEFAULT_DURATION_MS): numb
 
 async function loadTransitionCards(): Promise<TransitionCard[]> {
   try {
-    const cards = await fetchCatalogMotionCards();
-    return cards
-      .filter((entry) => Boolean(entry.bottom))
-      .map((entry) => ({ id: entry.id, label: entry.label, bottom: entry.bottom }));
+    const shelf = await fetchCatalogMotionCards();
+    const plays = await Promise.all(
+      shelf.map(async (entry) => {
+        const play = await fetchMotionPlay(entry.id);
+        if (!play?.bottom) return null;
+        return { id: entry.id, label: entry.label, bottom: play.bottom };
+      }),
+    );
+    return plays.filter((entry): entry is TransitionCard => entry != null);
   } catch {
     return [];
   }

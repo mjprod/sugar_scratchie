@@ -517,10 +517,24 @@ def _photo_scratch_index_path(cards_dir: Path, card_id: str) -> Path:
     return _photo_scratch_dir(cards_dir, card_id) / "index.json"
 
 
-def _default_slot_label(slot_id: str, theme: str) -> str:
+def _default_slot_label(slot_id: str, theme: str = "") -> str:
+    """Generic photo name — not tied to a motion-card theme."""
+    del theme
     num = slot_id.replace("slot_", "")
     base = str(int(num)) if num.isdigit() else num
-    return f"{theme.strip()} – {base}" if theme.strip() else f"Photo {base}"
+    return f"Photo {base}"
+
+
+_THEME_SLOT_LABEL = re.compile(r"^.+\s+[–-]\s*\d+$")
+
+
+def _slot_display_label(slot_id: str, stored: object, theme: str = "") -> str:
+    """Prefer Photo N; rewrite legacy theme-prefixed labels like 'Nurse – 1'."""
+    generic = _default_slot_label(slot_id, theme)
+    text = stored.strip() if isinstance(stored, str) else ""
+    if not text or _THEME_SLOT_LABEL.fullmatch(text):
+        return generic
+    return text
 
 
 def _read_photo_scratch_index(cards_dir: Path, card_id: str) -> list[dict]:
@@ -949,7 +963,7 @@ def list_photo_scratch_slots(
     for i in range(1, PHOTO_SCRATCH_SLOT_COUNT + 1):
         slot_id = f"slot_{i:02d}"
         entry = raw.get(slot_id, {})
-        label = entry.get("label") or _default_slot_label(slot_id, theme)
+        label = _slot_display_label(slot_id, entry.get("label"), theme)
         mesh_path = photo_scratch_slot_mesh_path(cards_dir, card_id, slot_id)
         mesh_url = (
             photo_scratch_slot_mesh_url(card_id, slot_id) if mesh_path.is_file() else None

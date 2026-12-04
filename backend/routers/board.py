@@ -67,14 +67,33 @@ def _visible(status: str, state: _UserCardState, kind: str, card_id: str) -> boo
     return status == "published" or state.unlocked(kind, card_id)
 
 
-def _static_card(
+def _theme_entry(
+    theme_entries: dict[str | None, dict[str, Any]],
+    theme_id: str | None,
+    themes_by_id: dict[str, Theme],
+) -> dict[str, Any]:
+    theme = themes_by_id.get(theme_id) if theme_id else None
+    return theme_entries.setdefault(
+        theme_id,
+        {
+            "id": theme_id,
+            "label": theme.label if theme else "Other",
+            "sortOrder": theme.sort_order if theme else 1_000_000,
+            "motionCards": [],
+            "photoCards": [],
+            "premium": None,
+        },
+    )
+
+
+def _photo_card(
     photo: PhotoScratchCard, state: _UserCardState, *, for_sale: bool
 ) -> dict[str, Any]:
     price = photo.card_price or 0
     return {
         "id": photo.id,
-        "slotId": photo.slot_id,
         "label": photo.label,
+        "themeId": photo.theme_id,
         "price": price,
         # First-play offer. False when the card or influencer is off the store.
         "forSale": for_sale,
@@ -84,21 +103,11 @@ def _static_card(
 
 def _motion_card(
     card: MotionCard,
-    photos: list[PhotoScratchCard],
     state: _UserCardState,
     *,
     creator_for_sale: bool,
 ) -> dict[str, Any]:
-    # Photo forSale also needs the parent motion published (via motion_for_sale).
     motion_for_sale = creator_for_sale and card.status == "published"
-    statics = [
-        _static_card(
-            photo,
-            state,
-            for_sale=motion_for_sale and photo.status == "published",
-        )
-        for photo in photos
-    ]
     described = state.describe("motion", card.id, card.price)
     return {
         "id": card.id,
@@ -112,11 +121,6 @@ def _motion_card(
         "forSale": motion_for_sale,
         **described,
         "status": "unlocked" if described["unlocked"] else "locked",
-        # Unpublished photos the player does not own are filtered out above, so
-        # this total shrinks for strangers when a photo is unpublished.
-        "staticCardsOwned": sum(1 for s in statics if s["owned"]),
-        "staticCardsTotal": len(statics),
-        "staticCards": statics,
     }
 
 
@@ -134,6 +138,9 @@ def creator_board(
     first play. Unpublished cards are omitted unless this player already owns
     or has played them. `freePlayable` follows the theme free-play rule: played
     once and bought, pack-revealed, or free.
+
+    Motion and photo cards are siblings under the creator, grouped by each
+    card's own theme. Photos are not nested under a motion card.
     """
     creator = db.get(Creator, model_id)
     # Unpublished is hidden from buyers too (use deprecated to keep the profile).
@@ -147,16 +154,15 @@ def creator_board(
             .order_by(MotionCard.sort_order, MotionCard.id)
         )
     )
-    card_ids = [card.id for card in all_cards]
-    photos_by_card: dict[str, list[PhotoScratchCard]] = {card_id: [] for card_id in card_ids}
-    if card_ids:
-        for photo in db.scalars(
+    all_photos = list(
+        db.scalars(
             select(PhotoScratchCard)
-            .where(PhotoScratchCard.card_id.in_(card_ids))
-            .order_by(PhotoScratchCard.slot_id)
-        ):
-            photos_by_card[photo.card_id].append(photo)
-    photo_ids = [p.id for photos in photos_by_card.values() for p in photos]
+            .where(PhotoScratchCard.model_id == model_id)
+            .order_by(PhotoScratchCard.sort_order, PhotoScratchCard.id)
+        )
+    )
+    card_ids = [card.id for card in all_cards]
+    photo_ids = [photo.id for photo in all_photos]
     state = _UserCardState(db, user.id, card_ids + photo_ids)
 
     cards = [
@@ -164,14 +170,18 @@ def creator_board(
         for card in all_cards
         if _visible(card.status, state, "motion", card.id)
     ]
-    for card_id, photos in list(photos_by_card.items()):
-        photos_by_card[card_id] = [
-            photo
-            for photo in photos
-            if _visible(photo.status, state, "photo", photo.id)
-        ]
+    photos = [
+        photo
+        for photo in all_photos
+        if _visible(photo.status, state, "photo", photo.id)
+    ]
 
-    theme_ids = sorted({card.theme_id for card in cards if card.theme_id})
+    theme_ids = sorted(
+        {
+            *(card.theme_id for card in cards if card.theme_id),
+            *(photo.theme_id for photo in photos if photo.theme_id),
+        }
+    )
     themes_by_id = (
         {theme.id: theme for theme in db.scalars(select(Theme).where(Theme.id.in_(theme_ids)))}
         if theme_ids
@@ -181,30 +191,25 @@ def creator_board(
     ultra: dict[str, Any] | None = None
     creator_for_sale = creator.status == "published"
     for card in cards:
-        described = _motion_card(
-            card,
-            photos_by_card.get(card.id, []),
-            state,
-            creator_for_sale=creator_for_sale,
-        )
+        described = _motion_card(card, state, creator_for_sale=creator_for_sale)
         if card.tier == "ultra":
             ultra = described
             continue
-        theme = themes_by_id.get(card.theme_id) if card.theme_id else None
-        entry = theme_entries.setdefault(
-            card.theme_id,
-            {
-                "id": card.theme_id,
-                "label": theme.label if theme else "Other",
-                "sortOrder": theme.sort_order if theme else 1_000_000,
-                "motionCards": [],
-                "premium": None,
-            },
-        )
+        entry = _theme_entry(theme_entries, card.theme_id, themes_by_id)
         if card.tier == "premium":
             entry["premium"] = described
         else:
             entry["motionCards"].append(described)
+
+    for photo in photos:
+        entry = _theme_entry(theme_entries, photo.theme_id, themes_by_id)
+        entry["photoCards"].append(
+            _photo_card(
+                photo,
+                state,
+                for_sale=creator_for_sale and photo.status == "published",
+            )
+        )
 
     pack = db.scalar(
         select(Pack)

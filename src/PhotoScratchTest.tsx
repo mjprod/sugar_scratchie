@@ -67,7 +67,11 @@ import {
     type BubbleSoundBank,
 } from "./shared/bubbleSounds";
 import { ComboBurst, comboBurstSrc } from "./shared/ComboBurst";
-import { fetchCatalogPhotoCards, type CatalogPhotoCard } from "./shared/catalog";
+import {
+  fetchCatalogPhotoCards,
+  fetchPhotoPlay,
+  type CatalogPhotoCard,
+} from "./shared/catalog";
 import { playThemeIntro, releaseMediaElement } from "./shared/media";
 import type { BubbleSlotInfo } from "./shared/symbols";
 import { fetchThemeCatalog } from "./shared/themes";
@@ -205,20 +209,22 @@ function isGarmentFullyRevealed(
 }
 
 /** asian_2_slot_01 → asian_2; bare ids pass through. */
-function parentMotionCardId(entryId: string): string {
-  const match = entryId.trim().match(/^(.*)_slot_\d+$/i);
-  return match ? match[1] : entryId.trim();
-}
-
-function playlistForParent(
+/** Sibling photos on the same model + theme (photos are not nested under a motion card). */
+function playlistForSiblings(
   cards: PhotoScratchCardEntry[],
-  parentId: string,
+  entry: PhotoScratchCardEntry,
 ): PhotoScratchCardEntry[] {
-  const parent = parentId.trim();
-  if (!parent) return [];
-  const prefix = `${parent}_slot_`;
+  const modelId = entry.model_id?.trim() || "";
+  const themeId = entry.theme_id?.trim() || "";
   return cards
-    .filter((card) => card.id === parent || card.id.startsWith(prefix))
+    .filter((card) => {
+      if (card.id === entry.id) return true;
+      if (modelId && card.model_id?.trim() === modelId) {
+        if (!themeId) return true;
+        return (card.theme_id?.trim() || "") === themeId;
+      }
+      return false;
+    })
     .sort((a, b) =>
       a.id.localeCompare(b.id, undefined, { numeric: true, sensitivity: "base" }),
     );
@@ -460,14 +466,13 @@ function resolvePublishedEntry(
 }
 
 async function loadCardAssets(cardId: string) {
-  const cards = await fetchPhotoScratchIndex();
-  const entry = resolvePublishedEntry(cards, cardId);
-  if (!entry) throw new Error(`Photo card not found: ${cardId}`);
-    const [back, mid, front, meshRes] = await Promise.all([
-    loadImage(entry.background),
-    loadImage(entry.bikini),
-    loadImage(entry.clothes),
-    fetch(`${entry.mesh}${entry.mesh.includes("?") ? "&" : "?"}t=${Date.now()}`, {
+  const play = await fetchPhotoPlay(cardId);
+  if (!play) throw new Error(`Photo card not found: ${cardId}`);
+  const [back, mid, front, meshRes] = await Promise.all([
+    loadImage(play.background),
+    loadImage(play.bikini),
+    loadImage(play.clothes),
+    fetch(`${play.mesh}${play.mesh.includes("?") ? "&" : "?"}t=${Date.now()}`, {
       cache: "no-store",
     }),
   ]);
@@ -475,7 +480,7 @@ async function loadCardAssets(cardId: string) {
   const meshData = await meshRes.json();
   const mesh = parseTrackedMesh(meshData);
   if (!mesh) throw new Error(`Invalid mesh for card ${cardId}`);
-  return { back, mid, front, mesh, label: entry.label };
+  return { back, mid, front, mesh, label: play.label };
 }
 
 async function loadCardAssetsWithFallback(cardId: string) {
@@ -980,9 +985,7 @@ export function PhotoScratchTest() {
 
     const index = await fetchPhotoScratchIndex();
     const entry = resolvePublishedEntry(index, cardId);
-    const parentId = parentMotionCardId(entry?.id ?? cardId);
-    const siblings = playlistForParent(index, parentId);
-    setPlaylist(siblings);
+    setPlaylist(entry ? playlistForSiblings(index, entry) : []);
     setCompletedCardIds([]);
 
     if (entry) {

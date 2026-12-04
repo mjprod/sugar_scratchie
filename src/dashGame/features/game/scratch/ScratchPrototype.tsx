@@ -223,7 +223,7 @@ import {
 } from "../modules/videoSync";
 import {
   fetchCatalogMotionCards,
-  withPreferredVideoQuality,
+  fetchMotionPlay,
 } from "../shared/catalog";
 import {
   applyBoundThemeIntroSound,
@@ -575,9 +575,19 @@ function playlistCardsForGameSession(
 async function loadCards(): Promise<Card[]> {
   try {
     const cards = await fetchCatalogMotionCards();
-    return cards.length > 0
-      ? cards.map((card) => withPreferredVideoQuality(card))
-      : DEFAULT_CARDS;
+    if (cards.length === 0) return DEFAULT_CARDS;
+    // Shelf rows only — play media is fetched when a card is selected.
+    return cards.map((card) => ({
+      id: card.id,
+      label: card.label,
+      bottom: "",
+      foreground: "",
+      mesh: "",
+      chromaKey: card.id === "original",
+      model_id: card.model_id,
+      theme_id: card.theme_id,
+      sort_order: card.sort_order,
+    }));
   } catch {
     return DEFAULT_CARDS;
   }
@@ -3711,11 +3721,11 @@ export function ScratchPrototype({
     }
 
     let isCancelled = false;
+    const meshUrl = selectedMeshFile.includes("/")
+      ? `${selectedMeshFile}${selectedMeshFile.includes("?") ? "&" : "?"}v=${meshReloadToken}`
+      : `${MESH_DIRECTORY_SRC}/${encodeURIComponent(selectedMeshFile)}?v=${meshReloadToken}`;
 
-    fetch(
-      `${MESH_DIRECTORY_SRC}/${encodeURIComponent(selectedMeshFile)}?v=${meshReloadToken}`,
-      { cache: "no-store" },
-    )
+    fetch(meshUrl, { cache: "no-store" })
       .then((response) => (response.ok ? response.json() : null))
       .then((data) => {
         if (isCancelled || !data) return;
@@ -3727,6 +3737,35 @@ export function ScratchPrototype({
       isCancelled = true;
     };
   }, [meshReloadToken, selectedMeshFile]);
+
+  // Shelf → play: load video/mesh URLs for the selected card only.
+  useEffect(() => {
+    if (!card?.id) return;
+    if (card.bottom && card.foreground && card.mesh) return;
+    let cancelled = false;
+    void fetchMotionPlay(card.id).then((play) => {
+      if (cancelled || !play) return;
+      setCards((current) =>
+        current.map((entry) =>
+          entry.id === play.id
+            ? {
+                ...entry,
+                label: play.label,
+                bottom: play.bottom,
+                foreground: play.foreground,
+                mesh: play.mesh,
+                chromaKey: play.chromaKey,
+                model_id: play.model_id ?? entry.model_id,
+                theme_id: play.theme_id ?? entry.theme_id,
+              }
+            : entry,
+        ),
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [card?.id, card?.bottom, card?.foreground, card?.mesh]);
 
   // Switching cards: load that card's mesh and clear scratches/progress so holes
   // from the previous clip don't carry over onto the new fabric.
@@ -3908,6 +3947,8 @@ export function ScratchPrototype({
     // dep, skip-to-play never toggles introActive so the first null-ref run
     // never retries and the stage stays black.
     if (!cardsReady || !card) return;
+    // Shelf rows land first; wait for /play media before attaching decoders.
+    if (!card.bottom || !card.foreground) return;
 
     const bottomVideo = bottomVideoRef.current;
     const foregroundVideo = foregroundVideoRef.current;

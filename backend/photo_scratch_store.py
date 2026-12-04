@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
-from backend.cards import CardStatus, optional_card_price
+from backend.cards import CardStatus, _slot_display_label, optional_card_price, public_url
 from backend.db.models import Creator, MotionCard, PhotoScratchCard, Theme
 from backend.themes_store import find_theme_intro
 
@@ -33,6 +33,69 @@ class PhotoScratchCardInfo(BaseModel):
     # published: in the store. unpublished: hidden unless already owned or played.
     status: CardStatus = "published"
     sort_order: int = 0
+
+
+def _media_public(value: str | None) -> str:
+    raw = (value or "").strip()
+    if not raw:
+        return ""
+    if raw.startswith(("http://", "https://", "/", "blob:", "data:")):
+        return raw
+    return public_url(raw)
+
+
+def _photo_poster(row: PhotoScratchCard) -> str | None:
+    for candidate in (row.clothes, row.bikini, row.background):
+        url = _media_public(candidate)
+        if url:
+            return url
+    return None
+
+
+def photo_shelf_dict(row: PhotoScratchCard) -> dict[str, Any]:
+    """Slim player shelf row — no layers, mesh, parent card_id, or slot_id."""
+    return {
+        "id": row.id,
+        "label": _slot_display_label(row.slot_id, row.label),
+        "modelId": row.model_id,
+        "themeId": row.theme_id,
+        "sortOrder": row.sort_order,
+        "price": row.card_price or 0,
+        "poster": _photo_poster(row),
+    }
+
+
+def photo_play_dict(row: PhotoScratchCard, themes_dir: Path) -> dict[str, Any]:
+    """Player play payload for one published photo card."""
+    intro = find_theme_intro(themes_dir, row.theme_id) if row.theme_id else None
+    return {
+        "id": row.id,
+        "label": _slot_display_label(row.slot_id, row.label),
+        "modelId": row.model_id,
+        "themeId": row.theme_id,
+        "background": _media_public(row.background),
+        "bikini": _media_public(row.bikini),
+        "clothes": _media_public(row.clothes),
+        "mesh": _media_public(row.mesh),
+        "intro": _media_public(intro) if intro else None,
+        "price": row.card_price or 0,
+    }
+
+
+def list_photo_shelf(db: Session) -> list[dict[str, Any]]:
+    rows = db.scalars(
+        select(PhotoScratchCard)
+        .where(PhotoScratchCard.status == "published")
+        .order_by(PhotoScratchCard.sort_order, PhotoScratchCard.id)
+    ).all()
+    return [photo_shelf_dict(row) for row in rows]
+
+
+def get_photo_play(db: Session, root: Path, photo_id: str) -> dict[str, Any] | None:
+    row = db.get(PhotoScratchCard, photo_id)
+    if row is None or row.status != "published":
+        return None
+    return photo_play_dict(row, _themes_dir(root))
 
 
 def _index_path(root: Path) -> Path:
@@ -87,7 +150,7 @@ def _row_to_info(row: PhotoScratchCard, themes_dir: Path) -> PhotoScratchCardInf
         id=row.id,
         card_id=row.card_id,
         slot_id=row.slot_id,
-        label=row.label,
+        label=_slot_display_label(row.slot_id, row.label),
         background=row.background,
         bikini=row.bikini,
         clothes=row.clothes,
@@ -108,44 +171,11 @@ def list_photo_scratch_cards(
     rows = db.scalars(
         select(PhotoScratchCard).order_by(PhotoScratchCard.sort_order, PhotoScratchCard.id)
     ).all()
-    missing_theme = {row.card_id for row in rows if not row.theme_id}
-    parent_theme: dict[str, str] = {}
-    if missing_theme:
-        parent_theme = {
-            card_id: theme_id
-            for card_id, theme_id in db.execute(
-                select(MotionCard.id, MotionCard.theme_id).where(
-                    MotionCard.id.in_(missing_theme),
-                    MotionCard.theme_id.is_not(None),
-                )
-            )
-            if theme_id
-        }
-    infos: list[PhotoScratchCardInfo] = []
-    for row in rows:
-        info = _row_to_info(row, themes_dir)
-        inherited = parent_theme.get(row.card_id)
-        # Slots published before theme was stored still belong to the motion card's theme.
-        if not info.theme_id and inherited:
-            info = info.model_copy(
-                update={
-                    "theme_id": inherited,
-                    "intro": find_theme_intro(themes_dir, inherited),
-                }
-            )
-        infos.append(info)
+    infos = [_row_to_info(row, themes_dir) for row in rows]
     if not player_catalog:
         return infos
-    # A photo is player-visible only when it and its motion card are published.
-    parent_status = {
-        card_id: status
-        for card_id, status in db.execute(select(MotionCard.id, MotionCard.status))
-    }
-    return [
-        info
-        for info in infos
-        if info.status == "published" and parent_status.get(info.card_id) == "published"
-    ]
+    # Player shelf: the photo's own publish flag. Parent motion status is ignored.
+    return [info for info in infos if info.status == "published"]
 
 
 def write_photo_scratch_index(db: Session, root: Path) -> None:
@@ -271,13 +301,16 @@ def upsert_published(
         if parsed is None:
             continue
         parsed_card, parsed_slot = parsed
+        # Stamp model + theme from the workshop motion card so player APIs
+        # treat the photo as a sibling under the same model.
         db.add(
             PhotoScratchCard(
                 id=entry_id,
                 card_id=parsed_card,
                 slot_id=parsed_slot,
                 label=str(entry["label"]).strip(),
-                model_id=_optional_str(entry.get("model_id")),
+                model_id=_optional_str(entry.get("model_id"))
+                or (motion.model_id if motion is not None else None),
                 theme_id=_optional_str(entry.get("theme_id"))
                 or (motion.theme_id if motion is not None else None),
                 background=str(entry["background"]).strip(),

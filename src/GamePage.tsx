@@ -17,6 +17,7 @@ import {
   type PhotoCard,
   type ThemedMotionCard,
 } from "./game/session";
+import { fetchMotionPlay, fetchPhotoPlay } from "./shared/catalog";
 import { releaseMediaElement } from "./shared/media";
 
 type Phase =
@@ -52,24 +53,29 @@ function MotionPreview({ card }: { card: ThemedMotionCard }) {
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
-    // Hub cards show the dressed foreground clip, not the under-layer bottom video.
-    video.src = card.foreground;
-    video.load();
+    let cancelled = false;
+    let keepAlive = 0;
     const play = () => {
       void video.play().catch(() => undefined);
     };
-    video.addEventListener("loadeddata", play);
-    // Safari often suspends background <video>s in a row of five — nudge them.
-    const keepAlive = window.setInterval(() => {
-      if (video.paused) play();
-    }, 1200);
-    if (video.readyState >= 2) play();
+    void fetchMotionPlay(card.id).then((playCard) => {
+      if (cancelled || !playCard?.foreground) return;
+      // Hub cards show the dressed foreground clip, not the under-layer bottom video.
+      video.src = playCard.foreground;
+      video.load();
+      video.addEventListener("loadeddata", play);
+      keepAlive = window.setInterval(() => {
+        if (video.paused) play();
+      }, 1200);
+      if (video.readyState >= 2) play();
+    });
     return () => {
+      cancelled = true;
       video.removeEventListener("loadeddata", play);
-      window.clearInterval(keepAlive);
+      if (keepAlive) window.clearInterval(keepAlive);
       releaseMediaElement(video);
     };
-  }, [card.foreground, card.id]);
+  }, [card.id]);
 
   return (
     <video
@@ -85,11 +91,48 @@ function MotionPreview({ card }: { card: ThemedMotionCard }) {
 }
 
 function PhotoLayers({ photo }: { photo: PhotoCard }) {
+  const [layers, setLayers] = useState<{
+    background: string;
+    bikini: string;
+    clothes: string;
+  } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (photo.background && photo.bikini && photo.clothes) {
+      setLayers({
+        background: photo.background,
+        bikini: photo.bikini,
+        clothes: photo.clothes,
+      });
+      return;
+    }
+    void fetchPhotoPlay(photo.id).then((play) => {
+      if (cancelled || !play) return;
+      setLayers({
+        background: play.background,
+        bikini: play.bikini,
+        clothes: play.clothes,
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [photo.id, photo.background, photo.bikini, photo.clothes]);
+
+  if (!layers) {
+    return photo.poster ? (
+      <div className="game-hub-photo-layers">
+        <img alt="" src={photo.poster} />
+      </div>
+    ) : null;
+  }
+
   return (
     <div className="game-hub-photo-layers">
-      <img alt="" src={photo.background} />
-      <img alt="" src={photo.bikini} />
-      <img alt="" src={photo.clothes} />
+      <img alt="" src={layers.background} />
+      <img alt="" src={layers.bikini} />
+      <img alt="" src={layers.clothes} />
     </div>
   );
 }

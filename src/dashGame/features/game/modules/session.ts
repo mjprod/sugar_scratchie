@@ -21,13 +21,15 @@ export const GAME_HAND_SIZE = 5;
 export type MotionCard = {
   id: string;
   label: string;
-  bottom: string;
-  foreground: string;
-  mesh: string;
-  chromaKey: boolean;
+  /** Optional until play detail is fetched. */
+  bottom?: string;
+  foreground?: string;
+  mesh?: string;
+  chromaKey?: boolean;
   model_id?: string;
   theme_id?: string;
   sort_order?: number;
+  poster?: string;
 };
 
 export type ThemedMotionCard = MotionCard & {
@@ -39,10 +41,12 @@ export type PhotoCard = {
   label: string;
   model_id?: string;
   theme_id?: string;
-  background: string;
-  bikini: string;
-  clothes: string;
-  mesh: string;
+  /** Optional until play detail is fetched. */
+  background?: string;
+  bikini?: string;
+  clothes?: string;
+  mesh?: string;
+  poster?: string;
 };
 
 export type DealtRound = {
@@ -271,13 +275,10 @@ export async function loadGameCatalog(): Promise<GameCatalog> {
       .map((card) => ({
         id: card.id,
         label: card.label,
-        bottom: card.bottom,
-        foreground: card.foreground,
-        mesh: card.mesh,
-        chromaKey: card.chromaKey,
         model_id: card.model_id,
         theme_id: card.theme_id,
         sort_order: card.sort_order,
+        poster: card.poster,
         theme: themeForMotionCard(card, themeMap),
       }))
       .filter((card) => Boolean(card.theme.trim()));
@@ -289,10 +290,7 @@ export async function loadGameCatalog(): Promise<GameCatalog> {
         label: card.label,
         model_id: card.model_id,
         theme_id: card.theme_id,
-        background: card.background,
-        bikini: card.bikini,
-        clothes: card.clothes,
-        mesh: card.mesh,
+        poster: card.poster,
       })),
     };
     gameCatalogCache = next;
