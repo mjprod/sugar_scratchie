@@ -204,3 +204,21 @@ def test_delete_stickers_leaves_the_background(db_session, tmp_path: Path):
     with pytest.raises(HTTPException) as exc:
         delete_theme_photo_sticker(db_session, themes_dir, theme_id)
     assert exc.value.status_code == 404
+
+
+def test_delete_movie_sticker_when_only_poster_exists(db_session, tmp_path: Path):
+    theme_id, themes_dir = _theme(db_session, tmp_path)
+    asyncio.run(
+        upload_theme_movie_sticker_poster(
+            db_session,
+            themes_dir,
+            theme_id,
+            _upload(_png(32, 48), "frame.png"),
+        )
+    )
+    assert (themes_dir / theme_id / "movie-sticker-poster.webp").exists()
+
+    info = delete_theme_movie_sticker(db_session, themes_dir, theme_id)
+    assert info.movie_sticker is None
+    assert info.movie_sticker_poster is None
+    assert not (themes_dir / theme_id / "movie-sticker-poster.webp").exists()
