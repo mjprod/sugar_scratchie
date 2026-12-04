@@ -17,6 +17,11 @@ export type ThemeInfo = {
   intro?: string | null;
   /** Background photo for this theme. Not a frame of the intro clip. */
   poster?: string | null;
+  /** Movie sticker clip. The poster is a still from its first frame. */
+  movie_sticker?: string | null;
+  movie_sticker_poster?: string | null;
+  /** Photo-scratch sticker still. */
+  photo_sticker?: string | null;
   /** Optional loop that replaces the game-wide default for this theme. */
   bgm?: string | null;
   /** reuse plays a symbol group. own plays files uploaded for this theme. */
@@ -100,6 +105,38 @@ export async function deleteThemePoster(themeId: string): Promise<ThemeInfo> {
   return api<ThemeInfo>(`/api/themes/${encodeURIComponent(themeId)}/poster`, {
     method: "DELETE",
   });
+}
+
+async function uploadThemeFile(path: string, file: File): Promise<ThemeInfo> {
+  const form = new FormData();
+  form.append("file", file);
+  const response = await operatorFetch(path, { method: "POST", body: form });
+  if (!response.ok) {
+    const text = await response.text();
+    throw new Error(text || response.statusText);
+  }
+  return response.json() as Promise<ThemeInfo>;
+}
+
+/** Uploads the movie sticker mp4. A new clip clears the previous poster frame. */
+export async function uploadThemeMovieSticker(themeId: string, file: File): Promise<ThemeInfo> {
+  return uploadThemeFile(`/api/themes/${encodeURIComponent(themeId)}/movie-sticker`, file);
+}
+
+/** Uploads the still grabbed from the movie sticker's first frame. */
+export async function uploadThemeMovieStickerPoster(
+  themeId: string,
+  file: File,
+): Promise<ThemeInfo> {
+  return uploadThemeFile(
+    `/api/themes/${encodeURIComponent(themeId)}/movie-sticker-poster`,
+    file,
+  );
+}
+
+/** Uploads the photo-scratch sticker. Stored as WebP. */
+export async function uploadThemePhotoSticker(themeId: string, file: File): Promise<ThemeInfo> {
+  return uploadThemeFile(`/api/themes/${encodeURIComponent(themeId)}/photo-sticker`, file);
 }
 
 /** Uploads the one-time intro clip played in-game before the player's first scratch. */

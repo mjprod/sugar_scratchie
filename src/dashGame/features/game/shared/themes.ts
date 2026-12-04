@@ -9,6 +9,11 @@ export type ThemeInfo = {
   created_at?: number | null
   /** One-time in-game intro clip shared by every motion card in this theme. */
   intro?: string | null
+  /** Movie sticker clip. The poster is a still from its first frame. */
+  movie_sticker?: string | null
+  movie_sticker_poster?: string | null
+  /** Photo-scratch sticker still. */
+  photo_sticker?: string | null
   /** Optional loop that replaces the game-wide default for this theme. */
   bgm?: string | null
   cardOverlayColorStart?: string | null
@@ -29,6 +34,22 @@ function emptyCatalog(): ThemeCatalog {
   return { themes: [], defaultBgm: null }
 }
 
+const THEME_MEDIA_KEYS = [
+  'bgm',
+  'movie_sticker',
+  'movie_sticker_poster',
+  'photo_sticker',
+] as const
+
+function normalizeThemeMedia(theme: ThemeInfo): ThemeInfo {
+  const next: ThemeInfo = { ...theme }
+  for (const key of THEME_MEDIA_KEYS) {
+    const raw = theme[key]
+    if (typeof raw === 'string' && raw.trim()) next[key] = normalizeMediaUrl(raw.trim())
+  }
+  return next
+}
+
 /** Themes plus the game-wide default music URL (read-only, shared across callers). */
 export function fetchThemeCatalog(): Promise<ThemeCatalog> {
   return cachedRequest('/api/themes', CATALOG_TTL_MS, async () => {
@@ -42,10 +63,7 @@ export function fetchThemeCatalog(): Promise<ThemeCatalog> {
           : ''
       return {
         themes: Array.isArray(data.themes)
-          ? data.themes.map((theme) => {
-              const raw = typeof theme?.bgm === 'string' ? theme.bgm.trim() : ''
-              return raw ? { ...theme, bgm: normalizeMediaUrl(raw) } : theme
-            })
+          ? data.themes.map((theme) => normalizeThemeMedia(theme))
           : [],
         defaultBgm: defaultBgm || null,
       }

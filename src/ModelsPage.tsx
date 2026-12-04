@@ -83,7 +83,14 @@ import {
   type PhotoScratchSlot,
 } from "./shared/models";
 import { CardPricingControl, CardTierBadge } from "./CardPricingControl";
-import { fetchThemes, uploadThemePoster, type ThemeInfo } from "./shared/themes";
+import {
+  fetchThemes,
+  uploadThemeMovieSticker,
+  uploadThemeMovieStickerPoster,
+  uploadThemePhotoSticker,
+  uploadThemePoster,
+  type ThemeInfo,
+} from "./shared/themes";
 import {
   labelFromProjectId,
   PROJECT_ID_PATTERN,
@@ -648,6 +655,8 @@ export function ModelsPage() {
   const themeAvatarInputRef = useRef<HTMLInputElement>(null);
   const trailerInputRef = useRef<HTMLInputElement>(null);
   const themePosterInputRef = useRef<HTMLInputElement>(null);
+  const movieStickerInputRef = useRef<HTMLInputElement>(null);
+  const photoStickerInputRef = useRef<HTMLInputElement>(null);
   const flagInputRef = useRef<HTMLInputElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
   const modelPosterInputRef = useRef<HTMLInputElement>(null);
@@ -663,7 +672,11 @@ export function ModelsPage() {
   const [trailerPosterTargetId, setTrailerPosterTargetId] = useState("");
   const [motionPosterTargetId, setMotionPosterTargetId] = useState("");
   const [themePosterTargetId, setThemePosterTargetId] = useState("");
+  const [movieStickerTargetId, setMovieStickerTargetId] = useState("");
+  const [photoStickerTargetId, setPhotoStickerTargetId] = useState("");
   const [themePosterPreview, setThemePosterPreview] = useState<Record<string, string>>({});
+  const [movieStickerPreview, setMovieStickerPreview] = useState<Record<string, string>>({});
+  const [photoStickerPreview, setPhotoStickerPreview] = useState<Record<string, string>>({});
   const [flagTargetId, setFlagTargetId] = useState("");
   const [videoTarget, setVideoTarget] = useState<{
     modelId: string;
@@ -689,9 +702,14 @@ export function ModelsPage() {
 
   const themePosterPreviewRef = useRef(themePosterPreview);
   themePosterPreviewRef.current = themePosterPreview;
+  const photoStickerPreviewRef = useRef(photoStickerPreview);
+  photoStickerPreviewRef.current = photoStickerPreview;
   useEffect(() => {
     return () => {
       for (const url of Object.values(themePosterPreviewRef.current)) {
+        if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+      }
+      for (const url of Object.values(photoStickerPreviewRef.current)) {
         if (url.startsWith("blob:")) URL.revokeObjectURL(url);
       }
     };
@@ -1284,6 +1302,76 @@ export function ModelsPage() {
     }
   }
 
+  async function handleMovieStickerUpload(themeId: string, file: File) {
+    setBusy(true);
+    setError("");
+    const poster = await captureVideoFirstFrame(file).catch(() => null);
+    if (poster) setMovieStickerPreview((current) => ({ ...current, [themeId]: poster }));
+    try {
+      try {
+        await uploadThemeMovieSticker(themeId, file);
+      } catch (caught) {
+        if (poster) {
+          setMovieStickerPreview((current) => {
+            if (current[themeId] !== poster) return current;
+            const next = { ...current };
+            delete next[themeId];
+            return next;
+          });
+        }
+        setError(caught instanceof Error ? caught.message : String(caught));
+        return;
+      }
+
+      // The clip upload removes the previous poster. Refresh before the new
+      // frame is stored so a poster failure cannot keep that deleted URL.
+      await refresh().catch(() => undefined);
+      if (!poster) {
+        setError("Movie sticker saved, but a poster frame could not be generated.");
+        return;
+      }
+
+      try {
+        await uploadThemeMovieStickerPoster(
+          themeId,
+          dataUrlToFile(poster, "movie-sticker-poster.webp"),
+        );
+        await refresh();
+      } catch (caught) {
+        const detail = caught instanceof Error ? caught.message : String(caught);
+        setError(`Movie sticker saved, but the poster was not stored. ${detail}`);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handlePhotoStickerUpload(themeId: string, file: File) {
+    const preview = URL.createObjectURL(file);
+    setPhotoStickerPreview((current) => {
+      const previous = current[themeId];
+      if (previous?.startsWith("blob:")) URL.revokeObjectURL(previous);
+      return { ...current, [themeId]: preview };
+    });
+    setBusy(true);
+    setError("");
+    try {
+      await uploadThemePhotoSticker(themeId, file);
+      await refresh();
+    } catch (caught) {
+      setPhotoStickerPreview((current) => {
+        if (current[themeId] !== preview) return current;
+        URL.revokeObjectURL(preview);
+        const next = { ...current };
+        delete next[themeId];
+        return next;
+      });
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleFlagUpload(modelId: string, file: File) {
     setBusy(true);
     setError("");
@@ -1547,7 +1635,17 @@ export function ModelsPage() {
                 setThemePosterTargetId(themeId);
                 themePosterInputRef.current?.click();
               }}
+              onMovieStickerClick={(themeId) => {
+                setMovieStickerTargetId(themeId);
+                movieStickerInputRef.current?.click();
+              }}
+              onPhotoStickerClick={(themeId) => {
+                setPhotoStickerTargetId(themeId);
+                photoStickerInputRef.current?.click();
+              }}
               themePosterPreview={themePosterPreview}
+              movieStickerPreview={movieStickerPreview}
+              photoStickerPreview={photoStickerPreview}
               onFlagClick={() => {
                 setFlagTargetId(selectedModel.id);
                 flagInputRef.current?.click();
@@ -2120,6 +2218,32 @@ export function ModelsPage() {
           event.currentTarget.value = "";
           if (file && themePosterTargetId) {
             void handleThemePosterUpload(themePosterTargetId, file);
+          }
+        }}
+      />
+      <input
+        ref={movieStickerInputRef}
+        accept="video/mp4,.mp4"
+        hidden
+        type="file"
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = "";
+          if (file && movieStickerTargetId) {
+            void handleMovieStickerUpload(movieStickerTargetId, file);
+          }
+        }}
+      />
+      <input
+        ref={photoStickerInputRef}
+        accept="image/webp,image/png,image/jpeg,.webp,.png,.jpg,.jpeg"
+        hidden
+        type="file"
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = "";
+          if (file && photoStickerTargetId) {
+            void handlePhotoStickerUpload(photoStickerTargetId, file);
           }
         }}
       />
@@ -2873,6 +2997,8 @@ function ModelDetail({
   suggestedTags,
   themeCatalog,
   themePosterPreview,
+  movieStickerPreview,
+  photoStickerPreview,
   videoPosters,
   onAssignCard,
   onAvatarClick,
@@ -2883,6 +3009,8 @@ function ModelDetail({
   onMotionPosterClick,
   onGenerateMotionPoster,
   onThemePosterClick,
+  onMovieStickerClick,
+  onPhotoStickerClick,
   onCancelCreateCard,
   onCancelRename,
   onCardIdChange,
@@ -2943,6 +3071,8 @@ function ModelDetail({
   suggestedTags: string[];
   themeCatalog: ThemeInfo[];
   themePosterPreview: Record<string, string>;
+  movieStickerPreview: Record<string, string>;
+  photoStickerPreview: Record<string, string>;
   videoPosters: Record<string, string>;
   onAssignCard: (cardId: string, modelId: string) => void;
   onAvatarClick: () => void;
@@ -2953,6 +3083,8 @@ function ModelDetail({
   onMotionPosterClick: (cardId: string) => void;
   onGenerateMotionPoster: (cardId: string, motionUrl: string) => void;
   onThemePosterClick: (themeId: string) => void;
+  onMovieStickerClick: (themeId: string) => void;
+  onPhotoStickerClick: (themeId: string) => void;
   onCancelCreateCard: () => void;
   onCancelRename: () => void;
   onCardIdChange: (value: string) => void;
@@ -3573,11 +3705,21 @@ function ModelDetail({
                       resolveThemeCatalogId(group.theme, themeCatalog);
                 const themeAvatarUrl =
                   themeId && model.theme_avatars ? model.theme_avatars[themeId] : undefined;
-                const savedPoster = themeId
-                  ? themeCatalog.find((theme) => theme.id === themeId)?.poster?.trim() || ""
-                  : "";
+                const themeRecord = themeId
+                  ? themeCatalog.find((theme) => theme.id === themeId)
+                  : undefined;
+                const savedPoster = themeRecord?.poster?.trim() || "";
                 const themePosterUrl = themeId
                   ? themePosterPreview[themeId] || savedPoster
+                  : "";
+                const movieStickerSrc = themeId
+                  ? stickerPreviewSrc(
+                      movieStickerPreview[themeId],
+                      themeRecord?.movie_sticker_poster,
+                    )
+                  : "";
+                const photoStickerSrc = themeId
+                  ? stickerPreviewSrc(photoStickerPreview[themeId], themeRecord?.photo_sticker)
                   : "";
                 return (
                   <div key={themeKey(group.theme)} className="models-theme-group">
@@ -3606,6 +3748,14 @@ function ModelDetail({
                                     : ""
                               }
                               onUpload={() => onThemePosterClick(themeId)}
+                            />
+                          ) : null}
+                          {themeId ? (
+                            <ThemeStickerSlot
+                              busy={busy}
+                              label="movie sticker"
+                              src={movieStickerSrc}
+                              onUpload={() => onMovieStickerClick(themeId)}
                             />
                           ) : null}
                           {themeId ? (
@@ -3659,7 +3809,11 @@ function ModelDetail({
                       busy={busy}
                       modelId={model.id}
                       photos={photoCatalog}
+                      photoStickerSrc={photoStickerSrc}
                       themeId={themeId}
+                      onPhotoStickerClick={
+                        themeId ? () => onPhotoStickerClick(themeId) : undefined
+                      }
                       onSavePhotoStatus={onSavePhotoStatus}
                     />
                   </div>
@@ -3851,6 +4005,45 @@ function StaticMotionThumb({ card }: { card: CardInfo }) {
       aria-hidden
       className="models-card-thumb models-card-thumb--empty models-card-thumb--static"
     />
+  );
+}
+
+function stickerPreviewSrc(preview: string | undefined, saved: string | null | undefined): string {
+  const raw = preview || saved?.trim() || "";
+  if (!raw) return "";
+  if (raw.startsWith("blob:") || raw.startsWith("data:")) return raw;
+  return previewSource(raw);
+}
+
+function ThemeStickerSlot({
+  busy,
+  label,
+  src,
+  onUpload,
+}: {
+  busy: boolean;
+  label: string;
+  src: string;
+  onUpload: () => void;
+}) {
+  const filled = Boolean(src);
+  return (
+    <button
+      type="button"
+      className={filled ? "models-theme-sticker is-filled" : "models-theme-sticker"}
+      disabled={busy}
+      aria-label={filled ? `Replace ${label}` : `Upload ${label}`}
+      title={filled ? `Replace ${label}` : `Upload ${label}`}
+      onClick={onUpload}
+    >
+      {filled ? (
+        <img alt="" src={src} />
+      ) : (
+        <span className="models-theme-sticker-empty">
+          <Upload size={12} strokeWidth={2} />
+        </span>
+      )}
+    </button>
   );
 }
 
@@ -4106,13 +4299,17 @@ function ThemePhotosSection({
   busy,
   modelId,
   photos,
+  photoStickerSrc,
   themeId,
+  onPhotoStickerClick,
   onSavePhotoStatus,
 }: {
   busy: boolean;
   modelId: string;
   photos: PublishedPhotoInfo[];
+  photoStickerSrc: string;
   themeId: string | null | undefined;
+  onPhotoStickerClick?: () => void;
   onSavePhotoStatus: (cardId: string, slotId: string, status: CardStatus) => void;
 }) {
   // Published photo cards belong to the model + theme — not to a motion card.
@@ -4132,9 +4329,19 @@ function ThemePhotosSection({
         <Text className="models-card-panel-label" color="gray" size="1" weight="medium">
           Photos
         </Text>
-        <Text color="gray" size="1">
-          {themePhotos.length} card{themePhotos.length === 1 ? "" : "s"}
-        </Text>
+        <Flex align="center" gap="2">
+          <Text color="gray" size="1">
+            {themePhotos.length} card{themePhotos.length === 1 ? "" : "s"}
+          </Text>
+          {onPhotoStickerClick ? (
+            <ThemeStickerSlot
+              busy={busy}
+              label="photo sticker"
+              src={photoStickerSrc}
+              onUpload={onPhotoStickerClick}
+            />
+          ) : null}
+        </Flex>
       </Flex>
 
       {themePhotos.length === 0 ? (

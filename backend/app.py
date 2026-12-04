@@ -141,6 +141,8 @@ from backend.themes_store import (
     delete_theme,
     delete_theme_bgm,
     delete_theme_intro,
+    delete_theme_movie_sticker,
+    delete_theme_photo_sticker,
     delete_theme_poster,
     ensure_themes_bootstrapped,
     find_default_bgm,
@@ -151,6 +153,9 @@ from backend.themes_store import (
     upload_theme_bgm,
     upload_theme_bubble,
     upload_theme_intro,
+    upload_theme_movie_sticker,
+    upload_theme_movie_sticker_poster,
+    upload_theme_photo_sticker,
     upload_theme_poster,
 )
 from backend.generation_models_store import (
@@ -1845,6 +1850,60 @@ def remove_theme_poster(
     db: Annotated[Session, Depends(get_session)],
 ) -> dict:
     theme = delete_theme_poster(db, THEMES_DIR, theme_id, lotties_dir=LOTTIES_DIR)
+    return theme.dict()
+
+
+@app.post("/api/themes/{theme_id}/movie-sticker")
+async def post_theme_movie_sticker(
+    theme_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+) -> dict:
+    theme = await upload_theme_movie_sticker(
+        db, THEMES_DIR, theme_id, file, lotties_dir=LOTTIES_DIR
+    )
+    return theme.dict()
+
+
+@app.post("/api/themes/{theme_id}/movie-sticker-poster")
+async def post_theme_movie_sticker_poster(
+    theme_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+) -> dict:
+    theme = await upload_theme_movie_sticker_poster(
+        db, THEMES_DIR, theme_id, file, lotties_dir=LOTTIES_DIR
+    )
+    return theme.dict()
+
+
+@app.delete("/api/themes/{theme_id}/movie-sticker")
+def remove_theme_movie_sticker(
+    theme_id: str,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    theme = delete_theme_movie_sticker(db, THEMES_DIR, theme_id, lotties_dir=LOTTIES_DIR)
+    return theme.dict()
+
+
+@app.post("/api/themes/{theme_id}/photo-sticker")
+async def post_theme_photo_sticker(
+    theme_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+) -> dict:
+    theme = await upload_theme_photo_sticker(
+        db, THEMES_DIR, theme_id, file, lotties_dir=LOTTIES_DIR
+    )
+    return theme.dict()
+
+
+@app.delete("/api/themes/{theme_id}/photo-sticker")
+def remove_theme_photo_sticker(
+    theme_id: str,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    theme = delete_theme_photo_sticker(db, THEMES_DIR, theme_id, lotties_dir=LOTTIES_DIR)
     return theme.dict()
 
 
