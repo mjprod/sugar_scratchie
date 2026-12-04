@@ -600,14 +600,13 @@ function sanitizeDurationMs(value: number, fallback = DEFAULT_DURATION_MS): numb
 async function loadTransitionCards(): Promise<TransitionCard[]> {
   try {
     const shelf = await fetchCatalogMotionCards();
-    const plays = await Promise.all(
-      shelf.map(async (entry) => {
-        const play = await fetchMotionPlay(entry.id);
-        if (!play?.bottom) return null;
-        return { id: entry.id, label: entry.label, bottom: play.bottom };
-      }),
-    );
-    return plays.filter((entry): entry is TransitionCard => entry != null);
+    const cards: TransitionCard[] = [];
+    for (const entry of shelf) {
+      const play = await fetchMotionPlay(entry.id);
+      if (!play?.bottom) continue;
+      cards.push({ id: entry.id, label: entry.label, bottom: play.bottom });
+    }
+    return cards;
   } catch {
     return [];
   }
