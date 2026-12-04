@@ -16,20 +16,24 @@ from backend.routers.packs import _deal_pools
 from tests.conftest import register_and_login
 
 CARDS_DIR = Path(__file__).resolve().parents[1] / "public" / "cards"
+MESH_DIR = Path(__file__).resolve().parents[1] / "public" / "mesh"
 
 
 def _stub_card_videos(*card_ids: str) -> None:
-    """`/api/cards` only lists rows that have background + foreground clips."""
+    """`/api/cards` lists rows that have background + foreground clips and a mesh."""
+    MESH_DIR.mkdir(parents=True, exist_ok=True)
     for card_id in card_ids:
         card_dir = CARDS_DIR / card_id
         card_dir.mkdir(parents=True, exist_ok=True)
         (card_dir / "background.mp4").write_bytes(b"clip")
         (card_dir / "foreground.mp4").write_bytes(b"clip")
+        (MESH_DIR / f"{card_id}.json").write_text("{}", encoding="utf-8")
 
 
 def _cleanup_card_videos(*card_ids: str) -> None:
     for card_id in card_ids:
         shutil.rmtree(CARDS_DIR / card_id, ignore_errors=True)
+        (MESH_DIR / f"{card_id}.json").unlink(missing_ok=True)
 
 
 def _grant(client: TestClient, user_id: str, diamonds: int = 500) -> None:
