@@ -99,6 +99,7 @@ function PhotoLayers({ photo }: { photo: PhotoCard }) {
 
   useEffect(() => {
     let cancelled = false;
+    setLayers(null);
     if (photo.background && photo.bikini && photo.clothes) {
       setLayers({
         background: photo.background,
