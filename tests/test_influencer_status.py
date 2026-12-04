@@ -148,7 +148,9 @@ def test_deprecated_blocks_new_sales_and_keeps_owned_cards(client, dashboard_hea
     assert locked["status"] == "locked"
     assert locked["forSale"] is False
     assert locked["price"] == 10
-    photo = locked["staticCards"][0]
+    assert "staticCards" not in locked
+    photo = board.json()["themes"][0]["photoCards"][0]
+    assert photo["id"] == f"{card_id}_slot_01"
     assert photo["unlocked"] is False
     assert photo["forSale"] is False
     assert photo["price"] == 4

@@ -301,8 +301,12 @@ def test_pack_opening_deals_real_standard_cards(client):
     standard = board["themes"][0]["motionCards"][0]
     assert standard["id"] == ids["standard"]
     assert standard["status"] == "unlocked"
-    assert standard["staticCardsOwned"] == 2
-    assert standard["staticCardsTotal"] == 2
+    photos = {photo["id"]: photo for photo in board["themes"][0]["photoCards"]}
+    assert set(photos) == {
+        f"{ids['standard']}_slot_01",
+        f"{ids['standard']}_slot_02",
+    }
+    assert all(photo["owned"] for photo in photos.values())
     assert board["motionCardsOwned"] == 1
 
 
@@ -326,14 +330,18 @@ def test_board_shape(client):
     assert standard["price"] == 10
     assert standard["status"] == "locked"
     assert standard["forSale"] is True
-    assert standard["staticCardsTotal"] == 2
-    statics = {s["id"]: s for s in standard["staticCards"]}
-    bought = statics[f"{ids['standard']}_slot_01"]
+    assert "staticCards" not in standard
+    photos = {photo["id"]: photo for photo in theme["photoCards"]}
+    assert set(photos) == {
+        f"{ids['standard']}_slot_01",
+        f"{ids['standard']}_slot_02",
+    }
+    bought = photos[f"{ids['standard']}_slot_01"]
     assert bought["price"] == 5
     assert bought["unlocked"] is True
     assert bought["forSale"] is True
     assert bought["freePlayable"] is True
-    assert statics[f"{ids['standard']}_slot_02"]["freePlayable"] is False
+    assert photos[f"{ids['standard']}_slot_02"]["freePlayable"] is False
 
     premium = theme["premium"]
     assert premium["id"] == ids["premium"]

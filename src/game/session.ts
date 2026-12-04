@@ -8,13 +8,14 @@ export const GAME_HAND_SIZE = 5;
 export type MotionCard = {
   id: string;
   label: string;
-  bottom: string;
-  foreground: string;
-  mesh: string;
-  chromaKey: boolean;
+  bottom?: string;
+  foreground?: string;
+  mesh?: string;
+  chromaKey?: boolean;
   model_id?: string;
   theme_id?: string;
   sort_order?: number;
+  poster?: string;
 };
 
 export type ThemedMotionCard = MotionCard & {
@@ -25,10 +26,12 @@ export type PhotoCard = {
   id: string;
   label: string;
   model_id?: string;
-  background: string;
-  bikini: string;
-  clothes: string;
-  mesh: string;
+  theme_id?: string;
+  background?: string;
+  bikini?: string;
+  clothes?: string;
+  mesh?: string;
+  poster?: string;
 };
 
 export type DealtRound = {
@@ -132,18 +135,24 @@ export async function loadGameCatalog(): Promise<{
     .map((card) => ({
       id: card.id,
       label: card.label,
-      bottom: card.bottom,
-      foreground: card.foreground,
-      mesh: card.mesh,
-      chromaKey: card.chromaKey,
       model_id: card.model_id,
       theme_id: card.theme_id,
       sort_order: card.sort_order,
+      poster: card.poster,
       theme: themeForMotionCard(card, themeMap),
     }))
     .filter((card) => Boolean(card.theme.trim()));
 
-  return { motion, photos };
+  return {
+    motion,
+    photos: photos.map((card) => ({
+      id: card.id,
+      label: card.label,
+      model_id: card.model_id,
+      theme_id: card.theme_id,
+      poster: card.poster,
+    })),
+  };
 }
 
 /** Pick up to `count` motion cards, each with a distinct theme. */

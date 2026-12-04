@@ -318,6 +318,127 @@ def list_cards(
     return cards
 
 
+def _motion_poster_url(root: Path, cards_dir: Path, card_id: str) -> str | None:
+    del root  # poster helpers take card_dir + card_id
+    card_dir = cards_dir / card_id
+    poster = find_card_motion_poster(card_dir, card_id)
+    if poster:
+        return poster
+    return find_card_trailer_poster(card_dir, card_id)
+
+
+def motion_shelf_dict(
+    row: MotionCard,
+    root: Path,
+    cards_dir: Path,
+    mesh_dir: Path,
+) -> dict[str, Any] | None:
+    """Slim player shelf row — same readiness gate as play (mp4s + mesh)."""
+    card_dir = cards_dir / row.id
+    if not (card_dir / "background.mp4").is_file() or not (card_dir / "foreground.mp4").is_file():
+        return None
+    if f"{row.id}.json" not in mesh_names(mesh_dir):
+        return None
+    return {
+        "id": row.id,
+        "label": row.label,
+        "modelId": row.model_id,
+        "themeId": row.theme_id,
+        "tier": row.tier,
+        "sortOrder": row.sort_order,
+        "price": row.price,
+        "replayPrice": row.replay_price,
+        "maxWin": row.max_win,
+        "poster": _motion_poster_url(root, cards_dir, row.id),
+    }
+
+
+def motion_play_dict(
+    row: MotionCard,
+    root: Path,
+    cards_dir: Path,
+    mesh_dir: Path,
+) -> dict[str, Any] | None:
+    """Player play payload for one published motion card."""
+    card_dir = cards_dir / row.id
+    background = card_dir / "background.mp4"
+    foreground = card_dir / "foreground.mp4"
+    if not background.is_file() or not foreground.is_file():
+        return None
+    meshes = mesh_names(mesh_dir)
+    mesh_name = f"{row.id}.json"
+    if mesh_name not in meshes:
+        return None
+    hd = card_hd_paths(root, cards_dir, row.id)
+    return {
+        "id": row.id,
+        "label": row.label,
+        "modelId": row.model_id,
+        "themeId": row.theme_id,
+        "background": public_url(versioned_workspace_path(root, background)),
+        "foreground": public_url(versioned_workspace_path(root, foreground)),
+        "backgroundHd": (
+            public_url(versioned_workspace_path(root, hd[0])) if hd else None
+        ),
+        "foregroundHd": (
+            public_url(versioned_workspace_path(root, hd[1])) if hd else None
+        ),
+        "mesh": public_url(f"mesh/{mesh_name}"),
+        "poster": _motion_poster_url(root, cards_dir, row.id),
+        "chromaKey": row.id == ORIGINAL_ID,
+    }
+
+
+def list_motion_shelf(
+    db: Session,
+    root: Path,
+    cards_dir: Path,
+    mesh_dir: Path,
+) -> list[dict[str, Any]]:
+    rows = db.scalars(
+        select(MotionCard)
+        .where(MotionCard.status == "published")
+        .order_by(MotionCard.model_id.nullsfirst(), MotionCard.sort_order, MotionCard.id)
+    ).all()
+    shelf: list[dict[str, Any]] = []
+    for row in rows:
+        entry = motion_shelf_dict(row, root, cards_dir, mesh_dir)
+        if entry is not None:
+            shelf.append(entry)
+    return shelf
+
+
+def get_motion_play(
+    db: Session,
+    root: Path,
+    cards_dir: Path,
+    mesh_dir: Path,
+    card_id: str,
+) -> dict[str, Any] | None:
+    if card_id == ORIGINAL_ID:
+        # Lab / operator demo card — not a store shelf item, but playable.
+        meshes = mesh_names(mesh_dir)
+        if ORIGINAL_MESH not in meshes:
+            return None
+        return {
+            "id": ORIGINAL_ID,
+            "label": "Original",
+            "modelId": None,
+            "themeId": None,
+            "background": public_url(ORIGINAL_BACKGROUND),
+            "foreground": public_url(ORIGINAL_FOREGROUND),
+            "backgroundHd": None,
+            "foregroundHd": None,
+            "mesh": public_url(f"mesh/{ORIGINAL_MESH}"),
+            "poster": None,
+            "chromaKey": True,
+        }
+    row = db.get(MotionCard, card_id)
+    if row is None or row.status != "published":
+        return None
+    return motion_play_dict(row, root, cards_dir, mesh_dir)
+
+
 def get_card(
     db: Session,
     root: Path,

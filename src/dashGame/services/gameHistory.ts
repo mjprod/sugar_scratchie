@@ -309,8 +309,7 @@ export async function enrichGameHistoryRows(
           : row.cardNameSnapshot;
         const image =
           stillSnapshotUrl(row.cardImageSnapshotUrl) ||
-          stillSnapshotUrl(motionCard.bottom) ||
-          stillSnapshotUrl(motionCard.foreground);
+          stillSnapshotUrl(motionCard.poster);
         if (
           name === row.cardNameSnapshot &&
           image === row.cardImageSnapshotUrl
@@ -332,7 +331,7 @@ export async function enrichGameHistoryRows(
           : row.cardNameSnapshot;
         const image =
           stillSnapshotUrl(row.cardImageSnapshotUrl) ||
-          stillSnapshotUrl(photo.background);
+          stillSnapshotUrl(photo.poster);
         if (
           name === row.cardNameSnapshot &&
           image === row.cardImageSnapshotUrl

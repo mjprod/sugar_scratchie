@@ -6,7 +6,7 @@ const LINKS = [
   { href: "/", label: "Home" },
   { href: "/dashboard/users", label: "Users" },
   { href: "/dashboard/ai-models", label: "AI models" },
-  { href: "/dashboard/video-flow", label: "Video" },
+  { href: "/dashboard/video-flow", label: "Flow" },
 ] as const;
 
 const GAME_LINKS = [

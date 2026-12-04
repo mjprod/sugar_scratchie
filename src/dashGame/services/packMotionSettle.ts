@@ -94,7 +94,7 @@ async function appendGameHistoryFromSettle(
     );
     if (motion) {
       cardName = motion.label;
-      cardImageUrl = motion.bottom || motion.foreground || cardImageUrl;
+      cardImageUrl = motion.poster || cardImageUrl;
     } else {
       const theme = themeForMotionCard(session, motionCardId)?.trim();
       if (theme) cardName = theme;

@@ -14,7 +14,6 @@ import { AiModelsPage } from "./AiModelsPage";
 import { SymbolsPage } from "./SymbolsPage";
 import { UsersPage } from "./UsersPage";
 import { PictureFlowPage } from "./pictureFlow/PictureFlowPage";
-import { VideoFlowDesignerPage } from "./videoFlow/VideoFlowDesignerPage";
 import { VideoFlowHubPage } from "./videoFlow/VideoFlowHubPage";
 import { LiteFlowPage } from "./videoFlow/lite/LiteFlowPage";
 import { VideoFlowRunPage } from "./videoFlow/VideoFlowRunPage";
@@ -71,7 +70,6 @@ const GatedAiModelsPage = withOperatorGate(AiModelsPage);
 const GatedUsersPage = withOperatorGate(UsersPage);
 const GatedSymbolsPage = withOperatorGate(SymbolsPage);
 const GatedPictureFlowPage = withOperatorGate(PictureFlowPage);
-const GatedVideoFlowDesignerPage = withOperatorGate(VideoFlowDesignerPage);
 const GatedVideoFlowRunPage = withOperatorGate(VideoFlowRunPage);
 const GatedVideoFlowLitePage = withOperatorGate(LiteFlowPage);
 const GatedVideoFlowHubPage = withOperatorGate(VideoFlowHubPage);
@@ -115,7 +113,6 @@ function pickApp(pathname: string) {
   if (path === "/dashboard/login") return DashboardLoginPage;
   // Freeplay LP + Forms step live in frontend-new
   // (e.g. https://localhost:5174/join?model=…&freeplay=1&card=…&inviteCode=…).
-  if (path === "/dashboard/video-flow/designer") return GatedVideoFlowDesignerPage;
   if (path === "/dashboard/video-flow/run") return GatedVideoFlowRunPage;
   if (path === "/dashboard/video-flow/lite") return GatedVideoFlowLitePage;
   if (path === "/dashboard/video-flow/dress" || path === "/dress") return GatedSugarDressPage;

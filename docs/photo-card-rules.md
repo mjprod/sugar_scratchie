@@ -4,7 +4,7 @@ A photo card is a still scratch. You scratch the clothes off a photo, find every
 
 ## Getting a card
 
-Each motion card owns up to **10 photo slots**, named `{motionId}_slot_01` through `_slot_10`. Collection shows those slots under the motion card. An unowned slot stays locked.
+A photo card belongs to a **model** (creator) and has its own theme. Operator workshop still builds up to **10 slots** under a motion card on disk (`{motionId}_slot_01` … `_slot_10`); once published, the player catalog treats each as its own card beside motion cards. Collection lists photo cards next to motion cards for that model and theme. An unowned card stays locked.
 
 Playing one from Collection opens `/photo-scratch?card=…`. That play is the scratch itself. It does not bank diamonds.
 

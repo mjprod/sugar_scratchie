@@ -1,17 +1,17 @@
 import { Paths } from "@/routes/Paths";
-import { motionCardIdFromPhotoScratchId } from "@/features/collection/lib/photoSlots";
 
 type GameReturnOptions = {
-  /** Influencer slug — when set, exit back to the motion card page. */
+  /** Influencer slug — when set, exit back to the creator page. */
   creatorId?: string | null;
   modelId?: string | null;
-  /** Motion card id, or a photo-scratch slot id (`…_slot_01`). */
+  /** Motion or photo card id to reopen on the creator page. */
   cardId?: string | null;
 };
 
 /**
  * Influencer play exits back to the creator page with the card still open.
  * Falls back to /collection (with model+card deep-link) for bag / pack exits.
+ * Photo and motion cards are siblings — the card id is used as-is.
  */
 export function collectionReturnHref(
   modelOrOptions?: string | null | GameReturnOptions,
@@ -32,20 +32,16 @@ export function collectionReturnHref(
     creatorId = creator?.trim() || "";
   }
 
-  const motionCardId = cardId
-    ? motionCardIdFromPhotoScratchId(cardId)
-    : "";
-
   if (creatorId) {
     const params = new URLSearchParams();
-    if (motionCardId) params.set("card", motionCardId);
+    if (cardId) params.set("card", cardId);
     const qs = params.toString();
     return qs ? `${Paths.creator(creatorId)}?${qs}` : Paths.creator(creatorId);
   }
 
   const params = new URLSearchParams();
   if (modelId) params.set("model", modelId);
-  if (motionCardId) params.set("card", motionCardId);
+  if (cardId) params.set("card", cardId);
   const qs = params.toString();
   return qs ? `/collection?${qs}` : "/collection";
 }

@@ -51,32 +51,17 @@ def card_terms(db: Session, kind: str, card_id: str) -> CardTerms | None:
     """Pricing for a catalog card, or None when the card is not in the catalog."""
     if kind == "photo":
         found = db.execute(
-            select(PhotoScratchCard, Creator.status, MotionCard.status)
+            select(PhotoScratchCard, Creator.status)
             .outerjoin(Creator, Creator.id == PhotoScratchCard.model_id)
-            .outerjoin(MotionCard, MotionCard.id == PhotoScratchCard.card_id)
             .where(PhotoScratchCard.id == card_id)
         ).one_or_none()
         if found is None:
             return None
-        photo, creator_status, parent_status = found
-        # Photo, its motion parent, and the influencer must all be published.
-        for_sale = (
-            _card_for_sale(photo.status)
-            and _card_for_sale(parent_status)
-            and _creator_for_sale(photo.model_id, creator_status)
+        photo, creator_status = found
+        # Photo and its creator must be published. Parent motion status is ignored.
+        for_sale = _card_for_sale(photo.status) and _creator_for_sale(
+            photo.model_id, creator_status
         )
-        if not photo.model_id and photo.card_id:
-            parent = db.execute(
-                select(MotionCard.model_id, Creator.status, MotionCard.status)
-                .outerjoin(Creator, Creator.id == MotionCard.model_id)
-                .where(MotionCard.id == photo.card_id)
-            ).one_or_none()
-            if parent is not None:
-                for_sale = (
-                    _card_for_sale(photo.status)
-                    and _card_for_sale(parent[2])
-                    and _creator_for_sale(parent[0], parent[1])
-                )
         return CardTerms(price=photo.card_price or 0, for_sale=for_sale)
     found = db.execute(
         select(MotionCard, Creator.status)

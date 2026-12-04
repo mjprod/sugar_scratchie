@@ -132,6 +132,7 @@ def _create_creator(card_count: int) -> str:
                     card_id=card_id,
                     slot_id="slot_01",
                     label="Perf slot",
+                    model_id=creator_id,
                     background="/bg.png",
                     bikini="/bikini.png",
                     clothes="/clothes.png",

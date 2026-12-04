@@ -113,12 +113,14 @@ def _deal_pools(db: Session, pack: Pack) -> dict[str, list[DealCandidate]]:
         MotionCard.status == "published",
     )
     motion = [(card_id, None) for card_id in db.scalars(select(MotionCard.id).where(*standard))]
+    # Photos are siblings under the pack's creator — do not join through a motion parent.
     photo = [
         (photo_id, slot_id)
         for photo_id, slot_id in db.execute(
-            select(PhotoScratchCard.id, PhotoScratchCard.slot_id)
-            .join(MotionCard, MotionCard.id == PhotoScratchCard.card_id)
-            .where(*standard, PhotoScratchCard.status == "published")
+            select(PhotoScratchCard.id, PhotoScratchCard.slot_id).where(
+                PhotoScratchCard.model_id == pack.model_id,
+                PhotoScratchCard.status == "published",
+            )
         )
     ]
     return {"motion": motion, "photo": photo}
@@ -174,16 +176,18 @@ def _deal_cards(
 
 
 def _card_model_theme(db: Session, card: PackOpeningCard, pack: Pack | None) -> tuple[str | None, str | None]:
-    motion_id = card.card_id
+    pack_model = pack.model_id if pack else None
+    pack_theme = pack.theme_id if pack else None
     if card.card_kind == "photo":
         photo = db.get(PhotoScratchCard, card.card_id)
-        if photo is not None and photo.model_id:
-            return photo.model_id, photo.theme_id
-        motion_id = photo.card_id if photo is not None else ""
-    motion = db.get(MotionCard, motion_id) if motion_id else None
+        if photo is not None:
+            # Legacy rows can still have null stamps; pack fills the holes.
+            return photo.model_id or pack_model, photo.theme_id or pack_theme
+        return pack_model, pack_theme
+    motion = db.get(MotionCard, card.card_id)
     if motion is not None:
-        return motion.model_id, motion.theme_id
-    return (pack.model_id, pack.theme_id) if pack else (None, None)
+        return motion.model_id or pack_model, motion.theme_id or pack_theme
+    return pack_model, pack_theme
 
 
 @router.get("/api/packs")

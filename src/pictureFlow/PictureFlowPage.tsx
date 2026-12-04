@@ -65,6 +65,15 @@ const AUTO_STEP_LABEL: Record<AutoStepId, string> = {
   done: "Done",
 };
 
+/** Generic chip title — Photo 1…N, not theme-prefixed (Nurse – 1). */
+function photoSlotChipLabel(slot: { id: string; label?: string }): string {
+  const match = /^slot_0*(\d+)$/i.exec(slot.id.trim());
+  if (match) return `Photo ${Number(match[1])}`;
+  const legacy = /^.+\s+[–-]\s*(\d+)$/.exec((slot.label || "").trim());
+  if (legacy) return `Photo ${Number(legacy[1])}`;
+  return slot.label?.trim() || slot.id;
+}
+
 type StepDef = {
   id: StepId;
   label: string;
@@ -288,8 +297,16 @@ export function PictureFlowPage() {
     void refresh();
   }, [cardId]);
 
-  // Always use every layer-ready teacher — ?slot= only picks the initial tab.
-  const readySlots = slots.filter(layersComplete);
+  // ?slot= from Models = edit one photo card. Otherwise workshop lists every ready slot.
+  const singlePhotoMode = Boolean(focusSlot);
+  const readySlots = useMemo(() => {
+    if (focusSlot) {
+      const focused = slots.find((s) => s.id === focusSlot);
+      return focused ? [focused] : [];
+    }
+    return slots.filter(layersComplete);
+  }, [slots, focusSlot]);
+  const pendingCount = readySlots.filter((s) => !photoScratchSlotIsDone(s)).length;
 
   useEffect(() => {
     if (readySlots.length === 0) {
@@ -496,29 +513,48 @@ export function PictureFlowPage() {
       setSlots(current);
       throwIfStopped();
 
-      // Always every layer-ready teacher — never only the focused ?slot=.
-      const candidates = current.filter(layersComplete);
+      // Single-photo mode (?slot=): only that card. Workshop: every layer-ready slot.
+      const candidates = focusSlot
+        ? current.filter((s) => s.id === focusSlot)
+        : current.filter(layersComplete);
+      if (candidates.length === 0) {
+        throw new Error(
+          focusSlot
+            ? `Photo ${focusSlot} not found on this card.`
+            : "No photo cards with layers ready.",
+        );
+      }
       const pending = candidates.filter((s) => !photoScratchSlotIsDone(s));
       if (pending.length === 0) {
+        const publishLabel = focusSlot
+          ? photoSlotChipLabel(candidates[0]!)
+          : "All photos";
         setAutoProgress({
-          slotId: "",
-          slotLabel: "All teachers",
+          slotId: focusSlot || "",
+          slotLabel: publishLabel,
           step: "game",
           index: candidates.length,
           total: candidates.length,
-          detail: "Publishing finished games…",
+          detail: "Publishing…",
         });
         throwIfStopped();
-        await publishPhotoScratchGame(cardId);
+        await publishPhotoScratchGame(cardId, focusSlot || undefined);
         setAutoProgress({
-          slotId: "",
-          slotLabel: "All teachers",
+          slotId: focusSlot || "",
+          slotLabel: publishLabel,
           step: "done",
           index: candidates.length,
           total: candidates.length,
-          detail: `Published ${candidates.length} teacher(s).`,
+          detail:
+            candidates.length === 1
+              ? `Published ${publishLabel}.`
+              : `Published ${candidates.length} photos.`,
         });
-        setAutoStatus(`Published ${candidates.length} teacher(s).`);
+        setAutoStatus(
+          candidates.length === 1
+            ? `Published ${publishLabel}.`
+            : `Published ${candidates.length} photos.`,
+        );
         await refresh();
         return;
       }
@@ -536,7 +572,7 @@ export function PictureFlowPage() {
         const setRunning = (step: AutoStepId, detail: string) => {
           setAutoProgress({
             slotId: entry.id,
-            slotLabel: entry.label,
+            slotLabel: photoSlotChipLabel(entry),
             step,
             index: progressNum,
             total: pending.length,
@@ -552,7 +588,7 @@ export function PictureFlowPage() {
           setSlots(current);
           const next = current.find((s) => s.id === target.id);
           if (!next) {
-            throw new Error(`${target.label} disappeared after a step`);
+            throw new Error(`${photoSlotChipLabel(target)} disappeared after a step`);
           }
           entry = next;
         };
@@ -614,25 +650,32 @@ export function PictureFlowPage() {
 
       setAutoProgress({
         slotId: "",
-        slotLabel: "All teachers",
+        slotLabel: singlePhotoMode ? "Photo" : "All photos",
         step: "done",
         index: published,
         total: pending.length,
-        detail: `Auto-approved and published ${published} teacher(s).`,
+        detail:
+          published === 1
+            ? "Auto-approved and published 1 photo."
+            : `Auto-approved and published ${published} photos.`,
       });
-      setAutoStatus(`Done — auto-approved and published ${published} teacher(s).`);
+      setAutoStatus(
+        published === 1
+          ? "Done — auto-approved and published 1 photo."
+          : `Done — auto-approved and published ${published} photos.`,
+      );
       await refresh();
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : String(caught);
       if (message === "AUTO_APPROVE_STOPPED") {
         setError("");
-        setAutoStatus("Stopped — finished teachers stay done; resume anytime.");
+        setAutoStatus("Stopped — finished photos stay done; resume anytime.");
         setAutoProgress((prev) =>
           prev
             ? {
                 ...prev,
                 step: "done",
-                detail: `Stopped at ${prev.slotLabel} · ${AUTO_STEP_LABEL[prev.step]}. Resume with Auto-approve all.`,
+                detail: `Stopped at ${prev.slotLabel} · ${AUTO_STEP_LABEL[prev.step]}. Resume with Auto-approve.`,
               }
             : {
                 slotId: "",
@@ -640,7 +683,7 @@ export function PictureFlowPage() {
                 step: "done",
                 index: 0,
                 total: 0,
-                detail: "Stopped. Resume with Auto-approve all.",
+                detail: "Stopped. Resume with Auto-approve.",
               },
         );
         await refresh();
@@ -684,10 +727,12 @@ export function PictureFlowPage() {
       error={error}
       subtitle={
         cardId
-          ? `Card ${cardId} — layers → match → cutout → zooming → mesh → symbols → game.`
-          : "Open from Video Flow after uploading 3 layers on a photo card."
+          ? singlePhotoMode && focusSlot
+            ? `${photoSlotChipLabel({ id: focusSlot })} — layers → match → cutout → zoom → mesh → symbols → publish.`
+            : `Workshop for ${cardId} — layers → match → cutout → zoom → mesh → symbols → publish.`
+          : "Open a photo from Models, or from Video Flow after uploading layers."
       }
-      title="Photo scratch game"
+      title={singlePhotoMode ? "Edit photo card" : "Photo scratch"}
       onRefresh={() => void refresh()}
     >
       {!cardId ? (
@@ -697,11 +742,12 @@ export function PictureFlowPage() {
       ) : readySlots.length === 0 ? (
         <Card size="3">
           <Heading size="4" mb="2">
-            No photo cards ready
+            {singlePhotoMode ? "Photo not found" : "No photo cards ready"}
           </Heading>
           <Text color="gray" size="2" mb="3">
-            Upload or generate background + bikini + top in Video Flow first, then open Picture
-            Flow again.
+            {singlePhotoMode
+              ? "This photo id is missing layers or is not on this card."
+              : "Upload or generate background + bikini + top in Video Flow first, then open Picture Flow again."}
           </Text>
           <Button asChild>
             <a href={`/dashboard/video-flow/run?card=${encodeURIComponent(cardId)}`}>
@@ -717,7 +763,11 @@ export function PictureFlowPage() {
                 color="green"
                 disabled={busy || readySlots.length === 0}
                 onClick={() => void handleAutoApprove()}
-                title="Run match → cutout → zoom → mesh → random symbols → publish for every incomplete teacher — no need to open each tab"
+                title={
+                  singlePhotoMode
+                    ? "Run match → cutout → zoom → mesh → symbols → publish for this photo"
+                    : "Run the pipeline for every incomplete photo"
+                }
               >
                 {autoBusy ? (
                   <Loader2 {...iconProps} className="spin" />
@@ -726,7 +776,13 @@ export function PictureFlowPage() {
                 )}
                 {autoBusy
                   ? "Auto-approving…"
-                  : `Auto-approve all (${readySlots.filter((s) => !photoScratchSlotIsDone(s)).length || readySlots.length})`}
+                  : singlePhotoMode
+                    ? pendingCount > 0
+                      ? "Auto-approve this photo"
+                      : "Publish this photo"
+                    : pendingCount > 0
+                      ? `Auto-approve (${pendingCount})`
+                      : `Publish all (${readySlots.length})`}
               </Button>
               {autoBusy ? (
                 <Button
@@ -742,7 +798,9 @@ export function PictureFlowPage() {
             </Flex>
             {!autoBusy && !autoProgress ? (
               <Text color="gray" size="2">
-                One click for every teacher — match → cutout → zoom → mesh → symbols → publish.
+                {singlePhotoMode
+                  ? "Match → cutout → zoom → mesh → symbols → publish."
+                  : "Match → cutout → zoom → mesh → symbols → publish for each photo."}
               </Text>
             ) : null}
           </Flex>
@@ -791,7 +849,7 @@ export function PictureFlowPage() {
             </Callout.Root>
           ) : null}
 
-          {readySlots.length > 1 ? (
+          {!singlePhotoMode && readySlots.length > 1 ? (
             <Flex gap="2" wrap="wrap">
               {readySlots.map((entry) => {
                 const isRunning =
@@ -814,7 +872,7 @@ export function PictureFlowPage() {
                     {isRunning ? (
                       <Loader2 {...iconProps} className="spin" />
                     ) : null}
-                    {entry.label}
+                    {photoSlotChipLabel(entry)}
                     {isRunning ? (
                       <Badge color="blue" ml="2" size="1" variant="solid">
                         {AUTO_STEP_LABEL[autoProgress.step]}…
@@ -840,7 +898,7 @@ export function PictureFlowPage() {
                 Pipeline
               </Text>
               <Text color="gray" size="1" mb="2">
-                {slot.label}
+                {photoSlotChipLabel(slot)}
                 {autoBusy && autoProgress?.slotId === slot.id
                   ? ` — running ${AUTO_STEP_LABEL[autoProgress.step]}`
                   : ""}
