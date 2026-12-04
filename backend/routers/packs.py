@@ -176,15 +176,18 @@ def _deal_cards(
 
 
 def _card_model_theme(db: Session, card: PackOpeningCard, pack: Pack | None) -> tuple[str | None, str | None]:
+    pack_model = pack.model_id if pack else None
+    pack_theme = pack.theme_id if pack else None
     if card.card_kind == "photo":
         photo = db.get(PhotoScratchCard, card.card_id)
         if photo is not None:
-            return photo.model_id, photo.theme_id
-        return (pack.model_id, pack.theme_id) if pack else (None, None)
+            # Legacy rows can still have null stamps; pack fills the holes.
+            return photo.model_id or pack_model, photo.theme_id or pack_theme
+        return pack_model, pack_theme
     motion = db.get(MotionCard, card.card_id)
     if motion is not None:
-        return motion.model_id, motion.theme_id
-    return (pack.model_id, pack.theme_id) if pack else (None, None)
+        return motion.model_id or pack_model, motion.theme_id or pack_theme
+    return pack_model, pack_theme
 
 
 @router.get("/api/packs")
