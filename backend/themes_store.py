@@ -687,6 +687,7 @@ def delete_theme_movie_sticker(
     removed_poster = _unlink_theme_file(theme_dir, MOVIE_STICKER_POSTER_STEM, _STILL_EXTENSIONS)
     if not (removed_clip or removed_poster):
         raise HTTPException(status_code=404, detail=f"Movie sticker not found for theme: {theme.id}")
+    return get_theme(db, themes_dir, theme.id, lotties_dir=lotties_dir)
 
 
 def delete_theme_photo_sticker(
