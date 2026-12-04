@@ -314,8 +314,13 @@ export function fetchMotionPlay(cardId: string): Promise<MotionPlayCard | null> 
           `/api/cards/${encodeURIComponent(id)}/play`,
         );
         const card = motionPlayFromRow(data);
-        return card ? withPreferredVideoQuality(card) : null;
+        if (!card) {
+          motionPlayCache.delete(id);
+          return null;
+        }
+        return withPreferredVideoQuality(card);
       } catch {
+        motionPlayCache.delete(id);
         return null;
       }
     })();
@@ -334,8 +339,14 @@ export function fetchPhotoPlay(cardId: string): Promise<PhotoPlayCard | null> {
         const data = await api<unknown>(
           `/api/photo-scratch/${encodeURIComponent(id)}/play`,
         );
-        return photoPlayFromRow(data);
+        const card = photoPlayFromRow(data);
+        if (!card) {
+          photoPlayCache.delete(id);
+          return null;
+        }
+        return card;
       } catch {
+        photoPlayCache.delete(id);
         return null;
       }
     })();

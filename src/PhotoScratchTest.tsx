@@ -219,11 +219,9 @@ function playlistForSiblings(
   return cards
     .filter((card) => {
       if (card.id === entry.id) return true;
-      if (modelId && card.model_id?.trim() === modelId) {
-        if (!themeId) return true;
-        return (card.theme_id?.trim() || "") === themeId;
-      }
-      return false;
+      if (!modelId || card.model_id?.trim() !== modelId) return false;
+      // Null theme only matches other null-theme siblings — not every theme.
+      return (card.theme_id?.trim() || "") === themeId;
     })
     .sort((a, b) =>
       a.id.localeCompare(b.id, undefined, { numeric: true, sensitivity: "base" }),

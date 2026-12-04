@@ -331,10 +331,13 @@ def motion_shelf_dict(
     row: MotionCard,
     root: Path,
     cards_dir: Path,
+    mesh_dir: Path,
 ) -> dict[str, Any] | None:
-    """Slim player shelf row — no videos, mesh, photos, or photo-scratch counts."""
+    """Slim player shelf row — same readiness gate as play (mp4s + mesh)."""
     card_dir = cards_dir / row.id
     if not (card_dir / "background.mp4").is_file() or not (card_dir / "foreground.mp4").is_file():
+        return None
+    if f"{row.id}.json" not in mesh_names(mesh_dir):
         return None
     return {
         "id": row.id,
@@ -390,6 +393,7 @@ def list_motion_shelf(
     db: Session,
     root: Path,
     cards_dir: Path,
+    mesh_dir: Path,
 ) -> list[dict[str, Any]]:
     rows = db.scalars(
         select(MotionCard)
@@ -398,7 +402,7 @@ def list_motion_shelf(
     ).all()
     shelf: list[dict[str, Any]] = []
     for row in rows:
-        entry = motion_shelf_dict(row, root, cards_dir)
+        entry = motion_shelf_dict(row, root, cards_dir, mesh_dir)
         if entry is not None:
             shelf.append(entry)
     return shelf

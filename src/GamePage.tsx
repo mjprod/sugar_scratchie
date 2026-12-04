@@ -95,11 +95,20 @@ function PhotoLayers({ photo }: { photo: PhotoCard }) {
     background: string;
     bikini: string;
     clothes: string;
-  } | null>(null);
+  } | null>(() =>
+    photo.background && photo.bikini && photo.clothes
+      ? {
+          background: photo.background,
+          bikini: photo.bikini,
+          clothes: photo.clothes,
+        }
+      : null,
+  );
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
-    setLayers(null);
+    setFailed(false);
     if (photo.background && photo.bikini && photo.clothes) {
       setLayers({
         background: photo.background,
@@ -108,8 +117,14 @@ function PhotoLayers({ photo }: { photo: PhotoCard }) {
       });
       return;
     }
+    setLayers(null);
     void fetchPhotoPlay(photo.id).then((play) => {
-      if (cancelled || !play) return;
+      if (cancelled) return;
+      if (!play) {
+        setFailed(true);
+        setLayers(null);
+        return;
+      }
       setLayers({
         background: play.background,
         bikini: play.bikini,
@@ -122,6 +137,7 @@ function PhotoLayers({ photo }: { photo: PhotoCard }) {
   }, [photo.id, photo.background, photo.bikini, photo.clothes]);
 
   if (!layers) {
+    if (failed) return null;
     return photo.poster ? (
       <div className="game-hub-photo-layers">
         <img alt="" src={photo.poster} />
@@ -535,7 +551,7 @@ export function GamePage() {
                       <div className="game-hub-prize-inner">
                         <div className="game-hub-prize-back">?</div>
                         <div className="game-hub-prize-front">
-                          <PhotoLayers photo={photo} />
+                          <PhotoLayers key={photo.id} photo={photo} />
                           <span>{photo.label}</span>
                         </div>
                       </div>

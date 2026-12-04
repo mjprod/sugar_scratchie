@@ -437,6 +437,8 @@ function resolveThemeCatalogId(themeLabel: string, catalog: ThemeInfo[]): string
 type ThemeCardGroup = {
   theme: string;
   cards: CardInfo[];
+  /** Set when the group exists only because of photos (no motion cards). */
+  themeId?: string | null;
 };
 
 function groupCardsByTheme(
@@ -474,6 +476,68 @@ function groupCardsByTheme(
   });
 
   return order.map((key) => groups.get(key)!);
+}
+
+/** Motion theme groups plus photo-only themes so photos aren’t trapped behind motion cards. */
+function themeGroupsForModel(
+  modelCards: CardInfo[],
+  photos: PublishedPhotoInfo[],
+  modelId: string,
+  themeCatalog: ThemeInfo[],
+  preferredOrder: string[],
+): ThemeCardGroup[] {
+  const groups = groupCardsByTheme(modelCards, preferredOrder);
+  const coveredKeys = new Set(groups.map((group) => themeKey(group.theme)));
+  const coveredThemeIds = new Set<string>();
+  for (const group of groups) {
+    const themeId =
+      group.cards.find((card) => card.theme_id)?.theme_id?.trim() ||
+      resolveThemeCatalogId(group.theme, themeCatalog);
+    if (themeId) coveredThemeIds.add(themeId);
+  }
+
+  let needsUnthemed = false;
+  const extras: ThemeCardGroup[] = [];
+  for (const photo of photos) {
+    if ((photo.model_id ?? "") !== modelId) continue;
+    const themeId = photo.theme_id?.trim() || "";
+    if (!themeId) {
+      needsUnthemed = true;
+      continue;
+    }
+    if (coveredThemeIds.has(themeId)) continue;
+    const theme = themeCatalog.find((entry) => entry.id === themeId);
+    const label = theme?.label?.trim() || themeId;
+    const key = themeKey(label);
+    if (coveredKeys.has(key)) continue;
+    coveredKeys.add(key);
+    coveredThemeIds.add(themeId);
+    extras.push({ theme: label, cards: [], themeId });
+  }
+
+  if (needsUnthemed && !coveredKeys.has(themeKey(UNTHEMED_LABEL))) {
+    extras.push({ theme: UNTHEMED_LABEL, cards: [], themeId: null });
+  }
+
+  if (extras.length === 0) return groups;
+
+  const preferredKeys = preferredOrder.map((theme) => themeKey(theme));
+  const preferredRank = new Map(preferredKeys.map((key, index) => [key, index]));
+  const merged = [...groups, ...extras];
+  merged.sort((a, b) => {
+    const keyA = themeKey(a.theme);
+    const keyB = themeKey(b.theme);
+    const unthemedKey = themeKey(UNTHEMED_LABEL);
+    if (keyA === unthemedKey) return 1;
+    if (keyB === unthemedKey) return -1;
+    const rankA = preferredRank.get(keyA);
+    const rankB = preferredRank.get(keyB);
+    if (rankA != null && rankB != null) return rankA - rankB;
+    if (rankA != null) return -1;
+    if (rankB != null) return 1;
+    return a.theme.localeCompare(b.theme);
+  });
+  return merged;
 }
 
 function draftCardsFromFlows(flows: VideoFlowProject[], publishedIds: Set<string>): CardInfo[] {
@@ -3483,103 +3547,127 @@ function ModelDetail({
           </Flex>
         </Box>
 
-        {modelCards.length > 0 ? (
-          <Box className="models-card-list">
-            {groupCardsByTheme(modelCards, preferredThemeOrder).map((group) => {
-              const publishedInTheme = group.cards.filter((card) => !card.draft);
-              const themeId =
-                group.cards.find((card) => card.theme_id)?.theme_id ??
-                resolveThemeCatalogId(group.theme, themeCatalog);
-              const themeAvatarUrl =
-                themeId && model.theme_avatars ? model.theme_avatars[themeId] : undefined;
-              const savedPoster = themeId
-                ? themeCatalog.find((theme) => theme.id === themeId)?.poster?.trim() || ""
-                : "";
-              const themePosterUrl = themeId
-                ? themePosterPreview[themeId] || savedPoster
-                : "";
-              return (
-                <div key={themeKey(group.theme)} className="models-theme-group">
-                  <div className="models-theme-group-header">
-                    <Text className="models-theme-group-eyebrow" color="gray" size="1" weight="medium">
-                      Theme
-                    </Text>
-                    <Flex align="center" gap="3" justify="between" wrap="wrap">
-                      <Flex align="center" gap="2" wrap="wrap">
-                        <Heading as="h3" size="3">
-                          {group.theme}
-                        </Heading>
-                        <Badge color="iris" size="1" variant="soft">
-                          {group.cards.length}
-                        </Badge>
+        {(() => {
+          const themeGroups = themeGroupsForModel(
+            modelCards,
+            photoCatalog,
+            model.id,
+            themeCatalog,
+            preferredThemeOrder,
+          );
+          if (themeGroups.length === 0) {
+            return (
+              <Text color="gray" size="2">
+                No motion or photo cards yet. Create a motion card above or import one below.
+              </Text>
+            );
+          }
+          return (
+            <Box className="models-card-list">
+              {themeGroups.map((group) => {
+                const publishedInTheme = group.cards.filter((card) => !card.draft);
+                const themeId =
+                  group.themeId !== undefined
+                    ? group.themeId
+                    : group.cards.find((card) => card.theme_id)?.theme_id ??
+                      resolveThemeCatalogId(group.theme, themeCatalog);
+                const themeAvatarUrl =
+                  themeId && model.theme_avatars ? model.theme_avatars[themeId] : undefined;
+                const savedPoster = themeId
+                  ? themeCatalog.find((theme) => theme.id === themeId)?.poster?.trim() || ""
+                  : "";
+                const themePosterUrl = themeId
+                  ? themePosterPreview[themeId] || savedPoster
+                  : "";
+                return (
+                  <div key={themeKey(group.theme)} className="models-theme-group">
+                    <div className="models-theme-group-header">
+                      <Text className="models-theme-group-eyebrow" color="gray" size="1" weight="medium">
+                        Theme
+                      </Text>
+                      <Flex align="center" gap="3" justify="between" wrap="wrap">
+                        <Flex align="center" gap="2" wrap="wrap">
+                          <Heading as="h3" size="3">
+                            {group.theme}
+                          </Heading>
+                          <Badge color="iris" size="1" variant="soft">
+                            {group.cards.length}
+                          </Badge>
+                        </Flex>
+                        <Flex align="center" gap="2">
+                          {themeId ? (
+                            <ThemePosterCard
+                              busy={busy}
+                              src={
+                                themePosterUrl.startsWith("blob:")
+                                  ? themePosterUrl
+                                  : themePosterUrl
+                                    ? previewSource(themePosterUrl)
+                                    : ""
+                              }
+                              onUpload={() => onThemePosterClick(themeId)}
+                            />
+                          ) : null}
+                          {themeId ? (
+                            <button
+                              aria-label={
+                                themeAvatarUrl ? "Replace theme avatar" : "Upload theme avatar"
+                              }
+                              className="models-theme-avatar-btn"
+                              disabled={busy}
+                              title={
+                                themeAvatarUrl ? "Replace theme avatar" : "Upload theme avatar"
+                              }
+                              type="button"
+                              onClick={() => onThemeAvatarClick(themeId)}
+                            >
+                              {themeAvatarUrl ? (
+                                <img alt="" className="models-theme-avatar" src={themeAvatarUrl} />
+                              ) : (
+                                <span className="models-theme-avatar models-theme-avatar--empty">
+                                  <Upload size={14} strokeWidth={2} />
+                                </span>
+                              )}
+                            </button>
+                          ) : null}
+                        </Flex>
                       </Flex>
-                      <Flex align="center" gap="2">
-                        {themeId ? (
-                          <ThemePosterCard
-                            busy={busy}
-                            src={
-                              themePosterUrl.startsWith("blob:")
-                                ? themePosterUrl
-                                : themePosterUrl
-                                  ? previewSource(themePosterUrl)
-                                  : ""
-                            }
-                            onUpload={() => onThemePosterClick(themeId)}
-                          />
-                        ) : null}
-                        {themeId ? (
-                          <button
-                            aria-label={themeAvatarUrl ? "Replace theme avatar" : "Upload theme avatar"}
-                            className="models-theme-avatar-btn"
-                            disabled={busy}
-                            title={themeAvatarUrl ? "Replace theme avatar" : "Upload theme avatar"}
-                            type="button"
-                            onClick={() => onThemeAvatarClick(themeId)}
-                          >
-                            {themeAvatarUrl ? (
-                              <img alt="" className="models-theme-avatar" src={themeAvatarUrl} />
-                            ) : (
-                              <span className="models-theme-avatar models-theme-avatar--empty">
-                                <Upload size={14} strokeWidth={2} />
-                              </span>
-                            )}
-                          </button>
-                        ) : null}
-                      </Flex>
-                    </Flex>
+                    </div>
+                    {group.cards.length > 0 ? (
+                      <ThemeCardStrip
+                        busy={busy}
+                        cards={group.cards}
+                        modelId={model.id}
+                        publishedInTheme={publishedInTheme}
+                        onDeleteCard={onDeleteCard}
+                        onDetachCard={onDetachCard}
+                        onMoveCard={onMoveCard}
+                        onSaveCardPricing={onSaveCardPricing}
+                        onSaveCardStatus={onSaveCardStatus}
+                        onTrailerClick={onTrailerClick}
+                        onTrailerPosterClick={onTrailerPosterClick}
+                        onGenerateTrailerPoster={onGenerateTrailerPoster}
+                        onMotionPosterClick={onMotionPosterClick}
+                        onGenerateMotionPoster={onGenerateMotionPoster}
+                      />
+                    ) : (
+                      <Text color="gray" size="1">
+                        No motion cards in this theme.
+                      </Text>
+                    )}
+                    <ThemePhotosSection
+                      busy={busy}
+                      modelId={model.id}
+                      photos={photoCatalog}
+                      themeId={themeId}
+                      onSavePhotoStatus={onSavePhotoStatus}
+                    />
                   </div>
-                  <ThemeCardStrip
-                    busy={busy}
-                    cards={group.cards}
-                    modelId={model.id}
-                    publishedInTheme={publishedInTheme}
-                    onDeleteCard={onDeleteCard}
-                    onDetachCard={onDetachCard}
-                    onMoveCard={onMoveCard}
-                    onSaveCardPricing={onSaveCardPricing}
-                    onSaveCardStatus={onSaveCardStatus}
-                    onTrailerClick={onTrailerClick}
-                    onTrailerPosterClick={onTrailerPosterClick}
-                    onGenerateTrailerPoster={onGenerateTrailerPoster}
-                    onMotionPosterClick={onMotionPosterClick}
-                    onGenerateMotionPoster={onGenerateMotionPoster}
-                  />
-                  <ThemePhotosSection
-                    busy={busy}
-                    modelId={model.id}
-                    photos={photoCatalog}
-                    themeId={themeId}
-                    onSavePhotoStatus={onSavePhotoStatus}
-                  />
-                </div>
-              );
-            })}
-          </Box>
-        ) : (
-          <Text color="gray" size="2">
-            No motion cards yet. Create one above or import an existing card below.
-          </Text>
-        )}
+                );
+              })}
+            </Box>
+          );
+        })()}
 
         {candidates.length > 0 ? (
           <Flex align="center" gap="2" mt="3" wrap="wrap">

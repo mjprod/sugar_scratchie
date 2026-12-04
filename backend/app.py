@@ -844,7 +844,7 @@ def get_cards(
     if _operator_request(request):
         cards = list_cards(db, ROOT, CARDS_DIR, MESH_DIR)
         return {"cards": [card.dict() for card in cards]}
-    return {"cards": list_motion_shelf(db, ROOT, CARDS_DIR)}
+    return {"cards": list_motion_shelf(db, ROOT, CARDS_DIR, MESH_DIR)}
 
 
 @app.get("/api/cards/{card_id}/play")
