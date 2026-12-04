@@ -45,6 +45,15 @@ BGM_EXTENSIONS = {".mp3"}
 THEME_POSTER_STEM = "poster"
 # 2× the 390×672 stage on the long side.
 THEME_POSTER_MAX_PX = 1344
+# Movie sticker is a short mp4. Its poster is a still from the first frame.
+MOVIE_STICKER_STEM = "movie-sticker"
+MOVIE_STICKER_POSTER_STEM = "movie-sticker-poster"
+MOVIE_STICKER_EXTENSIONS = {".mp4"}
+# Photo-scratch sticker is a still, stored as WebP.
+PHOTO_STICKER_STEM = "photo-sticker"
+_STILL_EXTENSIONS = (".webp", ".jpg", ".jpeg", ".png")
+# Stickers are overlays, not full-stage backgrounds.
+THEME_STICKER_MAX_PX = 1024
 # Under /themes/ so the player media proxy (already used for intros) can load it.
 DEFAULT_BGM_REL = "themes/_default/bgm.mp3"
 
@@ -67,6 +76,11 @@ class ThemeInfo(BaseModel):
     intro: str | None = None
     # Background photo for this theme. Not a frame of the intro clip.
     poster: str | None = None
+    # Movie sticker clip, plus the still grabbed from its first frame.
+    movie_sticker: str | None = None
+    movie_sticker_poster: str | None = None
+    # Photo-scratch sticker still.
+    photo_sticker: str | None = None
     # Optional loop that replaces the game-wide default while this theme's card is on stage.
     bgm: str | None = None
     cardOverlayColorStart: str | None = None
@@ -142,15 +156,52 @@ def find_theme_bgm(themes_dir: Path, theme_id: str) -> str | None:
     return versioned_public_url(candidate, f"themes/{theme_id}/bgm.mp3")
 
 
-def find_theme_poster(themes_dir: Path, theme_id: str) -> str | None:
+def _find_theme_file(
+    themes_dir: Path,
+    theme_id: str,
+    stem: str,
+    extensions: tuple[str, ...] | set[str],
+) -> str | None:
     theme_dir = themes_dir / theme_id
     if not theme_dir.is_dir():
         return None
-    for ext in (".webp", ".jpg", ".jpeg", ".png"):
-        candidate = theme_dir / f"{THEME_POSTER_STEM}{ext}"
+    for ext in extensions:
+        candidate = theme_dir / f"{stem}{ext}"
         if candidate.is_file():
-            return versioned_public_url(candidate, f"themes/{theme_id}/{THEME_POSTER_STEM}{ext}")
+            return versioned_public_url(candidate, f"themes/{theme_id}/{stem}{ext}")
     return None
+
+
+def _unlink_theme_file(
+    directory: Path,
+    stem: str,
+    extensions: tuple[str, ...] | set[str],
+) -> bool:
+    if not directory.is_dir():
+        return False
+    removed = False
+    for ext in extensions:
+        path = directory / f"{stem}{ext}"
+        if path.is_file():
+            path.unlink()
+            removed = True
+    return removed
+
+
+def find_theme_poster(themes_dir: Path, theme_id: str) -> str | None:
+    return _find_theme_file(themes_dir, theme_id, THEME_POSTER_STEM, _STILL_EXTENSIONS)
+
+
+def find_theme_movie_sticker(themes_dir: Path, theme_id: str) -> str | None:
+    return _find_theme_file(themes_dir, theme_id, MOVIE_STICKER_STEM, MOVIE_STICKER_EXTENSIONS)
+
+
+def find_theme_movie_sticker_poster(themes_dir: Path, theme_id: str) -> str | None:
+    return _find_theme_file(themes_dir, theme_id, MOVIE_STICKER_POSTER_STEM, _STILL_EXTENSIONS)
+
+
+def find_theme_photo_sticker(themes_dir: Path, theme_id: str) -> str | None:
+    return _find_theme_file(themes_dir, theme_id, PHOTO_STICKER_STEM, _STILL_EXTENSIONS)
 
 
 def find_theme_intro(themes_dir: Path, theme_id: str) -> str | None:
@@ -231,6 +282,9 @@ def _row_to_info(
         created_at=_created_at_unix(row.created_at),
         intro=find_theme_intro(themes_dir, row.id),
         poster=find_theme_poster(themes_dir, row.id),
+        movie_sticker=find_theme_movie_sticker(themes_dir, row.id),
+        movie_sticker_poster=find_theme_movie_sticker_poster(themes_dir, row.id),
+        photo_sticker=find_theme_photo_sticker(themes_dir, row.id),
         bgm=find_theme_bgm(themes_dir, row.id),
         cardOverlayColorStart=row.card_overlay_color_start,
         cardOverlayColorEnd=row.card_overlay_color_end,
@@ -538,6 +592,115 @@ def delete_theme_poster(
             removed = True
     if not removed:
         raise HTTPException(status_code=404, detail=f"Background photo not found for theme: {theme.id}")
+    return get_theme(db, themes_dir, theme.id, lotties_dir=lotties_dir)
+
+
+async def _read_image_upload(upload: UploadFile, *, label: str) -> tuple[str, bytes]:
+    from backend.models_store import AVATAR_EXTENSIONS
+
+    original = Path(upload.filename or "").name
+    ext = Path(original).suffix.lower()
+    if ext not in AVATAR_EXTENSIONS:
+        raise HTTPException(status_code=400, detail=f"{label} must be JPG, PNG, or WebP")
+    data = await upload.read()
+    if not data:
+        raise HTTPException(status_code=400, detail=f"Uploaded {label.lower()} is empty")
+    return ext, data
+
+
+async def upload_theme_movie_sticker(
+    db: Session,
+    themes_dir: Path,
+    theme_id: str,
+    upload: UploadFile,
+    *,
+    lotties_dir: Path | None = None,
+) -> ThemeInfo:
+    theme = get_theme(db, themes_dir, theme_id)
+    original = Path(upload.filename or "").name
+    ext = Path(original).suffix.lower()
+    if ext not in MOVIE_STICKER_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Movie sticker must be an MP4")
+    data = await upload.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="Uploaded movie sticker is empty")
+    theme_dir = themes_dir / theme.id
+    theme_dir.mkdir(parents=True, exist_ok=True)
+    (theme_dir / f"{MOVIE_STICKER_STEM}{ext}").write_bytes(data)
+    # The poster is a frame of this clip. A replacement clip needs a new frame.
+    _unlink_theme_file(theme_dir, MOVIE_STICKER_POSTER_STEM, _STILL_EXTENSIONS)
+    return get_theme(db, themes_dir, theme.id, lotties_dir=lotties_dir)
+
+
+async def upload_theme_movie_sticker_poster(
+    db: Session,
+    themes_dir: Path,
+    theme_id: str,
+    upload: UploadFile,
+    *,
+    lotties_dir: Path | None = None,
+) -> ThemeInfo:
+    from backend.models_store import write_optimized_still
+
+    theme = get_theme(db, themes_dir, theme_id)
+    _ext, data = await _read_image_upload(upload, label="Movie sticker poster")
+    write_optimized_still(
+        themes_dir / theme.id,
+        MOVIE_STICKER_POSTER_STEM,
+        data,
+        THEME_STICKER_MAX_PX,
+    )
+    return get_theme(db, themes_dir, theme.id, lotties_dir=lotties_dir)
+
+
+async def upload_theme_photo_sticker(
+    db: Session,
+    themes_dir: Path,
+    theme_id: str,
+    upload: UploadFile,
+    *,
+    lotties_dir: Path | None = None,
+) -> ThemeInfo:
+    from backend.models_store import write_optimized_still
+
+    theme = get_theme(db, themes_dir, theme_id)
+    _ext, data = await _read_image_upload(upload, label="Photo sticker")
+    write_optimized_still(
+        themes_dir / theme.id,
+        PHOTO_STICKER_STEM,
+        data,
+        THEME_STICKER_MAX_PX,
+    )
+    return get_theme(db, themes_dir, theme.id, lotties_dir=lotties_dir)
+
+
+def delete_theme_movie_sticker(
+    db: Session,
+    themes_dir: Path,
+    theme_id: str,
+    *,
+    lotties_dir: Path | None = None,
+) -> ThemeInfo:
+    theme = get_theme(db, themes_dir, theme_id)
+    theme_dir = themes_dir / theme.id
+    removed = _unlink_theme_file(theme_dir, MOVIE_STICKER_STEM, MOVIE_STICKER_EXTENSIONS)
+    _unlink_theme_file(theme_dir, MOVIE_STICKER_POSTER_STEM, _STILL_EXTENSIONS)
+    if not removed:
+        raise HTTPException(status_code=404, detail=f"Movie sticker not found for theme: {theme.id}")
+    return get_theme(db, themes_dir, theme.id, lotties_dir=lotties_dir)
+
+
+def delete_theme_photo_sticker(
+    db: Session,
+    themes_dir: Path,
+    theme_id: str,
+    *,
+    lotties_dir: Path | None = None,
+) -> ThemeInfo:
+    theme = get_theme(db, themes_dir, theme_id)
+    theme_dir = themes_dir / theme.id
+    if not _unlink_theme_file(theme_dir, PHOTO_STICKER_STEM, _STILL_EXTENSIONS):
+        raise HTTPException(status_code=404, detail=f"Photo sticker not found for theme: {theme.id}")
     return get_theme(db, themes_dir, theme.id, lotties_dir=lotties_dir)
 
 
