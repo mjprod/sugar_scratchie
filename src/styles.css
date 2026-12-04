@@ -2973,53 +2973,6 @@ textarea:focus-visible {
   padding-top: 4px;
 }
 
-.video-flow-designer-grid {
-  display: grid;
-  gap: 1.5rem;
-  grid-template-columns: 1fr;
-}
-
-.video-flow-designer-layout {
-  align-items: start;
-  display: grid;
-  gap: 20px;
-  grid-template-columns: 1fr;
-}
-
-.video-flow-designer-canvas-wrap {
-  background: var(--gray-2);
-  border: 1px solid var(--gray-5);
-  border-radius: 12px;
-  min-width: 0;
-  padding: 14px;
-  width: 100%;
-}
-
-.video-flow-designer-canvas-wrap .flow-board--canvas {
-  margin: 0 auto;
-  max-width: 100%;
-}
-
-.video-flow-designer-canvas-wrap .flow-canvas {
-  margin: 0 auto;
-  max-width: 100%;
-}
-
-.video-flow-designer-panel {
-  background: var(--gray-1);
-  border: 1px solid var(--gray-5);
-  border-radius: 12px;
-  min-width: 0;
-  padding: 16px;
-  width: 100%;
-}
-
-@media (min-width: 900px) {
-  .video-flow-designer-layout {
-    grid-template-columns: minmax(300px, 380px) minmax(0, 1fr);
-  }
-}
-
 .video-flow-advanced-toggle {
   align-items: center;
   appearance: none;
@@ -3036,19 +2989,6 @@ textarea:focus-visible {
 
 .video-flow-advanced-toggle:hover {
   color: var(--gray-12);
-}
-
-@media (min-width: 960px) {
-  .video-flow-designer-grid {
-    grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
-  }
-}
-
-.video-flow-json-editor {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 12px;
-  line-height: 1.45;
-  min-height: 420px;
 }
 
 .video-flow-page {
