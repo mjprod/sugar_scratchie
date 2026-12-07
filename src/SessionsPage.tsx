@@ -608,8 +608,8 @@ export function SessionsPage() {
               event.target.value = "";
               const sessionId = posterTargetRef.current;
               if (!file || !sessionId) return;
+              if (file.type && !file.type.startsWith("image/")) return;
               const url = URL.createObjectURL(file);
-              setPosterPreview((current) => {
                 const previous = current[sessionId];
                 if (previous?.startsWith("blob:")) URL.revokeObjectURL(previous);
                 return { ...current, [sessionId]: url };
