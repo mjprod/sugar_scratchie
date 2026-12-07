@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import re
 import shutil
+import uuid
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import HTTPException, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select, update
+from sqlalchemy import event, func, select, update
 from sqlalchemy.orm import Session
 
 from backend.db.models import SymbolGroup, Theme, ThemeSession, ThemeSessionTheme, utcnow
@@ -194,24 +196,88 @@ def _unlink_season_poster(season_dir: Path) -> bool:
     return removed
 
 
-def _move_season_dir(seasons_dir: Path | None, old_id: str, new_id: str) -> None:
+# Filesystem follow-ups for the current transaction. Applied on commit, reversed
+# on rollback, so a failed flush cannot leave the poster under the new id.
+_SEASON_FS_JOBS = "season_poster_fs_jobs"
+
+
+def _schedule_season_fs(
+    db: Session,
+    *,
+    undo: Callable[[], None],
+    finish: Callable[[], None],
+) -> None:
+    jobs: list[tuple[Callable[[], None], Callable[[], None]]] = db.info.setdefault(_SEASON_FS_JOBS, [])
+    jobs.append((undo, finish))
+
+
+def _finish_season_fs(session: Session) -> None:
+    jobs = session.info.pop(_SEASON_FS_JOBS, [])
+    for _undo, finish in jobs:
+        finish()
+
+
+def _undo_season_fs(session: Session) -> None:
+    jobs = session.info.pop(_SEASON_FS_JOBS, [])
+    for undo, _finish in reversed(jobs):
+        undo()
+
+
+event.listen(Session, "after_commit", _finish_season_fs)
+event.listen(Session, "after_rollback", _undo_season_fs)
+
+
+def _park(path: Path) -> Path:
+    parked = path.with_name(f".{path.name}.{uuid.uuid4().hex}")
+    path.rename(parked)
+    return parked
+
+
+def _move_season_dir(db: Session, seasons_dir: Path | None, old_id: str, new_id: str) -> None:
+    """Move the poster folder now, and put it back if this transaction rolls back.
+
+    A folder already at the new id is parked, not deleted, until commit.
+    """
     if seasons_dir is None or old_id == new_id:
         return
     source = seasons_dir / old_id
     if not source.exists():
         return
     target = seasons_dir / new_id
-    if target.exists():
-        shutil.rmtree(target)
+    parked = _park(target) if target.exists() else None
     source.rename(target)
 
+    def undo() -> None:
+        if target.exists() and not source.exists():
+            target.rename(source)
+        if parked is not None and parked.exists() and not target.exists():
+            parked.rename(target)
 
-def _remove_season_dir(seasons_dir: Path | None, session_id: str) -> None:
+    def finish() -> None:
+        if parked is not None and parked.exists():
+            shutil.rmtree(parked, ignore_errors=True)
+
+    _schedule_season_fs(db, undo=undo, finish=finish)
+
+
+def _remove_season_dir(db: Session, seasons_dir: Path | None, session_id: str) -> None:
+    """Hide the poster folder until commit. A rollback renames it back."""
     if seasons_dir is None:
         return
     season_dir = seasons_dir / session_id
-    if season_dir.is_dir():
-        shutil.rmtree(season_dir, ignore_errors=True)
+    if not season_dir.is_dir():
+        return
+    parked = _park(season_dir)
+
+    def undo() -> None:
+        if parked.exists() and not season_dir.exists():
+            parked.rename(season_dir)
+
+    def finish() -> None:
+        if parked.exists():
+            shutil.rmtree(parked, ignore_errors=True)
+
+    _schedule_season_fs(db, undo=undo, finish=finish)
 
 
 def _to_info(
@@ -523,7 +589,7 @@ def _rename_session(
     db.flush()
     replacement.acronym = kept_acronym
     db.flush()
-    _move_season_dir(seasons_dir, old_id, new_id)
+    _move_season_dir(db, seasons_dir, old_id, new_id)
     return replacement
 
 
@@ -643,7 +709,7 @@ def delete_theme_session(
     removed_id = row.id
     db.delete(row)
     db.flush()
-    _remove_season_dir(seasons_dir, removed_id)
+    _remove_season_dir(db, seasons_dir, removed_id)
     return list_theme_sessions(db, seasons_dir=seasons_dir)
 
 
