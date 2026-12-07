@@ -15,7 +15,7 @@ import {
   Text,
   TextField,
 } from "@radix-ui/themes";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchSymbolGroups, type SymbolGroupInfo } from "./shared/symbols";
 import { fetchThemes, type ThemeInfo } from "./shared/themes";
 import {
@@ -34,6 +34,9 @@ const SESSION_ID_PATTERN = /^[a-z][a-z0-9_]*$/;
 const ACRONYM_PATTERN = /^[A-Za-z]{2}$/;
 /** Radix Select rejects empty values, so "follow the game default" gets a sentinel. */
 const FOLLOW_DEFAULT_GROUP = "__follow_default__";
+/** Display size for the season poster on this mockup. */
+const SEASON_POSTER_PX = 168;
+const MOCK_SEASON_POSTER = "/seasons/mock-poster.jpg";
 
 const STATUS_LABEL: Record<ThemeSessionStatus, string> = {
   fallback: "Fallback",
@@ -69,6 +72,41 @@ function localInputToIso(value: string): string {
   return date.toISOString();
 }
 
+function SeasonPoster({
+  label,
+  src,
+  loading = "lazy",
+  onPick,
+}: {
+  label: string;
+  src: string;
+  loading?: "eager" | "lazy";
+  onPick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="season-poster-btn"
+      title="Replace poster (mock only)"
+      aria-label={`Season poster for ${label}, 168 by 168 pixels. Shown on this mockup only.`}
+      onClick={(event) => {
+        event.stopPropagation();
+        onPick();
+      }}
+    >
+      <img
+        className="season-poster"
+        src={src}
+        alt=""
+        width={SEASON_POSTER_PX}
+        height={SEASON_POSTER_PX}
+        decoding="async"
+        loading={loading}
+      />
+    </button>
+  );
+}
+
 function isoToLocalInput(value: string | null | undefined): string {
   if (!value) return "";
   const date = new Date(value);
@@ -92,6 +130,11 @@ export function SessionsPage() {
   const [creating, setCreating] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [posterPreview, setPosterPreview] = useState<Record<string, string>>({});
+  const posterInputRef = useRef<HTMLInputElement>(null);
+  const posterTargetRef = useRef("");
+  const posterPreviewRef = useRef(posterPreview);
+  posterPreviewRef.current = posterPreview;
 
   const selected = sessions.find((session) => session.id === selectedId) ?? null;
   const editing = !creating && selected != null;
@@ -126,6 +169,23 @@ export function SessionsPage() {
   useEffect(() => {
     refresh().catch((caught) => setError(caught instanceof Error ? caught.message : String(caught)));
   }, [refresh]);
+
+  useEffect(() => {
+    return () => {
+      for (const url of Object.values(posterPreviewRef.current)) {
+        if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+      }
+    };
+  }, []);
+
+  function posterFor(sessionId: string): string {
+    return posterPreview[sessionId] || MOCK_SEASON_POSTER;
+  }
+
+  function pickPoster(sessionId: string) {
+    posterTargetRef.current = sessionId;
+    posterInputRef.current?.click();
+  }
 
   useEffect(() => {
     setChecked(selected?.theme_ids ?? []);
@@ -333,7 +393,7 @@ export function SessionsPage() {
             </Card>
 
             <Card>
-              <Flex align="center" justify="between" mb="3">
+              <Flex align="center" justify="between" mb="1">
                 <Heading as="h2" size="4">
                   All seasons
                 </Heading>
@@ -352,41 +412,54 @@ export function SessionsPage() {
                   New season
                 </Button>
               </Flex>
+              <Text as="p" color="gray" size="1" mb="3">
+                Poster is 168 × 168 for this mockup. Click it to try another photo. It is not saved.
+              </Text>
               {sessions.length === 0 ? (
                 <Text color="gray" size="2">
                   Loading seasons…
                 </Text>
               ) : (
-                <Flex direction="column" gap="2">
-                  {sessions.map((session) => (
-                    <Button
+                <div className="season-list">
+                  {sessions.map((session, index) => (
+                    <div
                       key={session.id}
-                      type="button"
-                      variant={session.id === selectedId ? "solid" : "soft"}
-                      color={session.is_running ? "green" : "gray"}
-                      onClick={() => {
-                        setCreating(false);
-                        setSelectedId(session.id);
-                      }}
-                      style={{ justifyContent: "space-between" }}
+                      className={session.id === selectedId && !creating ? "season-row is-selected" : "season-row"}
                     >
-                      <Flex align="center" gap="2">
-                        {session.acronym ? (
-                          <Code size="2" variant="soft" color="gray">
-                            {session.acronym}
-                          </Code>
-                        ) : null}
-                        <span>{session.label}</span>
-                        <Text size="1" color="gray">
-                          · {groupLabel(session.effective_symbol_group_id)}
-                        </Text>
-                      </Flex>
-                      <Badge color={statusColor(session.status)} variant="soft">
-                        {session.is_running ? "Live" : STATUS_LABEL[session.status]}
-                      </Badge>
-                    </Button>
+                      <SeasonPoster
+                        label={session.label}
+                        src={posterFor(session.id)}
+                        loading={index === 0 ? "eager" : "lazy"}
+                        onPick={() => pickPoster(session.id)}
+                      />
+                      <button
+                        type="button"
+                        className="season-row-main"
+                        onClick={() => {
+                          setCreating(false);
+                          setSelectedId(session.id);
+                        }}
+                      >
+                        <span className="season-row-copy">
+                          <span className="season-row-title">
+                            {session.acronym ? (
+                              <Code size="2" variant="soft" color="gray">
+                                {session.acronym}
+                              </Code>
+                            ) : null}
+                            <span>{session.label}</span>
+                          </span>
+                          <Text size="1" color="gray">
+                            {groupLabel(session.effective_symbol_group_id)}
+                          </Text>
+                        </span>
+                        <Badge color={statusColor(session.status)} variant="soft">
+                          {session.is_running ? "Live" : STATUS_LABEL[session.status]}
+                        </Badge>
+                      </button>
+                    </div>
                   ))}
-                </Flex>
+                </div>
               )}
             </Card>
           </Grid>
@@ -526,6 +599,26 @@ export function SessionsPage() {
               )}
             </Card>
           ) : null}
+          <input
+            ref={posterInputRef}
+            className="season-poster-input"
+            type="file"
+            accept="image/*"
+            tabIndex={-1}
+            aria-hidden="true"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              const sessionId = posterTargetRef.current;
+              if (!file || !sessionId) return;
+              const url = URL.createObjectURL(file);
+              setPosterPreview((current) => {
+                const previous = current[sessionId];
+                if (previous?.startsWith("blob:")) URL.revokeObjectURL(previous);
+                return { ...current, [sessionId]: url };
+              });
+            }}
+          />
         </Flex>
       </Container>
     </main>
