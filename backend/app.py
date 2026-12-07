@@ -124,6 +124,7 @@ from backend.theme_sessions_store import (
     UpdateThemeSessionRequest,
     assign_group_seasons,
     create_theme_session,
+    delete_season_poster,
     delete_theme_session,
     list_theme_sessions,
     running_season_acronym,
@@ -131,6 +132,7 @@ from backend.theme_sessions_store import (
     set_theme_session_themes,
     set_theme_session_window,
     update_theme_session,
+    upload_season_poster,
 )
 from backend.themes_store import (
     CreateThemeRequest,
@@ -250,6 +252,7 @@ CARDS_DIR = PUBLIC / "cards"
 MESH_DIR = PUBLIC / "mesh"
 MODELS_DIR = PUBLIC / "models"
 THEMES_DIR = PUBLIC / "themes"
+SEASONS_DIR = PUBLIC / "seasons"
 LOTTIES_DIR = PUBLIC / "lotties"
 UPLOADS_DIR = ROOT / ".tmp" / "uploads"
 PYTHON = ROOT / ".venv" / "bin" / "python"
@@ -1736,7 +1739,7 @@ def get_collection(
 
 @app.get("/api/theme-sessions")
 def get_theme_sessions(db: Annotated[Session, Depends(get_session)]) -> dict:
-    sessions = list_theme_sessions(db)
+    sessions = list_theme_sessions(db, seasons_dir=SEASONS_DIR)
     return {"sessions": [session.model_dump(mode="json") for session in sessions]}
 
 
@@ -1745,7 +1748,7 @@ def post_theme_session(
     request: CreateThemeSessionRequest,
     db: Annotated[Session, Depends(get_session)],
 ) -> dict:
-    session = create_theme_session(db, request)
+    session = create_theme_session(db, request, seasons_dir=SEASONS_DIR)
     return session.model_dump(mode="json")
 
 
@@ -1755,7 +1758,7 @@ def put_theme_session(
     request: UpdateThemeSessionRequest,
     db: Annotated[Session, Depends(get_session)],
 ) -> dict:
-    session = update_theme_session(db, session_id, request)
+    session = update_theme_session(db, session_id, request, seasons_dir=SEASONS_DIR)
     return session.model_dump(mode="json")
 
 
@@ -1765,7 +1768,7 @@ def put_theme_session_themes(
     request: SetThemeSessionThemesRequest,
     db: Annotated[Session, Depends(get_session)],
 ) -> dict:
-    session = set_theme_session_themes(db, session_id, request)
+    session = set_theme_session_themes(db, session_id, request, seasons_dir=SEASONS_DIR)
     return session.model_dump(mode="json")
 
 
@@ -1775,7 +1778,7 @@ def put_theme_session_schedule(
     request: SetThemeSessionWindowRequest,
     db: Annotated[Session, Depends(get_session)],
 ) -> dict:
-    sessions = set_theme_session_window(db, session_id, request)
+    sessions = set_theme_session_window(db, session_id, request, seasons_dir=SEASONS_DIR)
     return {"sessions": [session.model_dump(mode="json") for session in sessions]}
 
 
@@ -1784,8 +1787,27 @@ def remove_theme_session(
     session_id: str,
     db: Annotated[Session, Depends(get_session)],
 ) -> dict:
-    sessions = delete_theme_session(db, session_id)
+    sessions = delete_theme_session(db, session_id, seasons_dir=SEASONS_DIR)
     return {"sessions": [session.model_dump(mode="json") for session in sessions]}
+
+
+@app.post("/api/theme-sessions/{session_id}/poster")
+async def post_theme_session_poster(
+    session_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+) -> dict:
+    session = await upload_season_poster(db, SEASONS_DIR, session_id, file)
+    return session.model_dump(mode="json")
+
+
+@app.delete("/api/theme-sessions/{session_id}/poster")
+def remove_theme_session_poster(
+    session_id: str,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    session = delete_season_poster(db, SEASONS_DIR, session_id)
+    return session.model_dump(mode="json")
 
 
 @app.get("/api/themes")
@@ -2040,7 +2062,7 @@ def put_symbol_group_seasons(
     request: SetGroupSeasonsRequest,
     db: Annotated[Session, Depends(get_session)],
 ) -> dict:
-    sessions = assign_group_seasons(db, group_id, request)
+    sessions = assign_group_seasons(db, group_id, request, seasons_dir=SEASONS_DIR)
     return {"sessions": [session.model_dump(mode="json") for session in sessions]}
 
 

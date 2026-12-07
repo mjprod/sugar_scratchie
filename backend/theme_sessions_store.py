@@ -7,9 +7,11 @@ window. A custom session stores its own themes plus a start and an end.
 from __future__ import annotations
 
 import re
+import shutil
 from datetime import datetime, timezone
+from pathlib import Path
 
-from fastapi import HTTPException
+from fastapi import HTTPException, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
@@ -20,6 +22,10 @@ DEFAULT_SESSION_ID = "default"
 DEFAULT_ACRONYM = "DF"
 SESSION_ID_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
 ACRONYM_PATTERN = re.compile(r"^[A-Z]{2}$")
+SEASON_POSTER_STEM = "poster"
+# Longest side of the stored still. The operator list shows it at 168 CSS pixels.
+SEASON_POSTER_MAX_PX = 512
+_STILL_EXTENSIONS = (".webp", ".jpg", ".jpeg", ".png")
 
 
 class ThemeSessionInfo(BaseModel):
@@ -37,6 +43,8 @@ class ThemeSessionInfo(BaseModel):
     status: str
     is_running: bool = False
     sort_order: int = 0
+    # Square still at /seasons/{id}/poster.webp. Null until one is uploaded.
+    poster: str | None = None
 
 
 class CreateThemeSessionRequest(BaseModel):
@@ -160,12 +168,60 @@ def _default_symbol_group_id(db: Session) -> str | None:
     return db.scalar(select(SymbolGroup.id).where(SymbolGroup.is_default.is_(True)).limit(1))
 
 
+def find_season_poster(seasons_dir: Path, session_id: str) -> str | None:
+    """Public URL for the season still, or None when that season has no poster."""
+    from backend.cards import versioned_public_url
+
+    season_dir = seasons_dir / session_id
+    if not season_dir.is_dir():
+        return None
+    for ext in _STILL_EXTENSIONS:
+        candidate = season_dir / f"{SEASON_POSTER_STEM}{ext}"
+        if candidate.is_file():
+            return versioned_public_url(candidate, f"seasons/{session_id}/{SEASON_POSTER_STEM}{ext}")
+    return None
+
+
+def _unlink_season_poster(season_dir: Path) -> bool:
+    if not season_dir.is_dir():
+        return False
+    removed = False
+    for ext in _STILL_EXTENSIONS:
+        path = season_dir / f"{SEASON_POSTER_STEM}{ext}"
+        if path.is_file():
+            path.unlink()
+            removed = True
+    return removed
+
+
+def _move_season_dir(seasons_dir: Path | None, old_id: str, new_id: str) -> None:
+    if seasons_dir is None or old_id == new_id:
+        return
+    source = seasons_dir / old_id
+    if not source.exists():
+        return
+    target = seasons_dir / new_id
+    if target.exists():
+        shutil.rmtree(target)
+    source.rename(target)
+
+
+def _remove_season_dir(seasons_dir: Path | None, session_id: str) -> None:
+    if seasons_dir is None:
+        return
+    season_dir = seasons_dir / session_id
+    if season_dir.is_dir():
+        shutil.rmtree(season_dir, ignore_errors=True)
+
+
 def _to_info(
     row: ThemeSession,
     theme_ids: list[str],
     now: datetime,
     running_id: str,
     default_group_id: str | None = None,
+    *,
+    seasons_dir: Path | None = None,
 ) -> ThemeSessionInfo:
     is_default = row.id == DEFAULT_SESSION_ID
     # The Default season always mirrors the game default pack.
@@ -183,6 +239,7 @@ def _to_info(
         status=_status(row, now),
         is_running=row.id == running_id,
         sort_order=row.sort_order,
+        poster=find_season_poster(seasons_dir, row.id) if seasons_dir is not None else None,
     )
 
 
@@ -199,7 +256,7 @@ def _sorted_rows(rows: list[ThemeSession]) -> list[ThemeSession]:
     return sorted(rows, key=key)
 
 
-def list_theme_sessions(db: Session) -> list[ThemeSessionInfo]:
+def list_theme_sessions(db: Session, *, seasons_dir: Path | None = None) -> list[ThemeSessionInfo]:
     ensure_default_theme_session(db)
     rows = _sorted_rows(list(db.scalars(select(ThemeSession)).all()))
     now = utcnow()
@@ -207,7 +264,15 @@ def list_theme_sessions(db: Session) -> list[ThemeSessionInfo]:
     running = _running_row(rows, now, themes)
     default_group_id = _default_symbol_group_id(db)
     return [
-        _to_info(row, themes.get(row.id, []), now, running.id, default_group_id) for row in rows
+        _to_info(
+            row,
+            themes.get(row.id, []),
+            now,
+            running.id,
+            default_group_id,
+            seasons_dir=seasons_dir,
+        )
+        for row in rows
     ]
 
 
@@ -226,16 +291,32 @@ def running_symbol_group_id(db: Session, now: datetime | None = None) -> str | N
     return running.symbol_group_id
 
 
-def _info_for(db: Session, row: ThemeSession, theme_ids: list[str], now: datetime) -> ThemeSessionInfo:
+def _info_for(
+    db: Session,
+    row: ThemeSession,
+    theme_ids: list[str],
+    now: datetime,
+    *,
+    seasons_dir: Path | None = None,
+) -> ThemeSessionInfo:
     rows = list(db.scalars(select(ThemeSession)).all())
     running = _running_row(rows, now, _memberships(db))
-    return _to_info(row, theme_ids, now, running.id, _default_symbol_group_id(db))
+    return _to_info(
+        row,
+        theme_ids,
+        now,
+        running.id,
+        _default_symbol_group_id(db),
+        seasons_dir=seasons_dir,
+    )
 
 
 def assign_group_seasons(
     db: Session,
     group_id: str,
     request: SetGroupSeasonsRequest,
+    *,
+    seasons_dir: Path | None = None,
 ) -> list[ThemeSessionInfo]:
     """Make `group_id` the pack of exactly the listed custom seasons.
 
@@ -270,7 +351,7 @@ def assign_group_seasons(
             row.symbol_group_id = None
             row.updated_at = now
     db.flush()
-    return list_theme_sessions(db)
+    return list_theme_sessions(db, seasons_dir=seasons_dir)
 
 
 def set_default_season_symbol_group(db: Session, group_id: str | None) -> None:
@@ -368,7 +449,12 @@ def _reject_acronym_clash(db: Session, acronym: str, *, except_id: str | None = 
         raise HTTPException(status_code=409, detail=f"Acronym “{acronym}” is already used")
 
 
-def create_theme_session(db: Session, request: CreateThemeSessionRequest) -> ThemeSessionInfo:
+def create_theme_session(
+    db: Session,
+    request: CreateThemeSessionRequest,
+    *,
+    seasons_dir: Path | None = None,
+) -> ThemeSessionInfo:
     ensure_default_theme_session(db)
     session_id = safe_session_id(request.id)
     if session_id == DEFAULT_SESSION_ID:
@@ -396,10 +482,16 @@ def create_theme_session(db: Session, request: CreateThemeSessionRequest) -> The
     )
     db.add(row)
     db.flush()
-    return _info_for(db, row, [], utcnow())
+    return _info_for(db, row, [], utcnow(), seasons_dir=seasons_dir)
 
 
-def _rename_session(db: Session, row: ThemeSession, new_id: str) -> ThemeSession:
+def _rename_session(
+    db: Session,
+    row: ThemeSession,
+    new_id: str,
+    *,
+    seasons_dir: Path | None = None,
+) -> ThemeSession:
     if new_id == DEFAULT_SESSION_ID:
         raise HTTPException(status_code=400, detail="The default season already exists")
     if db.get(ThemeSession, new_id) is not None:
@@ -426,10 +518,12 @@ def _rename_session(db: Session, row: ThemeSession, new_id: str) -> ThemeSession
         .where(ThemeSessionTheme.session_id == row.id)
         .values(session_id=new_id)
     )
+    old_id = row.id
     db.delete(row)
     db.flush()
     replacement.acronym = kept_acronym
     db.flush()
+    _move_season_dir(seasons_dir, old_id, new_id)
     return replacement
 
 
@@ -437,6 +531,8 @@ def update_theme_session(
     db: Session,
     session_id: str,
     request: UpdateThemeSessionRequest,
+    *,
+    seasons_dir: Path | None = None,
 ) -> ThemeSessionInfo:
     row = _require(db, session_id)
     label = request.label.strip()
@@ -459,23 +555,25 @@ def update_theme_session(
             set_default_season_symbol_group(db, group_id)
         row.updated_at = utcnow()
         db.flush()
-        return _info_for(db, row, _theme_ids_for(db, row.id), utcnow())
+        return _info_for(db, row, _theme_ids_for(db, row.id), utcnow(), seasons_dir=seasons_dir)
     new_id = safe_session_id(request.id) if request.id else row.id
     if new_id != row.id:
-        row = _rename_session(db, row, new_id)
+        row = _rename_session(db, row, new_id, seasons_dir=seasons_dir)
     row.label = label
     row.acronym = acronym
     if change_group:
         row.symbol_group_id = group_id
     row.updated_at = utcnow()
     db.flush()
-    return _info_for(db, row, _theme_ids_for(db, row.id), utcnow())
+    return _info_for(db, row, _theme_ids_for(db, row.id), utcnow(), seasons_dir=seasons_dir)
 
 
 def set_theme_session_themes(
     db: Session,
     session_id: str,
     request: SetThemeSessionThemesRequest,
+    *,
+    seasons_dir: Path | None = None,
 ) -> ThemeSessionInfo:
     row = _require_custom(db, session_id)
     now = utcnow()
@@ -506,13 +604,15 @@ def set_theme_session_themes(
         db.add(ThemeSessionTheme(session_id=row.id, theme_id=theme.id, sort_order=index))
     row.updated_at = now
     db.flush()
-    return _info_for(db, row, [theme.id for theme in ordered], now)
+    return _info_for(db, row, [theme.id for theme in ordered], now, seasons_dir=seasons_dir)
 
 
 def set_theme_session_window(
     db: Session,
     session_id: str,
     request: SetThemeSessionWindowRequest,
+    *,
+    seasons_dir: Path | None = None,
 ) -> list[ThemeSessionInfo]:
     row = _require_custom(db, session_id)
     if not _theme_ids_for(db, row.id):
@@ -525,16 +625,54 @@ def set_theme_session_window(
     row.ends_at = ends_at
     row.updated_at = utcnow()
     db.flush()
-    return list_theme_sessions(db)
+    return list_theme_sessions(db, seasons_dir=seasons_dir)
 
 
-def delete_theme_session(db: Session, session_id: str) -> list[ThemeSessionInfo]:
+def delete_theme_session(
+    db: Session,
+    session_id: str,
+    *,
+    seasons_dir: Path | None = None,
+) -> list[ThemeSessionInfo]:
     row = _require_custom(db, session_id)
     if _status(row, utcnow()) == "running":
         raise HTTPException(
             status_code=400,
             detail="Move the end date before deleting the season that is live",
         )
+    removed_id = row.id
     db.delete(row)
     db.flush()
-    return list_theme_sessions(db)
+    _remove_season_dir(seasons_dir, removed_id)
+    return list_theme_sessions(db, seasons_dir=seasons_dir)
+
+
+async def upload_season_poster(
+    db: Session,
+    seasons_dir: Path,
+    session_id: str,
+    upload: UploadFile,
+) -> ThemeSessionInfo:
+    from backend.models_store import AVATAR_EXTENSIONS, write_optimized_still
+
+    row = _require(db, session_id)
+    original = Path(upload.filename or "").name
+    ext = Path(original).suffix.lower()
+    if ext not in AVATAR_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Poster must be JPG, PNG, or WebP")
+    data = await upload.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="Uploaded poster is empty")
+    write_optimized_still(seasons_dir / row.id, SEASON_POSTER_STEM, data, SEASON_POSTER_MAX_PX)
+    return _info_for(db, row, _theme_ids_for(db, row.id), utcnow(), seasons_dir=seasons_dir)
+
+
+def delete_season_poster(
+    db: Session,
+    seasons_dir: Path,
+    session_id: str,
+) -> ThemeSessionInfo:
+    row = _require(db, session_id)
+    if not _unlink_season_poster(seasons_dir / row.id):
+        raise HTTPException(status_code=404, detail=f"Poster not found for season: {row.id}")
+    return _info_for(db, row, _theme_ids_for(db, row.id), utcnow(), seasons_dir=seasons_dir)

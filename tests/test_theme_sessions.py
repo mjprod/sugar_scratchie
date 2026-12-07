@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import io
+import shutil
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+from PIL import Image
 
 import pytest
 from fastapi.testclient import TestClient
@@ -777,3 +781,88 @@ def test_create_season_sets_pack_in_one_step(
     assert created.status_code == 200, created.text
     assert created.json()["symbol_group_id"] == alpha
     assert created.json()["effective_symbol_group_id"] == alpha
+
+
+def _png(width: int, height: int) -> bytes:
+    image = Image.new("RGB", (width, height), (180, 40, 90))
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def test_season_poster_is_returned_on_the_session(
+    client: TestClient,
+    dashboard_headers: dict[str, str],
+):
+    from backend.app import SEASONS_DIR
+    from backend.theme_sessions_store import SEASON_POSTER_MAX_PX
+
+    suffix = uuid.uuid4().hex[:8]
+    season_id = f"poster_{suffix}"
+    renamed_id = f"posterb_{suffix}"
+    acronym = _free_acronym(client)
+    used = {(session.get("acronym") or "").upper() for session in _sessions(client)}
+    used.add(acronym)
+    renamed_code = next(
+        f"{first}{second}"
+        for first in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        for second in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        if f"{first}{second}" not in used
+    )
+
+    def poster_path(url: str | None) -> str:
+        return (url or "").split("?", 1)[0]
+
+    try:
+        created = client.post(
+            "/api/theme-sessions",
+            headers=dashboard_headers,
+            json={"id": season_id, "label": "Poster season", "acronym": acronym},
+        )
+        assert created.status_code == 200, created.text
+        assert created.json()["poster"] is None
+
+        denied = client.post(
+            f"/api/theme-sessions/{season_id}/poster",
+            files={"file": ("poster.png", _png(32, 32), "image/png")},
+        )
+        assert denied.status_code == 401
+
+        uploaded = client.post(
+            f"/api/theme-sessions/{season_id}/poster",
+            headers=dashboard_headers,
+            files={"file": ("poster.png", _png(800, 800), "image/png")},
+        )
+        assert uploaded.status_code == 200, uploaded.text
+        assert poster_path(uploaded.json()["poster"]) == f"/seasons/{season_id}/poster.webp"
+        stored = SEASONS_DIR / season_id / "poster.webp"
+        assert stored.is_file()
+        with Image.open(stored) as image:
+            assert max(image.size) == SEASON_POSTER_MAX_PX
+            assert image.format == "WEBP"
+
+        listed = next(session for session in _sessions(client) if session["id"] == season_id)
+        assert poster_path(listed["poster"]) == f"/seasons/{season_id}/poster.webp"
+
+        renamed = client.put(
+            f"/api/theme-sessions/{season_id}",
+            headers=dashboard_headers,
+            json={"id": renamed_id, "label": "Poster season", "acronym": renamed_code},
+        )
+        assert renamed.status_code == 200, renamed.text
+        assert poster_path(renamed.json()["poster"]) == f"/seasons/{renamed_id}/poster.webp"
+        assert not (SEASONS_DIR / season_id).exists()
+        assert (SEASONS_DIR / renamed_id / "poster.webp").is_file()
+
+        cleared = client.delete(
+            f"/api/theme-sessions/{renamed_id}/poster",
+            headers=dashboard_headers,
+        )
+        assert cleared.status_code == 200, cleared.text
+        assert cleared.json()["poster"] is None
+        assert not (SEASONS_DIR / renamed_id / "poster.webp").exists()
+    finally:
+        client.delete(f"/api/theme-sessions/{season_id}", headers=dashboard_headers)
+        client.delete(f"/api/theme-sessions/{renamed_id}", headers=dashboard_headers)
+        shutil.rmtree(SEASONS_DIR / season_id, ignore_errors=True)
+        shutil.rmtree(SEASONS_DIR / renamed_id, ignore_errors=True)
