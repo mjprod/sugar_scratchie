@@ -21,8 +21,10 @@ import { fetchThemes, type ThemeInfo } from "./shared/themes";
 import {
   createThemeSession,
   deleteThemeSession,
+  deleteThemeSessionPoster,
   fetchThemeSessions,
   updateThemeSession,
+  uploadThemeSessionPoster,
   setThemeSessionThemes,
   setThemeSessionWindow,
   type ThemeSessionInfo,
@@ -34,9 +36,8 @@ const SESSION_ID_PATTERN = /^[a-z][a-z0-9_]*$/;
 const ACRONYM_PATTERN = /^[A-Za-z]{2}$/;
 /** Radix Select rejects empty values, so "follow the game default" gets a sentinel. */
 const FOLLOW_DEFAULT_GROUP = "__follow_default__";
-/** Display size for the season poster on this mockup. */
+/** Display size for the season poster. The file itself is larger. */
 const SEASON_POSTER_PX = 168;
-const MOCK_SEASON_POSTER = "/seasons/mock-poster.jpg";
 
 const STATUS_LABEL: Record<ThemeSessionStatus, string> = {
   fallback: "Fallback",
@@ -87,22 +88,30 @@ function SeasonPoster({
     <button
       type="button"
       className="season-poster-btn"
-      title="Replace poster (mock only)"
-      aria-label={`Season poster for ${label}, ${SEASON_POSTER_PX} by ${SEASON_POSTER_PX} pixels. Shown on this mockup only.`}
+      title={src ? "Replace season poster" : "Upload season poster"}
+      aria-label={
+        src
+          ? `Replace poster for ${label}`
+          : `Upload poster for ${label}`
+      }
       onClick={(event) => {
         event.stopPropagation();
         onPick();
       }}
     >
-      <img
-        className="season-poster"
-        src={src}
-        alt=""
-        width={SEASON_POSTER_PX}
-        height={SEASON_POSTER_PX}
-        decoding="async"
-        loading={loading}
-      />
+      {src ? (
+        <img
+          className="season-poster"
+          src={src}
+          alt=""
+          width={SEASON_POSTER_PX}
+          height={SEASON_POSTER_PX}
+          decoding="async"
+          loading={loading}
+        />
+      ) : (
+        <span className="season-poster-empty">Poster</span>
+      )}
     </button>
   );
 }
@@ -178,8 +187,8 @@ export function SessionsPage() {
     };
   }, []);
 
-  function posterFor(sessionId: string): string {
-    return posterPreview[sessionId] || MOCK_SEASON_POSTER;
+  function posterFor(session: ThemeSessionInfo): string {
+    return posterPreview[session.id] || session.poster || "";
   }
 
   function pickPoster(sessionId: string) {
@@ -413,7 +422,7 @@ export function SessionsPage() {
                 </Button>
               </Flex>
               <Text as="p" color="gray" size="1" mb="3">
-                Poster is 168 × 168 for this mockup. Click it to try another photo. It is not saved.
+                Poster is 168 × 168. Click it to upload. The image is saved on the season.
               </Text>
               {sessions.length === 0 ? (
                 <Text color="gray" size="2">
@@ -428,7 +437,7 @@ export function SessionsPage() {
                     >
                       <SeasonPoster
                         label={session.label}
-                        src={posterFor(session.id)}
+                        src={posterFor(session)}
                         loading={index === 0 ? "eager" : "lazy"}
                         onPick={() => pickPoster(session.id)}
                       />
@@ -484,7 +493,26 @@ export function SessionsPage() {
                       : `Id ${selected.id} · Start ${formatWhen(selected.starts_at)} · End ${formatWhen(selected.ends_at)}`}
                   </Text>
                 </Box>
-                <Badge color={statusColor(selected.status)}>{STATUS_LABEL[selected.status]}</Badge>
+                <Flex align="center" gap="2">
+                  {selected.poster ? (
+                    <Button
+                      color="gray"
+                      variant="soft"
+                      disabled={busy}
+                      onClick={() =>
+                        run(async () => {
+                          const updated = await deleteThemeSessionPoster(selected.id);
+                          setSessions((current) =>
+                            current.map((session) => (session.id === updated.id ? updated : session)),
+                          );
+                        })
+                      }
+                    >
+                      Clear poster
+                    </Button>
+                  ) : null}
+                  <Badge color={statusColor(selected.status)}>{STATUS_LABEL[selected.status]}</Badge>
+                </Flex>
               </Flex>
 
               {selected.is_default ? (
@@ -612,11 +640,27 @@ export function SessionsPage() {
               const sessionId = posterTargetRef.current;
               if (!file || !sessionId) return;
               if (file.type && !file.type.startsWith("image/")) return;
-              const url = URL.createObjectURL(file);
+              const preview = URL.createObjectURL(file);
               setPosterPreview((current) => {
                 const previous = current[sessionId];
                 if (previous?.startsWith("blob:")) URL.revokeObjectURL(previous);
-                return { ...current, [sessionId]: url };
+                return { ...current, [sessionId]: preview };
+              });
+              void run(async () => {
+                try {
+                  const updated = await uploadThemeSessionPoster(sessionId, file);
+                  setSessions((current) =>
+                    current.map((session) => (session.id === updated.id ? updated : session)),
+                  );
+                } finally {
+                  URL.revokeObjectURL(preview);
+                  setPosterPreview((current) => {
+                    if (current[sessionId] !== preview) return current;
+                    const next = { ...current };
+                    delete next[sessionId];
+                    return next;
+                  });
+                }
               });
             }}
           />

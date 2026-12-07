@@ -1,4 +1,4 @@
-import { api } from "./api";
+import { api, operatorFetch } from "./api";
 
 export type ThemeSessionStatus = "fallback" | "draft" | "scheduled" | "running" | "ended";
 
@@ -17,6 +17,8 @@ export type ThemeSessionInfo = {
   status: ThemeSessionStatus;
   is_running: boolean;
   sort_order: number;
+  /** Square still, e.g. "/seasons/summer/poster.webp?v=…". Null until one is uploaded. */
+  poster?: string | null;
 };
 
 export async function fetchThemeSessions(): Promise<ThemeSessionInfo[]> {
@@ -74,6 +76,29 @@ export async function setThemeSessionWindow(
     },
   );
   return Array.isArray(data.sessions) ? data.sessions : [];
+}
+
+export async function uploadThemeSessionPoster(
+  sessionId: string,
+  file: File,
+): Promise<ThemeSessionInfo> {
+  const form = new FormData();
+  form.append("file", file);
+  const response = await operatorFetch(
+    `/api/theme-sessions/${encodeURIComponent(sessionId)}/poster`,
+    { method: "POST", body: form },
+  );
+  if (!response.ok) {
+    const text = await response.text();
+    throw new Error(text || response.statusText);
+  }
+  return response.json() as Promise<ThemeSessionInfo>;
+}
+
+export async function deleteThemeSessionPoster(sessionId: string): Promise<ThemeSessionInfo> {
+  return api<ThemeSessionInfo>(`/api/theme-sessions/${encodeURIComponent(sessionId)}/poster`, {
+    method: "DELETE",
+  });
 }
 
 export async function deleteThemeSession(sessionId: string): Promise<ThemeSessionInfo[]> {
