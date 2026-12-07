@@ -86,10 +86,7 @@ function SeasonPoster({
   return (
     <button
       type="button"
-      className="season-poster-btn"
-      title="Replace poster (mock only)"
-      aria-label={`Season poster for ${label}, 168 by 168 pixels. Shown on this mockup only.`}
-      onClick={(event) => {
+      aria-label={`Season poster for ${label}, ${SEASON_POSTER_PX} by ${SEASON_POSTER_PX} pixels. Shown on this mockup only.`}
         event.stopPropagation();
         onPick();
       }}
