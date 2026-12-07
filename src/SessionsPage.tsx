@@ -435,8 +435,8 @@ export function SessionsPage() {
                       <button
                         type="button"
                         className="season-row-main"
+                        aria-current={session.id === selectedId && !creating ? "true" : undefined}
                         onClick={() => {
-                          setCreating(false);
                           setSelectedId(session.id);
                         }}
                       >
