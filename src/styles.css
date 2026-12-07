@@ -7127,6 +7127,115 @@ dd {
   }
 }
 
+.season-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.season-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--gray-5);
+  border-radius: 12px;
+  background: var(--color-panel-solid, var(--color-background));
+}
+
+.season-row.is-selected {
+  border-color: var(--accent-9, #171513);
+  box-shadow: inset 0 0 0 1px var(--accent-9, #171513);
+}
+
+.season-poster-btn {
+  appearance: none;
+  display: block;
+  flex: 0 0 168px;
+  width: 168px;
+  height: 168px;
+  aspect-ratio: 1;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--gray-3);
+  cursor: pointer;
+}
+
+.season-poster-btn:focus-visible {
+  outline: 2px solid var(--accent-9, #171513);
+  outline-offset: 2px;
+}
+
+.season-poster {
+  display: block;
+  width: 168px;
+  height: 168px;
+  aspect-ratio: 1;
+  object-fit: cover;
+}
+
+.season-row-main {
+  appearance: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  /* Basis and min size must stay above 0. flex: 1 is a 0% basis, so the
+     label never wraps under the 168px poster and shrinks into the badge. */
+  flex: 1 1 12rem;
+  min-width: min(100%, 12rem);
+  min-height: 48px;
+  margin: 0;
+  padding: 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.season-row-main:focus-visible {
+  outline: 2px solid var(--accent-9, #171513);
+  outline-offset: 2px;
+}
+
+.season-row-copy {
+  display: flex;
+  flex: 1 1 8rem;
+  min-width: min(100%, 8rem);
+  flex-direction: column;
+  gap: 4px;
+}
+
+.season-row-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.season-poster-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .stage.is-finale-charge .game-stage-canvas,
   .stage.is-finale-burst .game-stage-canvas {
