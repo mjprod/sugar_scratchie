@@ -7404,6 +7404,343 @@ dd {
   .season-roster td:nth-child(5)::before { content: var(--label-5) ": "; }
 }
 
+.asset-gallery {
+  min-block-size: 100%;
+  padding-block: 1.5rem 3rem;
+  padding-inline: 1.25rem;
+  background: var(--gray-2);
+}
+
+.asset-gallery-inner {
+  inline-size: min(100%, 72rem);
+  margin-inline: auto;
+  display: grid;
+  gap: 1.25rem;
+  align-content: start;
+}
+
+.asset-gallery-head {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.asset-gallery-kicker {
+  margin: 0;
+  color: var(--accent-11);
+  font-size: 0.75rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.asset-gallery h1 {
+  margin: 0;
+  font-size: clamp(1.75rem, 3vw, 2.25rem);
+  line-height: 1.1;
+}
+
+.asset-gallery-head p:last-child {
+  margin: 0;
+  max-inline-size: 40rem;
+  color: var(--gray-11);
+}
+
+.asset-gallery-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.875rem;
+}
+
+.asset-gallery-filter select {
+  font: inherit;
+  color: inherit;
+  background: var(--color-background, #fff);
+  border: 1px solid var(--gray-6);
+  border-radius: 0.5rem;
+  padding: 0.35rem 0.6rem;
+}
+
+.asset-gallery-status {
+  margin: 0;
+  color: var(--gray-11);
+}
+
+.asset-gallery-index {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.asset-gallery-index a {
+  display: inline-flex;
+  padding: 0.45rem 0.75rem;
+  border-radius: 999px;
+  background: var(--color-background, #fff);
+  color: inherit;
+  text-decoration: none;
+}
+
+.asset-gallery-themes {
+  display: grid;
+  gap: 1.75rem;
+}
+
+.asset-gallery-theme {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.asset-gallery-theme h2 {
+  margin: 0;
+  font-size: 1.15rem;
+  line-height: 1.2;
+}
+
+.asset-gallery-theme-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.asset-gallery-form-actions button {
+  font: inherit;
+  font-size: max(1rem, 1em);
+  min-block-size: 3rem;
+  padding-inline: 0.9rem;
+  border: 0;
+  border-radius: 999px;
+  background: var(--gray-3);
+  color: inherit;
+  cursor: pointer;
+}
+
+.asset-gallery-form-actions button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.asset-gallery-form select:focus-visible,
+.asset-gallery-form textarea:focus-visible,
+.asset-gallery-form-actions button:focus-visible {
+  outline: 2px solid var(--accent-9);
+  outline-offset: 2px;
+}
+
+.asset-gallery-dialog {
+  inline-size: min(32rem, calc(100dvw - 2rem));
+  max-block-size: calc(100dvh - 2rem);
+  overflow: auto;
+  margin: auto;
+  border: 1px solid var(--gray-6);
+  border-radius: 0.75rem;
+  padding: 1.25rem;
+  background: var(--color-background, #fff);
+  color: inherit;
+}
+
+.asset-gallery-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+.asset-gallery-dialog[open] {
+  display: grid;
+  gap: 1rem;
+}
+
+.asset-gallery-dialog h1 {
+  margin: 0;
+  font-size: 1.4rem;
+  line-height: 1.2;
+}
+
+.asset-gallery-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgb(0 0 0 / 45%);
+}
+
+.asset-gallery-form {
+  display: grid;
+  gap: 0.85rem;
+}
+
+.asset-gallery-form label {
+  display: grid;
+  gap: 0.35rem;
+  font-weight: 650;
+}
+
+.asset-gallery-form select,
+.asset-gallery-form textarea,
+.asset-gallery-form input[type="number"] {
+  font: inherit;
+  font-size: max(1rem, 1em);
+  font-weight: 450;
+  color: inherit;
+  background: var(--color-background, #fff);
+  border: 1px solid #767676;
+  border-radius: 0.5rem;
+  padding: 0.65rem 0.75rem;
+  min-block-size: 3rem;
+}
+
+.asset-gallery-form textarea {
+  min-block-size: 6.5rem;
+  resize: vertical;
+}
+
+.asset-gallery-form input[type="number"] {
+  max-inline-size: 6rem;
+}
+
+.asset-gallery-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+.asset-gallery-form-actions button[type="submit"] {
+  background: var(--accent-9);
+  color: #fff;
+}
+
+.asset-gallery-form-actions button[value="cancel"] {
+  background: var(--gray-3);
+  color: inherit;
+}
+
+.asset-gallery-delete {
+  justify-self: start;
+  font: inherit;
+  font-size: max(1rem, 1em);
+  min-block-size: 3rem;
+  padding-inline: 0.75rem;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--accent-11);
+  cursor: pointer;
+}
+
+.asset-gallery-delete:focus-visible {
+  outline: 2px solid var(--accent-9);
+  outline-offset: 2px;
+}
+
+.asset-gallery-delete:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.asset-gallery-board {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(10.5rem, 1fr));
+  gap: 0.85rem;
+}
+
+.asset-gallery-tile {
+  display: grid;
+  align-content: start;
+  gap: 0.35rem;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 18rem;
+}
+
+.asset-gallery-tile a,
+.asset-gallery-tile figure {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0;
+  color: inherit;
+  text-decoration: none;
+}
+
+.asset-gallery-tile img {
+  inline-size: 100%;
+  aspect-ratio: 390 / 672;
+  object-fit: cover;
+  border-radius: 0.75rem;
+  background: var(--gray-4);
+}
+
+.asset-gallery-tile[data-frame="square"] img {
+  aspect-ratio: 1;
+}
+
+.asset-gallery-add {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  aspect-ratio: 390 / 672;
+  border: 1px solid var(--gray-5);
+  border-radius: 0.75rem;
+  background: var(--gray-2);
+  padding: 0.75rem;
+}
+
+.asset-gallery-add button {
+  font: inherit;
+  font-size: max(1rem, 1em);
+  min-block-size: 2.75rem;
+  padding-inline: 0.85rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  border: 0;
+  border-radius: 999px;
+  background: var(--accent-9);
+  color: #fff;
+  cursor: pointer;
+}
+
+.asset-gallery-add button.asset-gallery-add-upload {
+  background: var(--gray-3);
+  color: inherit;
+}
+
+.asset-gallery-add button:focus-visible {
+  outline: 2px solid var(--accent-9);
+  outline-offset: 2px;
+}
+
+.asset-gallery-add button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.asset-gallery-title,
+.asset-gallery-caption {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.asset-gallery-title {
+  font-weight: 650;
+}
+
+.asset-gallery-caption {
+  color: var(--gray-11);
+  font-size: 0.8rem;
+}
+
+.asset-gallery-tile a:hover img,
+.asset-gallery-tile a:focus-visible img {
+  outline: 2px solid var(--accent-9);
+  outline-offset: 2px;
+}
+
 .season-poster-input {
   position: absolute;
   width: 1px;
