@@ -285,6 +285,14 @@ def test_a_partial_batch_keeps_the_stills_it_saved(db_session, tmp_path: Path, m
     assert len(list_theme_backgrounds(themes_dir)) == 1
 
 
+def test_gallery_backgrounds_requires_the_operator(client, dashboard_headers):
+    denied = client.get("/api/gallery/backgrounds")
+    assert denied.status_code == 401
+    allowed = client.get("/api/gallery/backgrounds", headers=dashboard_headers)
+    assert allowed.status_code == 200
+    assert isinstance(allowed.json().get("images"), list)
+
+
 def test_clearing_a_card_background_drops_it_from_the_theme(db_session):
     suffix = uuid.uuid4().hex[:8]
     card_id = f"bgclear_{suffix}"
@@ -311,6 +319,31 @@ def test_clearing_a_card_background_drops_it_from_the_theme(db_session):
     assert cleared == 1
     assert row is not None
     assert row.background == ""
+
+    hidden_id = f"bgclear_hidden_{suffix}"
+    db_session.add(MotionCard(id=hidden_id, label="Hidden parent"))
+    db_session.add(
+        PhotoScratchCard(
+            id=f"{hidden_id}_slot_02",
+            card_id=hidden_id,
+            slot_id="slot_02",
+            label="Hidden slot",
+            status="unpublished",
+            background="/themes/police/hidden.jpg",
+            bikini="/bikini.png",
+            clothes="/clothes.png",
+            mesh="/mesh.json",
+        )
+    )
+    db_session.flush()
+    hidden_cleared = clear_photo_scratch_backgrounds(
+        db_session,
+        [{"card_id": hidden_id, "slot_id": "slot_02"}],
+    )
+    hidden = db_session.get(PhotoScratchCard, f"{hidden_id}_slot_02")
+    assert hidden_cleared == 1
+    assert hidden is not None
+    assert hidden.background == ""
 
     with pytest.raises(HTTPException) as exc:
         clear_photo_scratch_backgrounds(db_session, [{"card_id": card_id, "slot_id": "nope"}])
