@@ -246,6 +246,69 @@ class ThemeSession(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
 
 
+class SeasonInfluencerInvite(Base):
+    """One influencer on a season roster. Accepting reserves a queue slot to make it."""
+
+    __tablename__ = "season_influencer_invites"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('invited','accepted','declined')",
+            name="season_influencer_invites_status_chk",
+        ),
+        CheckConstraint(
+            "(status = 'accepted' AND queue_position IS NOT NULL) "
+            "OR (status <> 'accepted' AND queue_position IS NULL)",
+            name="season_influencer_invites_queue_chk",
+        ),
+        CheckConstraint(
+            "queue_position IS NULL OR queue_position > 0",
+            name="season_influencer_invites_queue_pos_chk",
+        ),
+        CheckConstraint(
+            "model_id IS NOT NULL OR pre_influencer_id IS NOT NULL",
+            name="season_influencer_invites_target_chk",
+        ),
+        UniqueConstraint(
+            "season_id",
+            "pre_influencer_id",
+            name="season_influencer_invites_season_person_uq",
+        ),
+        Index("season_influencer_invites_season_idx", "season_id"),
+        Index(
+            "season_influencer_invites_model_uq",
+            "season_id",
+            "model_id",
+            unique=True,
+            postgresql_where=text("model_id IS NOT NULL"),
+        ),
+        Index(
+            "season_influencer_invites_queue_uq",
+            "season_id",
+            "queue_position",
+            unique=True,
+            postgresql_where=text("queue_position IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    season_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("theme_sessions.id", ondelete="CASCADE"), nullable=False
+    )
+    pre_influencer_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("pre_influencers.id", ondelete="CASCADE"), nullable=True
+    )
+    model_id: Mapped[str | None] = mapped_column(
+        Text, ForeignKey("models.id", ondelete="CASCADE"), nullable=True
+    )
+    email: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(Text, nullable=False, default="invited")
+    token_hash: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
+    queue_position: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    email_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    invited_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class ThemeSessionTheme(Base):
     """Themes picked for one custom session. Default has no rows."""
 

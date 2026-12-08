@@ -60,6 +60,7 @@ def _code_from_message(text: str) -> str:
 
 def test_console_mailer_is_default_without_resend_key(monkeypatch):
     monkeypatch.delenv("RESEND_API_KEY", raising=False)
+    monkeypatch.delenv("SES_FROM", raising=False)
     set_mailer_for_tests(None)
     assert isinstance(get_mailer(), ConsoleMailer)
 

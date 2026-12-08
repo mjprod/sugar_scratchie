@@ -16,7 +16,7 @@ from urllib.parse import unquote
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -115,6 +115,16 @@ from backend.models_store import (
     upload_model_swipe_poster,
     upload_model_theme_avatar,
     upload_model_video,
+)
+from backend.services.season_invites import (
+    AddSeasonInfluencerRequest,
+    SendSeasonInfluencerRequest,
+    add_season_influencer,
+    remove_season_influencer,
+    preview_season_invite,
+    respond_to_season_invite,
+    season_roster,
+    send_season_influencer,
 )
 from backend.theme_sessions_store import (
     CreateThemeSessionRequest,
@@ -1760,6 +1770,77 @@ def put_theme_session(
 ) -> dict:
     session = update_theme_session(db, session_id, request, seasons_dir=SEASONS_DIR)
     return session.model_dump(mode="json")
+
+
+def _roster_json(roster) -> dict:
+    return {
+        "invites": [invite.model_dump(mode="json") for invite in roster.invites],
+        "available": [choice.model_dump(mode="json") for choice in roster.available],
+    }
+
+
+@app.get("/api/theme-sessions/{session_id}/invites")
+def get_theme_session_invites(
+    session_id: str,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    return _roster_json(season_roster(db, session_id))
+
+
+@app.post("/api/theme-sessions/{session_id}/invites")
+def post_theme_session_invites(
+    session_id: str,
+    request: AddSeasonInfluencerRequest,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    """Add one published influencer to this season and email them when an address exists."""
+    roster = add_season_influencer(db, session_id, request.model_id, request.email)
+    return _roster_json(roster)
+
+
+@app.post("/api/theme-sessions/{session_id}/invites/{invite_id}/send")
+def post_theme_session_invite_send(
+    session_id: str,
+    invite_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    request: SendSeasonInfluencerRequest | None = None,
+) -> dict:
+    """Send or resend one season invite. A new address is saved when the email is sent."""
+    email = request.email if request is not None else None
+    roster = send_season_influencer(db, session_id, invite_id, email)
+    return _roster_json(roster)
+
+
+@app.delete("/api/theme-sessions/{session_id}/invites/{invite_id}")
+def delete_theme_session_invite(
+    session_id: str,
+    invite_id: str,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    roster = remove_season_influencer(db, session_id, invite_id)
+    return _roster_json(roster)
+
+
+@app.get("/api/season-invites/respond")
+def get_season_invite_response(
+    db: Annotated[Session, Depends(get_session)],
+    token: str = "",
+    decision: str = "",
+) -> HTMLResponse:
+    """Show the invite choice. Opening the link does not join or leave the queue."""
+    page = preview_season_invite(db, token, decision)
+    return HTMLResponse(page)
+
+
+@app.post("/api/season-invites/respond")
+def post_season_invite_response(
+    db: Annotated[Session, Depends(get_session)],
+    token: Annotated[str, Form()] = "",
+    decision: Annotated[str, Form()] = "",
+) -> HTMLResponse:
+    """Record the choice from the confirmation page."""
+    page = respond_to_season_invite(db, token, decision)
+    return HTMLResponse(page)
 
 
 @app.put("/api/theme-sessions/{session_id}/themes")

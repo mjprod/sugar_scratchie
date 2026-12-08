@@ -49,6 +49,34 @@ class RecordingMailer:
         self.messages.append(OutboundMessage(to=to, subject=subject, html=html, text=text))
 
 
+class SesMailer:
+    """Amazon SES. Uses the default AWS credential chain and a verified from address."""
+
+    def __init__(self, from_address: str, region: str) -> None:
+        self.from_address = from_address
+        self.region = region
+
+    def send(self, *, to: str, subject: str, html: str, text: str) -> None:
+        import boto3
+
+        client = boto3.client("ses", region_name=self.region)
+        try:
+            client.send_email(
+                Source=self.from_address,
+                Destination={"ToAddresses": [to]},
+                Message={
+                    "Subject": {"Data": subject, "Charset": "UTF-8"},
+                    "Body": {
+                        "Text": {"Data": text, "Charset": "UTF-8"},
+                        "Html": {"Data": html, "Charset": "UTF-8"},
+                    },
+                },
+            )
+        except Exception:
+            logger.exception("SES send failed to=%s", to)
+            raise
+
+
 class ResendMailer:
     def __init__(self, api_key: str, from_address: str) -> None:
         self.api_key = api_key
@@ -92,9 +120,33 @@ def app_public_url() -> str:
     return os.environ.get("APP_PUBLIC_URL", "").strip().rstrip("/") or DEFAULT_APP_PUBLIC_URL
 
 
+def api_public_url() -> str:
+    """Origin for links that hit this API, such as season invite replies."""
+    configured = os.environ.get("API_PUBLIC_URL", "").strip().rstrip("/")
+    if configured:
+        return configured
+    port = os.environ.get("PORT", "").strip() or "8090"
+    return f"http://127.0.0.1:{port}"
+
+
+def ses_from() -> str:
+    return os.environ.get("SES_FROM", "").strip()
+
+
+def ses_region() -> str:
+    return (
+        os.environ.get("AWS_DEFAULT_REGION", "").strip()
+        or os.environ.get("AWS_REGION", "").strip()
+        or "ap-southeast-2"
+    )
+
+
 def get_mailer() -> Mailer:
     if _mailer_override is not None:
         return _mailer_override
+    sender = ses_from()
+    if sender:
+        return SesMailer(from_address=sender, region=ses_region())
     api_key = os.environ.get("RESEND_API_KEY", "").strip()
     if api_key:
         return ResendMailer(api_key=api_key, from_address=email_from())

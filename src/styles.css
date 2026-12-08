@@ -7234,6 +7234,176 @@ dd {
   overflow-wrap: anywhere;
 }
 
+.season-roster-find {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.25rem;
+}
+
+.season-roster-find input {
+  width: min(100%, 24rem);
+  font: inherit;
+  font-size: max(1rem, 1em);
+  min-height: 2.75rem;
+  padding: 0.4rem 0.6rem;
+  box-sizing: border-box;
+  border: 1px solid var(--gray-a7, #d0d0d0);
+  border-radius: 6px;
+  background: var(--color-background, #fff);
+}
+
+.season-roster-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.season-roster-filters label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 2.75rem;
+  padding-inline: 0.7rem;
+  border: 1px solid var(--gray-a6, #ddd);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.season-roster-filters label:has(:checked) {
+  border-color: var(--accent-9, #e54d2e);
+  background: var(--accent-a3, #fff1f0);
+}
+
+.season-roster-count {
+  color: var(--gray-11, #6b7280);
+  font-variant-numeric: tabular-nums;
+}
+
+.season-roster-scroll {
+  overflow: auto;
+  max-inline-size: 100%;
+  max-block-size: min(28rem, 70vh);
+  container-type: inline-size;
+  border: 1px solid var(--gray-a5, #e5e5e5);
+  border-radius: 8px;
+}
+
+.season-roster {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  --label-2: "Model";
+  --label-3: "Email";
+  --label-4: "Status";
+  --label-5: "Actions";
+}
+
+.season-roster thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+}
+
+.season-roster th,
+.season-roster td {
+  padding: 0.45rem 0.7rem;
+  text-align: start;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-inline-size: 16rem;
+  background: var(--color-background, #fff);
+  border-block-end: 1px solid var(--gray-a4, #eee);
+}
+
+.season-roster tbody th {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 1;
+  font-weight: 600;
+}
+
+.season-roster tbody tr {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 2.75rem;
+}
+
+.season-roster-actions {
+  overflow: visible;
+  max-inline-size: none;
+}
+
+.season-roster-actions form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.season-roster-actions button {
+  min-height: 2.25rem;
+}
+
+.season-roster-email {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.season-roster-shared {
+  color: var(--gray-11, #6b7280);
+  font-size: 0.75rem;
+}
+
+.season-roster input[type="email"] {
+  width: min(100%, 18rem);
+  font: inherit;
+  font-size: max(1rem, 1em);
+  min-height: 2.75rem;
+  padding: 0.35rem 0.55rem;
+  box-sizing: border-box;
+  border: 1px solid var(--gray-a7, #d0d0d0);
+  border-radius: 6px;
+  background: var(--color-background, #fff);
+}
+
+@container (width < 40rem) {
+  .season-roster,
+  .season-roster thead,
+  .season-roster tbody,
+  .season-roster tr,
+  .season-roster th,
+  .season-roster td {
+    display: block;
+    max-inline-size: none;
+    white-space: normal;
+  }
+
+  .season-roster thead {
+    display: none;
+  }
+
+  .season-roster tr {
+    margin-block-end: 0.75rem;
+    border: 1px solid var(--gray-a6, #ddd);
+    border-radius: 8px;
+  }
+
+  .season-roster tbody th {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 2;
+  }
+
+  .season-roster td:nth-child(2)::before { content: var(--label-2) ": "; }
+  .season-roster td:nth-child(3)::before { content: var(--label-3) ": "; }
+  .season-roster td:nth-child(4)::before { content: var(--label-4) ": "; }
+  .season-roster td:nth-child(5)::before { content: var(--label-5) ": "; }
+}
+
 .season-poster-input {
   position: absolute;
   width: 1px;
