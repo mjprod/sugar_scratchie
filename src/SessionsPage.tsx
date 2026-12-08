@@ -491,6 +491,7 @@ export function SessionsPage() {
   posterPreviewRef.current = posterPreview;
   const selectedIdRef = useRef(selectedId);
   selectedIdRef.current = selectedId;
+  const errorOwnerRef = useRef<"roster" | "action" | null>(null);
 
   const selected = sessions.find((session) => session.id === selectedId) ?? null;
   const editing = !creating && selected != null;
@@ -540,7 +541,7 @@ export function SessionsPage() {
     fetchSeasonRoster(seasonId)
       .then((roster: SeasonRoster) => {
         if (cancelled) return;
-        setError("");
+        clearRosterError();
         setInvites(roster.invites);
         setAvailable(roster.available);
         setInvitesSeasonId(seasonId);
@@ -550,7 +551,7 @@ export function SessionsPage() {
         setInvites([]);
         setAvailable([]);
         setInvitesSeasonId(seasonId);
-        setError(caught instanceof Error ? caught.message : String(caught));
+        reportError("roster", caught instanceof Error ? caught.message : String(caught));
       })
       .finally(() => {
         if (!cancelled) setInvitesLoading(false);
@@ -623,13 +624,25 @@ export function SessionsPage() {
     setInvitesSeasonId(seasonId);
   }
 
+  function reportError(owner: "roster" | "action", message: string) {
+    errorOwnerRef.current = owner;
+    setError(message);
+  }
+
+  function clearRosterError() {
+    if (errorOwnerRef.current !== "roster") return;
+    errorOwnerRef.current = null;
+    setError("");
+  }
+
   async function run(action: () => Promise<void>) {
     setBusy(true);
+    errorOwnerRef.current = null;
     setError("");
     try {
       await action();
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
+      reportError("action", caught instanceof Error ? caught.message : String(caught));
     } finally {
       setBusy(false);
     }
