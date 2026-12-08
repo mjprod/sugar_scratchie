@@ -205,6 +205,7 @@ function backgroundGroups(
   themes: ThemeInfo[],
   photos: PhotoCard[],
   library: ThemeBackgroundImage[],
+  posters = true,
 ): BackgroundGroup[] {
   const ordered = [...themes].sort(
     (a, b) => a.sort_order - b.sort_order || a.label.localeCompare(b.label),
@@ -236,6 +237,7 @@ function backgroundGroups(
 
   for (const theme of ordered) {
     groupFor(theme.id, theme.label);
+    if (!posters) continue;
     const poster = mediaSrc(theme.poster);
     if (!poster) continue;
     add(theme.id, theme.label, {
@@ -304,11 +306,13 @@ function errorText(err: unknown, fallback: string): string {
 
 function BackgroundAdder({
   label,
+  noun,
   busy,
   onAi,
   onFile,
 }: {
   label: string;
+  noun: string;
   busy: boolean;
   onAi: () => void;
   onFile: (file: File) => void;
@@ -343,7 +347,7 @@ function BackgroundAdder({
           accept="image/jpeg,image/png,image/webp"
           hidden
           tabIndex={-1}
-          aria-label={`Upload a ${label} background`}
+          aria-label={`Upload a ${label} ${noun}`}
           onChange={onChange}
         />
         {busy ? <p className="asset-gallery-status">Uploading…</p> : null}
@@ -352,7 +356,19 @@ function BackgroundAdder({
   );
 }
 
-function BackgroundGallery({ blurb }: { blurb: string }) {
+function BackgroundGallery({
+  title = "Background",
+  blurb,
+  noun = "background",
+  apiPath = "/api/gallery/backgrounds",
+  includeSceneCards = true,
+}: {
+  title?: string;
+  blurb: string;
+  noun?: string;
+  apiPath?: string;
+  includeSceneCards?: boolean;
+}) {
   const [themes, setThemes] = useState<ThemeInfo[]>([]);
   const [photos, setPhotos] = useState<PhotoCard[]>([]);
   const [library, setLibrary] = useState<ThemeBackgroundImage[]>([]);
@@ -377,8 +393,10 @@ function BackgroundGallery({ blurb }: { blurb: string }) {
       try {
         const [themeRows, photoPayload, libraryPayload] = await Promise.all([
           fetchThemes(),
-          api<{ cards?: PhotoCard[] }>("/api/photo-scratch"),
-          api<{ images?: ThemeBackgroundImage[] }>("/api/gallery/backgrounds"),
+          includeSceneCards
+            ? api<{ cards?: PhotoCard[] }>("/api/photo-scratch")
+            : Promise.resolve({ cards: [] as PhotoCard[] }),
+          api<{ images?: ThemeBackgroundImage[] }>(apiPath),
         ]);
         if (cancelled) return;
         setThemes(themeRows);
@@ -394,11 +412,11 @@ function BackgroundGallery({ blurb }: { blurb: string }) {
     return () => {
       cancelled = true;
     };
-  }, [reloadKey]);
+  }, [apiPath, includeSceneCards, reloadKey]);
 
   const groups = useMemo(
-    () => backgroundGroups(themes, photos, library),
-    [themes, photos, library],
+    () => backgroundGroups(themes, includeSceneCards ? photos : [], library, includeSceneCards),
+    [includeSceneCards, library, photos, themes],
   );
   const openCreate = (themeId: string) => {
     setCreateRequest({ themeId, nonce: Date.now() });
@@ -410,9 +428,9 @@ function BackgroundGallery({ blurb }: { blurb: string }) {
     const body = new FormData();
     body.set("theme_id", themeId);
     body.set("file", file);
-    void api("/api/gallery/backgrounds/upload", { method: "POST", body })
+    void api(`${apiPath}/upload`, { method: "POST", body })
       .then(() => setReloadKey((current) => current + 1))
-      .catch((err: unknown) => setError(errorText(err, "Could not upload the background")))
+      .catch((err: unknown) => setError(errorText(err, `Could not upload the ${noun}`)))
       .finally(() => setUploadingThemeId(""));
   };
   const askDelete = (remove: BackgroundRemoval) => {
@@ -436,7 +454,7 @@ function BackgroundGallery({ blurb }: { blurb: string }) {
       try {
         if (target.kind === "library") {
           await api(
-            `/api/gallery/backgrounds/${encodeURIComponent(target.themeId)}/${encodeURIComponent(target.imageId)}`,
+            `${apiPath}/${encodeURIComponent(target.themeId)}/${encodeURIComponent(target.imageId)}`,
             { method: "DELETE" },
           );
         } else if (target.kind === "poster") {
@@ -451,7 +469,7 @@ function BackgroundGallery({ blurb }: { blurb: string }) {
         }
         setReloadKey((current) => current + 1);
       } catch (err) {
-        setError(errorText(err, "Could not delete the background"));
+        setError(errorText(err, `Could not delete the ${noun}`));
       } finally {
         setDeleting(false);
       }
@@ -463,12 +481,14 @@ function BackgroundGallery({ blurb }: { blurb: string }) {
       <div className="asset-gallery-inner">
         <header className="asset-gallery-head">
           <p className="asset-gallery-kicker">Gallery</p>
-          <h1>Background</h1>
+          <h1>{title}</h1>
           <p>{blurb}</p>
         </header>
         <NewBackgroundDialog
           themes={themes.map((theme) => ({ id: theme.id, label: theme.label }))}
           request={createRequest}
+          createPath={apiPath}
+          noun={noun}
           onCreated={() => setReloadKey((current) => current + 1)}
         />
         <dialog
@@ -530,6 +550,7 @@ function BackgroundGallery({ blurb }: { blurb: string }) {
                     ))}
                     <BackgroundAdder
                       label={group.label}
+                      noun={noun}
                       busy={uploadingThemeId === group.id}
                       onAi={() => openCreate(group.id)}
                       onFile={(file) => uploadBackground(group.id, file)}
@@ -688,5 +709,17 @@ export function GalleryPage() {
   const section = gallerySectionFromPath(window.location.pathname);
   const meta = GALLERY_SECTIONS.find((entry) => entry.id === section) ?? null;
   if (section === "background" && meta) return <BackgroundGallery blurb={meta.blurb} />;
+  if ((section === "biquini" || section === "dress") && meta) {
+    const reference = section === "biquini";
+    return (
+      <BackgroundGallery
+        title={meta.label}
+        blurb={meta.blurb}
+        noun={reference ? "biquini" : "dress"}
+        apiPath={reference ? "/api/gallery/biquinis" : "/api/gallery/dresses"}
+        includeSceneCards={false}
+      />
+    );
+  }
   return <ModelGalleryPage section={section} meta={meta} />;
 }

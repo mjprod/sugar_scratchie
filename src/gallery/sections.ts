@@ -9,13 +9,13 @@ export const GALLERY_SECTIONS = [
     id: "biquini",
     href: "/dashboard/gallery/biquini",
     label: "Biquini",
-    blurb: "Bikini stills saved in Dress, plus the bikini layer on photo cards.",
+    blurb: "Swimsuit references for each theme. Not tied to a girl.",
   },
   {
     id: "dress",
     href: "/dashboard/gallery/dress",
     label: "Dress",
-    blurb: "Cosplay stills, profile dresses, and the top layer on photo cards.",
+    blurb: "Costume references for each theme. Not tied to a girl.",
   },
   {
     id: "models",

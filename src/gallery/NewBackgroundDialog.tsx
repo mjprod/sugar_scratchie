@@ -7,7 +7,7 @@ type ThemeChoice = { id: string; label: string };
 const PROMPT_MAX = 2000;
 const COUNT_MAX = 10;
 
-async function pollJob(jobId: string, count: number) {
+async function pollJob(jobId: string, count: number, noun: string) {
   const attempts = Math.max(180, count * 90);
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     await new Promise((resolve) => window.setTimeout(resolve, 1000));
@@ -16,20 +16,24 @@ async function pollJob(jobId: string, count: number) {
     );
     if (next.status === "succeeded") return;
     if (next.status === "failed" || next.status === "cancelled") {
-      throw new Error(next.logs?.[next.logs.length - 1] || "Could not create the background");
+      throw new Error(next.logs?.[next.logs.length - 1] || `Could not create the ${noun}`);
     }
   }
-  throw new Error("Creating the background timed out");
+  throw new Error(`Creating the ${noun} timed out`);
 }
 
 export function NewBackgroundDialog({
   themes,
   request,
   onCreated,
+  createPath = "/api/gallery/backgrounds",
+  noun = "background",
 }: {
   themes: ThemeChoice[];
   request: { themeId: string; nonce: number } | null;
   onCreated: () => void;
+  createPath?: string;
+  noun?: string;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const errorRef = useRef<HTMLParagraphElement>(null);
@@ -41,6 +45,7 @@ export function NewBackgroundDialog({
   const [models, setModels] = useState<GenerationModelInfo[]>([]);
   const [modelsError, setModelsError] = useState("");
   const themeLabel = themes.find((theme) => theme.id === themeId)?.label ?? "";
+  const plural = noun === "dress" ? "dresses" : `${noun}s`;
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -87,7 +92,7 @@ export function NewBackgroundDialog({
     setError("");
     try {
       const howMany = Number(count);
-      const job = await api<{ id: string }>("/api/gallery/backgrounds", {
+      const job = await api<{ id: string }>(createPath, {
         method: "POST",
         body: JSON.stringify({
           theme_id: themeId,
@@ -96,11 +101,11 @@ export function NewBackgroundDialog({
           count: howMany,
         }),
       });
-      await pollJob(job.id, howMany);
+      await pollJob(job.id, howMany, noun);
       dialogRef.current?.close();
       onCreated();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not create the background");
+      setError(err instanceof Error ? err.message : `Could not create the ${noun}`);
     } finally {
       setBusy(false);
     }
@@ -197,13 +202,13 @@ export function NewBackgroundDialog({
         ) : (
           <p className="asset-gallery-status">
             {themeLabel
-              ? `Each ${themeLabel} background uses a different variation.`
-              : "Each background uses a different variation."}
+              ? `Each ${themeLabel} ${noun} uses a different variation.`
+              : `Each ${noun} uses a different variation.`}
           </p>
         )}
         {busy ? (
           <p className="asset-gallery-status" role="status">
-            {Number(count) > 1 ? `Creating ${count} backgrounds…` : "Creating the background…"}
+            {Number(count) > 1 ? `Creating ${count} ${plural}…` : `Creating the ${noun}…`}
           </p>
         ) : null}
         {error ? (
