@@ -198,6 +198,7 @@ def clear_photo_scratch_backgrounds(db: Session, slots: list[dict[str, str]]) ->
                 PhotoScratchCard.slot_id == slot_id,
                 PhotoScratchCard.status == "published",
             )
+        )
         if row is None or not (row.background or "").strip():
             continue
         row.background = ""

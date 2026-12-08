@@ -225,6 +225,37 @@ def test_a_broken_index_is_left_unchanged(db_session, tmp_path: Path):
     assert (themes_dir / theme_id / "backgrounds" / f"{saved['id']}.jpg").is_file()
 
 
+def test_a_broken_index_does_not_orphan_generated_stills(db_session, tmp_path: Path, monkeypatch):
+    theme_id = _theme(db_session)
+    themes_dir = tmp_path / "themes"
+    calls = {"n": 0}
+
+    def fake_generate(**kwargs):
+        calls["n"] += 1
+        kwargs["out"].parent.mkdir(parents=True, exist_ok=True)
+        kwargs["out"].write_bytes(b"still")
+        (kwargs["out"].parent / "index.json").write_text("{", encoding="utf-8")
+        return kwargs["out"]
+
+    monkeypatch.setattr(
+        "backend.services.theme_backgrounds.generate_portrait_image",
+        fake_generate,
+    )
+    plans = plan_theme_backgrounds(
+        db_session,
+        themes_dir,
+        theme_id=theme_id,
+        image_model=_image_model(db_session),
+        count=3,
+    )
+    with pytest.raises(RuntimeError, match="Did not start 2 more"):
+        create_theme_backgrounds(themes_dir, plans)
+    folder = themes_dir / theme_id / "backgrounds"
+    assert calls["n"] == 1
+    assert list(folder.glob("*.jpg")) == []
+    assert (folder / "index.json").read_text(encoding="utf-8") == "{"
+
+
 def test_a_partial_batch_keeps_the_stills_it_saved(db_session, tmp_path: Path, monkeypatch):
     theme_id = _theme(db_session)
     themes_dir = tmp_path / "themes"

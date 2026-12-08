@@ -402,9 +402,21 @@ def _store_still(
     return saved
 
 
-def create_theme_background(themes_dir: Path, plan: ThemeBackgroundPlan) -> dict:
-    folder = _folder(themes_dir, plan.theme_id)
+def _generate_and_store(
+    themes_dir: Path,
+    plan: ThemeBackgroundPlan,
+    *,
+    collection: str = "backgrounds",
+    noun: str = "background",
+) -> dict:
+    """Generate one still, then index it. A bad index is checked before the model runs.
+
+    If indexing fails after the JPEG is written, that file is removed so it cannot
+    sit on disk outside index.json.
+    """
+    folder = _folder(themes_dir, plan.theme_id, collection)
     folder.mkdir(parents=True, exist_ok=True)
+    _read_index(_index_path(themes_dir, plan.theme_id, collection))
     image_id = _new_image_id(plan.theme_id, plan.model_id)
     out = folder / f"{image_id}.jpg"
     try:
@@ -415,20 +427,25 @@ def create_theme_background(themes_dir: Path, plan: ThemeBackgroundPlan) -> dict
             out=out,
             aspect_ratio="9:16",
         )
+        if not out.is_file():
+            raise RuntimeError(f"The {noun} image was not written")
+        return _store_still(
+            themes_dir,
+            plan.theme_id,
+            image_id,
+            out.read_bytes(),
+            prompt=plan.prompt,
+            model=plan.model_id,
+            collection=collection,
+            noun=noun,
+        )
     except Exception:
         out.unlink(missing_ok=True)
         raise
-    if not out.is_file():
-        raise RuntimeError("The background image was not written")
-    jpeg = out.read_bytes()
-    return _store_still(
-        themes_dir,
-        plan.theme_id,
-        image_id,
-        jpeg,
-        prompt=plan.prompt,
-        model=plan.model_id,
-    )
+
+
+def create_theme_background(themes_dir: Path, plan: ThemeBackgroundPlan) -> dict:
+    return _generate_and_store(themes_dir, plan)
 
 
 def _save_upload(
@@ -512,15 +529,28 @@ def _create_many(
     saved: list[dict] = []
     failures: list[str] = []
     total = len(plans)
+    stopped = False
+    last_index = 0
     for index, plan in enumerate(plans, start=1):
+        last_index = index
         print(f"Gallery {noun} {index}/{total} starting")
         try:
             saved.append(create_one(themes_dir, plan))
+        except HTTPException as exc:
+            detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
+            print(f"Gallery {noun} {index}/{total} failed: {detail}")
+            failures.append(f"{index}: {detail}")
+            if exc.status_code == 409:
+                stopped = True
+                break
         except Exception as exc:
             print(f"Gallery {noun} {index}/{total} failed: {exc}")
             failures.append(f"{index}: {exc}")
     if failures:
-        raise RuntimeError(f"Saved {len(saved)} of {total}. " + "; ".join(failures))
+        message = f"Saved {len(saved)} of {total}. " + "; ".join(failures)
+        if stopped and last_index < total:
+            message += f" Did not start {total - last_index} more."
+        raise RuntimeError(message)
     return saved
 
 
@@ -535,33 +565,7 @@ def _create_reference(
     collection: str,
     noun: str,
 ) -> dict:
-    folder = _folder(themes_dir, plan.theme_id, collection)
-    folder.mkdir(parents=True, exist_ok=True)
-    image_id = _new_image_id(plan.theme_id, plan.model_id)
-    out = folder / f"{image_id}.jpg"
-    try:
-        generate_portrait_image(
-            provider=normalize_provider(plan.provider),
-            image_model=plan.model_id,
-            prompt=plan.final_prompt,
-            out=out,
-            aspect_ratio="9:16",
-        )
-    except Exception:
-        out.unlink(missing_ok=True)
-        raise
-    if not out.is_file():
-        raise RuntimeError(f"The {noun} image was not written")
-    return _store_still(
-        themes_dir,
-        plan.theme_id,
-        image_id,
-        out.read_bytes(),
-        prompt=plan.prompt,
-        model=plan.model_id,
-        collection=collection,
-        noun=noun,
-    )
+    return _generate_and_store(themes_dir, plan, collection=collection, noun=noun)
 
 
 def create_theme_biquini(themes_dir: Path, plan: ThemeBackgroundPlan) -> dict:
