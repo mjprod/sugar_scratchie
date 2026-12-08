@@ -1892,12 +1892,12 @@ def remove_theme_session_poster(
     return session.model_dump(mode="json")
 
 
-@app.get("/api/gallery/backgrounds")
-def get_gallery_backgrounds() -> dict:
+def get_gallery_backgrounds(request: Request) -> dict:
+    if not _operator_request(request):
+        raise HTTPException(status_code=401, detail="operator-unauthorized")
     from backend.services.theme_backgrounds import list_theme_backgrounds
 
     return {"images": list_theme_backgrounds(THEMES_DIR)}
-
 
 @app.post("/api/gallery/backgrounds")
 def post_gallery_background(
