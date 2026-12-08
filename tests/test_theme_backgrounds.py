@@ -12,6 +12,7 @@ from backend.generation_models_store import list_generation_models
 from backend.services.grok import photo_scratch_variation_catalog
 from backend.services.theme_backgrounds import (
     create_theme_background,
+    create_theme_backgrounds,
     delete_theme_background,
     gallery_room_prompt,
     list_theme_backgrounds,
@@ -200,6 +201,57 @@ def test_upload_saves_a_jpeg_still(db_session, tmp_path: Path):
     with pytest.raises(HTTPException) as exc:
         save_uploaded_theme_background(db_session, themes_dir, theme_id, b"not-an-image")
     assert exc.value.status_code == 400
+
+
+def test_a_broken_index_is_left_unchanged(db_session, tmp_path: Path):
+    from io import BytesIO
+
+    from PIL import Image
+
+    theme_id = _theme(db_session)
+    themes_dir = tmp_path / "themes"
+    png = BytesIO()
+    Image.new("RGB", (4, 6), (1, 2, 3)).save(png, format="PNG")
+    saved = save_uploaded_theme_background(db_session, themes_dir, theme_id, png.getvalue())
+    index = themes_dir / theme_id / "backgrounds" / "index.json"
+    broken = "{"
+    index.write_text(broken, encoding="utf-8")
+    png.seek(0)
+    Image.new("RGB", (4, 6), (4, 5, 6)).save(png, format="PNG")
+    with pytest.raises(HTTPException) as exc:
+        save_uploaded_theme_background(db_session, themes_dir, theme_id, png.getvalue())
+    assert exc.value.status_code == 409
+    assert index.read_text(encoding="utf-8") == broken
+    assert (themes_dir / theme_id / "backgrounds" / f"{saved['id']}.jpg").is_file()
+
+
+def test_a_partial_batch_keeps_the_stills_it_saved(db_session, tmp_path: Path, monkeypatch):
+    theme_id = _theme(db_session)
+    themes_dir = tmp_path / "themes"
+    calls = {"n": 0}
+
+    def fake_generate(**kwargs):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("model failed")
+        kwargs["out"].parent.mkdir(parents=True, exist_ok=True)
+        kwargs["out"].write_bytes(b"still")
+        return kwargs["out"]
+
+    monkeypatch.setattr(
+        "backend.services.theme_backgrounds.generate_portrait_image",
+        fake_generate,
+    )
+    plans = plan_theme_backgrounds(
+        db_session,
+        themes_dir,
+        theme_id=theme_id,
+        image_model=_image_model(db_session),
+        count=2,
+    )
+    with pytest.raises(RuntimeError, match="Saved 1 of 2"):
+        create_theme_backgrounds(themes_dir, plans)
+    assert len(list_theme_backgrounds(themes_dir)) == 1
 
 
 def test_clearing_a_card_background_drops_it_from_the_theme(db_session):

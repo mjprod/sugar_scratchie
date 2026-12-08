@@ -73,11 +73,17 @@ def _read_index(path: Path) -> list[dict]:
         return []
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return []
+    except (OSError, json.JSONDecodeError) as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="The gallery index could not be read, so nothing was changed.",
+        ) from exc
     images = data.get("images") if isinstance(data, dict) else None
     if not isinstance(images, list):
-        return []
+        raise HTTPException(
+            status_code=409,
+            detail="The gallery index could not be read, so nothing was changed.",
+        )
     rows: list[dict] = []
     for item in images:
         if not isinstance(item, dict):
@@ -373,7 +379,6 @@ def _store_still(
     folder = _folder(themes_dir, theme_id, collection)
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{image_id}.jpg"
-    path.write_bytes(jpeg)
     row = {
         "id": image_id,
         "prompt": prompt,
@@ -383,6 +388,7 @@ def _store_still(
     index = _index_path(themes_dir, theme_id, collection)
     with _lock_for(theme_id, collection):
         rows = _read_index(index)
+        path.write_bytes(jpeg)
         rows.append(row)
         _write_index(index, rows)
     saved = _public_item(themes_dir, theme_id, row, collection)

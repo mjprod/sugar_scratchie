@@ -26,12 +26,14 @@ export function NewBackgroundDialog({
   themes,
   request,
   onCreated,
+  onFailed,
   createPath = "/api/gallery/backgrounds",
   noun = "background",
 }: {
   themes: ThemeChoice[];
   request: { themeId: string; nonce: number } | null;
   onCreated: () => void;
+  onFailed?: (message: string) => void;
   createPath?: string;
   noun?: string;
 }) {
@@ -101,7 +103,15 @@ export function NewBackgroundDialog({
           count: howMany,
         }),
       });
-      await pollJob(job.id, howMany, noun);
+      try {
+        await pollJob(job.id, howMany, noun);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : `Could not create the ${noun}`;
+        onCreated();
+        onFailed?.(message);
+        dialogRef.current?.close();
+        return;
+      }
       dialogRef.current?.close();
       onCreated();
     } catch (err) {

@@ -176,8 +176,8 @@ function buildTiles(
 type CardSlotRef = { cardId: string; slotId: string };
 
 type BackgroundRemoval =
-  | { kind: "library"; themeId: string; imageId: string }
-  | { kind: "poster"; themeId: string }
+  | { kind: "library"; themeId: string; imageId: string; slots: CardSlotRef[] }
+  | { kind: "poster"; themeId: string; slots: CardSlotRef[] }
   | { kind: "cards"; slots: CardSlotRef[] };
 
 type BackgroundStill = {
@@ -229,7 +229,15 @@ function backgroundGroups(
     const used = seen.get(themeId);
     if (!used) return null;
     const existing = group.stills.find((item) => item.src === still.src);
-    if (existing) return existing;
+    if (existing) {
+      for (const slot of still.remove.slots) {
+        const already = existing.remove.slots.some(
+          (item) => item.cardId === slot.cardId && item.slotId === slot.slotId,
+        );
+        if (!already) existing.remove.slots.push(slot);
+      }
+      return existing;
+    }
     used.add(still.src);
     group.stills.push(still);
     return still;
@@ -244,7 +252,7 @@ function backgroundGroups(
       id: `${theme.id}-poster`,
       src: poster,
       alt: `${theme.label} background`,
-      remove: { kind: "poster", themeId: theme.id },
+      remove: { kind: "poster", themeId: theme.id, slots: [] },
     });
   }
 
@@ -261,7 +269,7 @@ function backgroundGroups(
       src,
       alt: caption ? `${label} background, ${caption}` : `${label} background`,
       caption,
-      remove: { kind: "library", themeId, imageId: image.id },
+      remove: { kind: "library", themeId, imageId: image.id, slots: [] },
     });
   }
 
@@ -276,18 +284,12 @@ function backgroundGroups(
       card.card_id?.trim() && card.slot_id?.trim()
         ? { cardId: card.card_id.trim(), slotId: card.slot_id.trim() }
         : null;
-    const placed = add(themeId, label, {
+    add(themeId, label, {
       id: `${themeId}-${src}`,
       src,
       alt: `${label} background`,
       remove: { kind: "cards", slots: slot ? [slot] : [] },
     });
-    if (placed?.remove.kind === "cards" && slot) {
-      const already = placed.remove.slots.some(
-        (item) => item.cardId === slot.cardId && item.slotId === slot.slotId,
-      );
-      if (!already) placed.remove.slots.push(slot);
-    }
   }
 
   return [...groups.values()];
@@ -308,12 +310,14 @@ function BackgroundAdder({
   label,
   noun,
   busy,
+  pending,
   onAi,
   onFile,
 }: {
   label: string;
   noun: string;
   busy: boolean;
+  pending: boolean;
   onAi: () => void;
   onFile: (file: File) => void;
 }) {
@@ -328,7 +332,7 @@ function BackgroundAdder({
   return (
     <li className="asset-gallery-tile">
       <div className="asset-gallery-add">
-        <button type="button" disabled={busy} onClick={onAi}>
+        <button type="button" disabled={pending} onClick={onAi}>
           <Sparkles aria-hidden="true" size={16} strokeWidth={2.25} />
           AI
         </button>
@@ -347,10 +351,11 @@ function BackgroundAdder({
           accept="image/jpeg,image/png,image/webp"
           hidden
           tabIndex={-1}
+          disabled={busy}
           aria-label={`Upload a ${label} ${noun}`}
           onChange={onChange}
         />
-        {busy ? <p className="asset-gallery-status">Uploading…</p> : null}
+        {pending ? <p className="asset-gallery-status">Uploading…</p> : null}
       </div>
     </li>
   );
@@ -421,8 +426,10 @@ function BackgroundGallery({
   const openCreate = (themeId: string) => {
     setCreateRequest({ themeId, nonce: Date.now() });
   };
-  const uploadBackground = (themeId: string, file: File) => {
-    if (uploadingThemeId) return;
+  const uploadQueue = useRef<{ themeId: string; file: File }[]>([]);
+  const uploadActive = useRef(false);
+  const runUpload = (themeId: string, file: File) => {
+    uploadActive.current = true;
     setUploadingThemeId(themeId);
     setError("");
     const body = new FormData();
@@ -431,7 +438,22 @@ function BackgroundGallery({
     void api(`${apiPath}/upload`, { method: "POST", body })
       .then(() => setReloadKey((current) => current + 1))
       .catch((err: unknown) => setError(errorText(err, `Could not upload the ${noun}`)))
-      .finally(() => setUploadingThemeId(""));
+      .finally(() => {
+        const next = uploadQueue.current.shift();
+        if (next) {
+          runUpload(next.themeId, next.file);
+          return;
+        }
+        uploadActive.current = false;
+        setUploadingThemeId("");
+      });
+  };
+  const uploadBackground = (themeId: string, file: File) => {
+    if (uploadActive.current) {
+      uploadQueue.current.push({ themeId, file });
+      return;
+    }
+    runUpload(themeId, file);
   };
   const askDelete = (remove: BackgroundRemoval) => {
     if (remove.kind === "cards" && remove.slots.length === 0) return;
@@ -459,7 +481,8 @@ function BackgroundGallery({
           );
         } else if (target.kind === "poster") {
           await api(`/api/themes/${encodeURIComponent(target.themeId)}/poster`, { method: "DELETE" });
-        } else {
+        }
+        if (target.slots.length > 0) {
           await api("/api/gallery/backgrounds/clear", {
             method: "POST",
             body: JSON.stringify({
@@ -490,6 +513,7 @@ function BackgroundGallery({
           createPath={apiPath}
           noun={noun}
           onCreated={() => setReloadKey((current) => current + 1)}
+          onFailed={(message) => setError(message)}
         />
         <dialog
           ref={confirmRef}
@@ -551,7 +575,8 @@ function BackgroundGallery({
                     <BackgroundAdder
                       label={group.label}
                       noun={noun}
-                      busy={uploadingThemeId === group.id}
+                      busy={Boolean(uploadingThemeId)}
+                      pending={uploadingThemeId === group.id}
                       onAi={() => openCreate(group.id)}
                       onFile={(file) => uploadBackground(group.id, file)}
                     />
