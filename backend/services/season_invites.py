@@ -140,11 +140,13 @@ def send_season_influencer(
         invite.queue_position = None
         invite.email_sent_at = None
     previous_hash = invite.token_hash
+    previous_email = invite.email
     token = secrets.token_urlsafe(32)
     invite.token_hash = hash_token(token)
     invite.email = address
     if not _deliver(season, invite, address, _display_name(invite, person, creator), token):
         invite.token_hash = previous_hash
+        invite.email = previous_email
     return season_roster(db, season.id)
 
 
