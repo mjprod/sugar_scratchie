@@ -1892,6 +1892,7 @@ def remove_theme_session_poster(
     return session.model_dump(mode="json")
 
 
+@app.get("/api/gallery/backgrounds")
 def get_gallery_backgrounds(request: Request) -> dict:
     if not _operator_request(request):
         raise HTTPException(status_code=401, detail="operator-unauthorized")

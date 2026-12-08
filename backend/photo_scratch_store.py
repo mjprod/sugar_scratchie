@@ -180,7 +180,7 @@ def list_photo_scratch_cards(
 
 
 def clear_photo_scratch_backgrounds(db: Session, slots: list[dict[str, str]]) -> int:
-    """Drop the background still from published photo cards so it leaves the theme gallery."""
+    """Drop the background still from a photo card, published or not, so it leaves the theme gallery."""
     cleared = 0
     seen: set[tuple[str, str]] = set()
     for item in slots:
@@ -196,7 +196,6 @@ def clear_photo_scratch_backgrounds(db: Session, slots: list[dict[str, str]]) ->
             select(PhotoScratchCard).where(
                 PhotoScratchCard.card_id == card_id,
                 PhotoScratchCard.slot_id == slot_id,
-                PhotoScratchCard.status == "published",
             )
         )
         if row is None or not (row.background or "").strip():
