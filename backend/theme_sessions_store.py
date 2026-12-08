@@ -584,6 +584,10 @@ def _rename_session(
         .where(ThemeSessionTheme.session_id == row.id)
         .values(session_id=new_id)
     )
+    # Move invites before the old row is deleted, or ON DELETE CASCADE drops the queue.
+    from backend.services.season_invites import move_season_invites
+
+    move_season_invites(db, row.id, new_id)
     old_id = row.id
     db.delete(row)
     db.flush()

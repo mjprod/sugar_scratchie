@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 from dataclasses import dataclass
 from urllib.parse import urlencode
 
@@ -34,6 +35,40 @@ def verify_email_content(*, code: str) -> EmailContent:
         "<p>If you did not create an account, you can ignore this message.</p>"
     )
     return EmailContent(subject=subject, html=html, text=text)
+
+
+def _respond_link(api_url: str, token: str, decision: str) -> str:
+    query = urlencode({"token": token, "decision": decision})
+    return f"{api_url.rstrip('/')}/api/season-invites/respond?{query}"
+
+
+def season_invite_content(
+    *,
+    api_url: str,
+    name: str,
+    season_label: str,
+    token: str,
+) -> EmailContent:
+    accept = _respond_link(api_url, token, "accept")
+    decline = _respond_link(api_url, token, "decline")
+    safe_name = html.escape(name)
+    safe_season = html.escape(season_label)
+    subject = " ".join(f"Join the {season_label} season on Sugar Scratchie".split())
+    text = (
+        f"Hi {name},\n\n"
+        f"A new Sugar Scratchie season is ready: {season_label}.\n\n"
+        "Do you want to be part of it?\n\n"
+        f"Yes, add me to the queue:\n{accept}\n\n"
+        f"No thanks:\n{decline}\n"
+    )
+    html_body = (
+        f"<p>Hi {safe_name},</p>"
+        f"<p>A new Sugar Scratchie season is ready: {safe_season}.</p>"
+        "<p>Do you want to be part of it?</p>"
+        f'<p><a href="{html.escape(accept)}">Yes, add me to the queue</a></p>'
+        f'<p><a href="{html.escape(decline)}">No thanks</a></p>'
+    )
+    return EmailContent(subject=subject, html=html_body, text=text)
 
 
 def reset_password_content(*, app_url: str, token: str) -> EmailContent:
