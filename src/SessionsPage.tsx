@@ -538,6 +538,7 @@ export function SessionsPage() {
     fetchSeasonRoster(seasonId)
       .then((roster: SeasonRoster) => {
         if (cancelled) return;
+        setError("");
         setInvites(roster.invites);
         setAvailable(roster.available);
         setInvitesSeasonId(seasonId);
