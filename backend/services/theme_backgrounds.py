@@ -388,9 +388,13 @@ def _store_still(
     index = _index_path(themes_dir, theme_id, collection)
     with _lock_for(theme_id, collection):
         rows = _read_index(index)
-        path.write_bytes(jpeg)
-        rows.append(row)
-        _write_index(index, rows)
+        try:
+            path.write_bytes(jpeg)
+            rows.append(row)
+            _write_index(index, rows)
+        except Exception:
+            path.unlink(missing_ok=True)
+            raise
     saved = _public_item(themes_dir, theme_id, row, collection)
     if saved is None:
         path.unlink(missing_ok=True)
