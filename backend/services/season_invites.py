@@ -11,6 +11,7 @@ from datetime import datetime
 from fastapi import HTTPException
 from pydantic import BaseModel
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.auth.sessions import hash_token
@@ -23,6 +24,10 @@ logger = logging.getLogger("sugar.season_invites")
 # A published model can be linked to more than one onboarding row. Prefer the
 # one furthest along, then the earliest, so the same model is asked once.
 _CONTACT_RANK = {"live": 0, "building": 1, "confirmed": 2, "pending": 3}
+_DUPLICATE_INVITE_CONSTRAINTS = (
+    "season_influencer_invites_model_uq",
+    "season_influencer_invites_season_person_uq",
+)
 
 
 class SeasonInviteInfo(BaseModel):
@@ -103,8 +108,16 @@ def add_season_influencer(
         status="invited",
         token_hash=hash_token(token),
     )
-    db.add(invite)
-    db.flush()
+    try:
+        with db.begin_nested():
+            db.add(invite)
+            db.flush()
+    except IntegrityError as exc:
+        if not _is_duplicate_invite(exc):
+            raise
+        raise HTTPException(
+            status_code=409, detail="That influencer is already on this season"
+        ) from None
     if address:
         _deliver(season, invite, address, _display_name(invite, contact, model), token)
     return season_roster(db, season.id)
@@ -126,7 +139,7 @@ def send_season_influencer(
     invite_id: str,
     email: str | None = None,
 ) -> SeasonRoster:
-    """Send or resend one invite. A declined influencer is asked again."""
+    """Send or resend one invite. A declined influencer is asked again once the email is sent."""
     season = _require_custom_season(db, season_id)
     invite = _require_invite(db, season_id, invite_id)
     person = db.get(PreInfluencer, invite.pre_influencer_id) if invite.pre_influencer_id else None
@@ -134,53 +147,29 @@ def send_season_influencer(
     address = _resolved_email(invite, person, email)
     if invite.status == "accepted":
         raise HTTPException(status_code=400, detail="They already accepted this season")
+    token = secrets.token_urlsafe(32)
+    if not _deliver(season, invite, address, _display_name(invite, person, creator, address), token):
+        raise HTTPException(status_code=502, detail="The invite email could not be sent")
     if invite.status == "declined":
         invite.status = "invited"
         invite.responded_at = None
         invite.queue_position = None
-        invite.email_sent_at = None
-    previous_hash = invite.token_hash
-    previous_email = invite.email
-    token = secrets.token_urlsafe(32)
-    invite.token_hash = hash_token(token)
-    invite.email = address
-    if not _deliver(season, invite, address, _display_name(invite, person, creator), token):
-        invite.token_hash = previous_hash
-        invite.email = previous_email
     return season_roster(db, season.id)
 
 
-def respond_to_season_invite(db: Session, token: str, decision: str) -> str:
-    secret = token.strip()
-    if not secret:
-        raise HTTPException(status_code=400, detail="This invite link is not valid")
-    if decision not in ("accept", "decline"):
-        raise HTTPException(status_code=400, detail="Choose accept or decline")
-    invite = db.scalar(
-        select(SeasonInfluencerInvite).where(SeasonInfluencerInvite.token_hash == hash_token(secret))
-    )
-    if invite is None:
-        raise HTTPException(status_code=404, detail="This invite link is not valid")
-    season = db.get(ThemeSession, invite.season_id)
-    label = season.label if season is not None else "this season"
+def preview_season_invite(db: Session, token: str, decision: str) -> str:
+    """Page for an invite link. A visit does not answer it."""
+    _secret, invite, label = _invite_for_reply(db, token, decision)
     if invite.status == "invited":
-        now = utcnow()
-        if decision == "accept":
-            db.execute(
-                select(ThemeSession).where(ThemeSession.id == invite.season_id).with_for_update()
-            )
-            current = db.scalar(
-                select(func.max(SeasonInfluencerInvite.queue_position)).where(
-                    SeasonInfluencerInvite.season_id == invite.season_id
-                )
-            )
-            invite.status = "accepted"
-            invite.queue_position = int(current or 0) + 1
-            invite.responded_at = now
-        else:
-            invite.status = "declined"
-            invite.responded_at = now
-        db.flush()
+        return _confirm_page(label, decision, token.strip())
+    return _reply_page(label, invite.status, invite.queue_position)
+
+
+def respond_to_season_invite(db: Session, token: str, decision: str) -> str:
+    """Record one answer. The first confirmed choice stays."""
+    _secret, invite, label = _invite_for_reply(db, token, decision)
+    if invite.status == "invited":
+        _record_reply(db, invite, decision)
     return _reply_page(label, invite.status, invite.queue_position)
 
 
@@ -258,6 +247,16 @@ def _require_invite(db: Session, season_id: str, invite_id: str) -> SeasonInflue
     return invite
 
 
+def _is_duplicate_invite(exc: IntegrityError) -> bool:
+    orig = getattr(exc, "orig", None)
+    diag = getattr(orig, "diag", None)
+    name = getattr(diag, "constraint_name", None) if diag is not None else None
+    if name in _DUPLICATE_INVITE_CONSTRAINTS:
+        return True
+    message = str(orig or exc)
+    return any(constraint in message for constraint in _DUPLICATE_INVITE_CONSTRAINTS)
+
+
 def _invite_for_model(
     db: Session,
     season_id: str,
@@ -325,16 +324,17 @@ def _deliver(
         season_label=season.label,
         token=token,
     )
-    if sent:
-        invite.email_sent_at = utcnow()
-    else:
+    if not sent:
         logger.warning(
             "season invite email not sent season=%s invite=%s",
             season.id,
             invite.id,
         )
+        return False
+    invite.token_hash = hash_token(token)
     invite.email = address
-    return sent
+    invite.email_sent_at = utcnow()
+    return True
 
 
 def _compact_queue(db: Session, season_id: str) -> None:
@@ -393,6 +393,7 @@ def _display_name(
     invite: SeasonInfluencerInvite,
     person: PreInfluencer | None,
     creator: Creator | None,
+    address: str = "",
 ) -> str:
     if creator is not None:
         named = (creator.influencer_name or creator.label or creator.id).strip()
@@ -400,7 +401,7 @@ def _display_name(
             return named
     if person is not None and (person.full_name or "").strip():
         return person.full_name.strip()
-    return (invite.email or invite.model_id or "Influencer").strip()
+    return (address or invite.email or invite.model_id or "Influencer").strip()
 
 
 def _info(
@@ -428,6 +429,84 @@ def _sort_key(info: SeasonInviteInfo) -> tuple:
     rank = {"accepted": 0, "invited": 1, "declined": 2}.get(info.status, 3)
     position = info.queue_position if info.queue_position is not None else 0
     return (rank, position, info.invited_at, info.name.lower())
+
+
+def _invite_for_reply(
+    db: Session, token: str, decision: str
+) -> tuple[str, SeasonInfluencerInvite, str]:
+    secret = token.strip()
+    if not secret:
+        raise HTTPException(status_code=400, detail="This invite link is not valid")
+    if decision not in ("accept", "decline"):
+        raise HTTPException(status_code=400, detail="Choose accept or decline")
+    invite = db.scalar(
+        select(SeasonInfluencerInvite).where(SeasonInfluencerInvite.token_hash == hash_token(secret))
+    )
+    if invite is None:
+        raise HTTPException(status_code=404, detail="This invite link is not valid")
+    season = db.get(ThemeSession, invite.season_id)
+    label = season.label if season is not None else "this season"
+    return secret, invite, label
+
+
+def _record_reply(db: Session, invite: SeasonInfluencerInvite, decision: str) -> None:
+    db.execute(
+        select(ThemeSession).where(ThemeSession.id == invite.season_id).with_for_update()
+    )
+    db.refresh(invite)
+    if invite.status != "invited":
+        return
+    now = utcnow()
+    if decision == "accept":
+        current = db.scalar(
+            select(func.max(SeasonInfluencerInvite.queue_position)).where(
+                SeasonInfluencerInvite.season_id == invite.season_id
+            )
+        )
+        invite.status = "accepted"
+        invite.queue_position = int(current or 0) + 1
+        invite.responded_at = now
+    else:
+        invite.status = "declined"
+        invite.responded_at = now
+    db.flush()
+
+
+def _confirm_page(season_label: str, decision: str, token: str) -> str:
+    safe_season = html.escape(season_label)
+    safe_token = html.escape(token)
+    safe_decision = html.escape(decision)
+    if decision == "accept":
+        title = "Join this season?"
+        message = f"Confirm to join {safe_season}. You will be added to the queue."
+        button = "Yes, add me to the queue"
+    else:
+        title = "Decline this season?"
+        message = f"Confirm to sit out {safe_season}."
+        button = "No thanks"
+    safe_title = html.escape(title)
+    safe_button = html.escape(button)
+    return (
+        "<!DOCTYPE html>"
+        '<html lang="en">'
+        "<head>"
+        '<meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        f"<title>{safe_title}</title>"
+        "</head>"
+        "<body>"
+        "<main>"
+        f"<h1>{safe_title}</h1>"
+        f"<p>{message}</p>"
+        '<form method="post" action="/api/season-invites/respond">'
+        f'<input type="hidden" name="token" value="{safe_token}">'
+        f'<input type="hidden" name="decision" value="{safe_decision}">'
+        f'<button type="submit">{safe_button}</button>'
+        "</form>"
+        "</main>"
+        "</body>"
+        "</html>"
+    )
 
 
 def _reply_page(season_label: str, status: str, queue_position: int | None) -> str:

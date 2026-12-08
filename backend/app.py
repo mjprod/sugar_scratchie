@@ -121,6 +121,7 @@ from backend.services.season_invites import (
     SendSeasonInfluencerRequest,
     add_season_influencer,
     remove_season_influencer,
+    preview_season_invite,
     respond_to_season_invite,
     season_roster,
     send_season_influencer,
@@ -1804,7 +1805,7 @@ def post_theme_session_invite_send(
     db: Annotated[Session, Depends(get_session)],
     request: SendSeasonInfluencerRequest | None = None,
 ) -> dict:
-    """Send or resend one season invite. A new address is saved on the roster row."""
+    """Send or resend one season invite. A new address is saved when the email is sent."""
     email = request.email if request is not None else None
     roster = send_season_influencer(db, session_id, invite_id, email)
     return _roster_json(roster)
@@ -1826,6 +1827,18 @@ def get_season_invite_response(
     token: str = "",
     decision: str = "",
 ) -> HTMLResponse:
+    """Show the invite choice. Opening the link does not join or leave the queue."""
+    page = preview_season_invite(db, token, decision)
+    return HTMLResponse(page)
+
+
+@app.post("/api/season-invites/respond")
+def post_season_invite_response(
+    db: Annotated[Session, Depends(get_session)],
+    token: Annotated[str, Form()] = "",
+    decision: Annotated[str, Form()] = "",
+) -> HTMLResponse:
+    """Record the choice from the confirmation page."""
     page = respond_to_season_invite(db, token, decision)
     return HTMLResponse(page)
 

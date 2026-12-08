@@ -489,6 +489,8 @@ export function SessionsPage() {
   const posterTargetRef = useRef("");
   const posterPreviewRef = useRef(posterPreview);
   posterPreviewRef.current = posterPreview;
+  const selectedIdRef = useRef(selectedId);
+  selectedIdRef.current = selectedId;
 
   const selected = sessions.find((session) => session.id === selectedId) ?? null;
   const editing = !creating && selected != null;
@@ -612,6 +614,13 @@ export function SessionsPage() {
       if (on) return current.includes(themeId) ? current : [...current, themeId];
       return current.filter((id) => id !== themeId);
     });
+  }
+
+  function applySeasonRoster(seasonId: string, roster: SeasonRoster) {
+    if (selectedIdRef.current !== seasonId) return;
+    setInvites(roster.invites);
+    setAvailable(roster.available);
+    setInvitesSeasonId(seasonId);
   }
 
   async function run(action: () => Promise<void>) {
@@ -958,26 +967,23 @@ export function SessionsPage() {
                         busy={busy}
                         onAdd={(modelId, email) =>
                           run(async () => {
-                            const roster = await addSeasonInfluencer(selected.id, modelId, email);
-                            setInvites(roster.invites);
-                            setAvailable(roster.available);
-                            setInvitesSeasonId(selected.id);
+                            const seasonId = selected.id;
+                            const roster = await addSeasonInfluencer(seasonId, modelId, email);
+                            applySeasonRoster(seasonId, roster);
                           })
                         }
                         onRemove={(inviteId) =>
                           run(async () => {
-                            const roster = await removeSeasonInfluencer(selected.id, inviteId);
-                            setInvites(roster.invites);
-                            setAvailable(roster.available);
-                            setInvitesSeasonId(selected.id);
+                            const seasonId = selected.id;
+                            const roster = await removeSeasonInfluencer(seasonId, inviteId);
+                            applySeasonRoster(seasonId, roster);
                           })
                         }
                         onSend={(inviteId, email) =>
                           run(async () => {
-                            const roster = await sendSeasonInfluencer(selected.id, inviteId, email);
-                            setInvites(roster.invites);
-                            setAvailable(roster.available);
-                            setInvitesSeasonId(selected.id);
+                            const seasonId = selected.id;
+                            const roster = await sendSeasonInfluencer(seasonId, inviteId, email);
+                            applySeasonRoster(seasonId, roster);
                           })
                         }
                       />

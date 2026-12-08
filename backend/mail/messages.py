@@ -57,14 +57,14 @@ def season_invite_content(
     text = (
         f"Hi {name},\n\n"
         f"A new Sugar Scratchie season is ready: {season_label}.\n\n"
-        "Do you want to be part of it?\n\n"
+        "Do you want to be part of it? Open a link, then confirm on the page.\n\n"
         f"Yes, add me to the queue:\n{accept}\n\n"
         f"No thanks:\n{decline}\n"
     )
     html_body = (
         f"<p>Hi {safe_name},</p>"
         f"<p>A new Sugar Scratchie season is ready: {safe_season}.</p>"
-        "<p>Do you want to be part of it?</p>"
+        "<p>Do you want to be part of it? Open a link, then confirm on the page.</p>"
         f'<p><a href="{html.escape(accept)}">Yes, add me to the queue</a></p>'
         f'<p><a href="{html.escape(decline)}">No thanks</a></p>'
     )

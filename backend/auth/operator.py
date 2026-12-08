@@ -112,6 +112,9 @@ def needs_operator(scope: Scope) -> bool:
     # Invitee submits the landing-page form (no operator cookie).
     if method == "POST" and path == "/api/promoter/pre-influencers/form":
         return False
+    # Season invite links are public. GET shows a confirmation page; POST records it.
+    if path == "/api/season-invites/respond":
+        return False
     # MJ Promoter hits these with X-Internal-Token (route checks it).
     if method == "POST" and path in (
         "/api/promoter/pre-influencers/default-landing-page",

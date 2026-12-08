@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from backend.db.engine import get_engine
-from backend.db.models import Creator, PreInfluencer, ThemeSession
+from backend.db.models import Creator, PreInfluencer, SeasonInfluencerInvite, ThemeSession
 from backend.mail import RecordingMailer, set_mailer_for_tests
 
 
@@ -131,8 +131,19 @@ def _link(text: str, decision: str) -> str:
 
 
 def _open(client: TestClient, link: str):
+    """Follow an invite link, then confirm when the page asks for it."""
     parsed = urlparse(link)
-    return client.get(f"{parsed.path}?{parsed.query}")
+    preview = client.get(f"{parsed.path}?{parsed.query}")
+    if preview.status_code != 200 or 'method="post"' not in preview.text:
+        return preview
+    query = parse_qs(parsed.query)
+    return client.post(
+        parsed.path,
+        data={
+            "token": query.get("token", [""])[0],
+            "decision": query.get("decision", [""])[0],
+        },
+    )
 
 
 def test_operator_picks_influencers_and_accept_fills_the_queue(
@@ -301,6 +312,46 @@ def test_operator_picks_influencers_and_accept_fills_the_queue(
         _cleanup(people=people, seasons=seasons, models=[catalog_only])
 
 
+def test_overlapping_add_is_a_conflict(
+    client: TestClient,
+    dashboard_headers: dict[str, str],
+    monkeypatch,
+):
+    suffix = uuid.uuid4().hex[:8]
+    email = f"race-{suffix}@example.com"
+    person, model_id = _add_influencer(name="Race Rae", email=email)
+    assert model_id
+    mailer = RecordingMailer()
+    set_mailer_for_tests(mailer)
+    seasons: list[str] = []
+    try:
+        season_id = _create_season(client, dashboard_headers, "Race Season")
+        seasons.append(season_id)
+        _add_to_season(client, dashboard_headers, season_id, model_id)
+        sent = len(_messages_to(mailer, email))
+        monkeypatch.setattr(
+            "backend.services.season_invites._invite_for_model",
+            lambda *_args, **_kwargs: None,
+        )
+        again = client.post(
+            f"/api/theme-sessions/{season_id}/invites",
+            headers=dashboard_headers,
+            json={"model_id": model_id},
+        )
+        assert again.status_code == 409, again.text
+        assert again.json()["detail"] == "That influencer is already on this season"
+        assert len(_messages_to(mailer, email)) == sent
+        roster = client.get(
+            f"/api/theme-sessions/{season_id}/invites", headers=dashboard_headers
+        )
+        assert roster.status_code == 200, roster.text
+        matches = [row for row in roster.json()["invites"] if row["model_id"] == model_id]
+        assert len(matches) == 1
+    finally:
+        set_mailer_for_tests(None)
+        _cleanup(people=[person], seasons=seasons)
+
+
 def test_failed_invite_email_can_be_retried(
     client: TestClient,
     dashboard_headers: dict[str, str],
@@ -334,6 +385,187 @@ def test_failed_invite_email_can_be_retried(
         opened = _open(client, _link(_messages_to(mailer, email)[0].text, "accept"))
         assert opened.status_code == 200, opened.text
         assert "number" in opened.text
+    finally:
+        set_mailer_for_tests(None)
+        _cleanup(people=[person], seasons=seasons)
+
+
+def _invite_snapshot(invite_id: str) -> dict:
+    with Session(get_engine()) as db:
+        row = db.get(SeasonInfluencerInvite, uuid.UUID(invite_id))
+        assert row is not None
+        return {
+            "status": row.status,
+            "email": row.email,
+            "token_hash": row.token_hash,
+            "email_sent_at": row.email_sent_at,
+            "responded_at": row.responded_at,
+            "queue_position": row.queue_position,
+        }
+
+
+def test_failed_resend_keeps_the_previous_invite(
+    client: TestClient,
+    dashboard_headers: dict[str, str],
+):
+    suffix = uuid.uuid4().hex[:8]
+    declined_email = f"declined-{suffix}@example.com"
+    waiting_email = f"waiting-{suffix}@example.com"
+    replacement = f"replacement-{suffix}@example.com"
+    declined_id, declined_model = _add_influencer(name="Dee Declined", email=declined_email)
+    waiting_id, waiting_model = _add_influencer(name="Wes Waiting", email=waiting_email)
+    assert declined_model and waiting_model
+    mailer = RecordingMailer()
+    set_mailer_for_tests(mailer)
+    seasons: list[str] = []
+    try:
+        season_id = _create_season(client, dashboard_headers, "Ask Again")
+        seasons.append(season_id)
+        _add_to_season(client, dashboard_headers, season_id, declined_model)
+        _add_to_season(client, dashboard_headers, season_id, waiting_model)
+        declined_mail = _messages_to(mailer, declined_email)
+        waiting_mail = _messages_to(mailer, waiting_email)
+        assert len(declined_mail) == 1
+        assert len(waiting_mail) == 1
+        declined_link = _link(declined_mail[0].text, "accept")
+        waiting_link = _link(waiting_mail[0].text, "accept")
+
+        declined_page = _open(client, _link(declined_mail[0].text, "decline"))
+        assert declined_page.status_code == 200, declined_page.text
+        assert "You declined" in declined_page.text
+
+        roster = client.get(
+            f"/api/theme-sessions/{season_id}/invites", headers=dashboard_headers
+        )
+        assert roster.status_code == 200, roster.text
+        by_email = {row["email"]: row for row in roster.json()["invites"]}
+        declined_row = by_email[declined_email]
+        waiting_row = by_email[waiting_email]
+        before_declined = _invite_snapshot(declined_row["id"])
+        before_waiting = _invite_snapshot(waiting_row["id"])
+        assert before_declined["status"] == "declined"
+        assert before_declined["email_sent_at"] is not None
+        assert before_waiting["status"] == "invited"
+        assert before_waiting["email_sent_at"] is not None
+
+        set_mailer_for_tests(FailingMailer())
+        ask_again = client.post(
+            f"/api/theme-sessions/{season_id}/invites/{declined_row['id']}/send",
+            headers=dashboard_headers,
+            json={"email": replacement},
+        )
+        assert ask_again.status_code == 502, ask_again.text
+        assert ask_again.json()["detail"] == "The invite email could not be sent"
+        change_address = client.post(
+            f"/api/theme-sessions/{season_id}/invites/{waiting_row['id']}/send",
+            headers=dashboard_headers,
+            json={"email": replacement},
+        )
+        assert change_address.status_code == 502, change_address.text
+
+        assert _invite_snapshot(declined_row["id"]) == before_declined
+        assert _invite_snapshot(waiting_row["id"]) == before_waiting
+        unchanged = client.get(
+            f"/api/theme-sessions/{season_id}/invites", headers=dashboard_headers
+        )
+        assert unchanged.status_code == 200, unchanged.text
+        still = {row["email"]: row for row in unchanged.json()["invites"]}
+        assert replacement not in still
+        assert still[declined_email]["status"] == "declined"
+        assert still[declined_email]["email_sent"] is True
+        assert still[waiting_email]["status"] == "invited"
+        assert still[waiting_email]["email_sent"] is True
+
+        # The previous message still matches the stored invite, so a decline stays a decline.
+        stale = _open(client, declined_link)
+        assert stale.status_code == 200, stale.text
+        assert "You declined" in stale.text
+        assert _invite_snapshot(declined_row["id"])["status"] == "declined"
+        assert _invite_snapshot(declined_row["id"])["queue_position"] is None
+
+        queued = _open(client, waiting_link)
+        assert queued.status_code == 200, queued.text
+        assert "number 1" in queued.text
+
+        resent_mailer = RecordingMailer()
+        set_mailer_for_tests(resent_mailer)
+        asked = client.post(
+            f"/api/theme-sessions/{season_id}/invites/{declined_row['id']}/send",
+            headers=dashboard_headers,
+            json={"email": replacement},
+        )
+        assert asked.status_code == 200, asked.text
+        asked_row = next(row for row in asked.json()["invites"] if row["email"] == replacement)
+        assert asked_row["status"] == "invited"
+        assert asked_row["email_sent"] is True
+        assert asked_row["responded_at"] is None
+        after = _invite_snapshot(declined_row["id"])
+        assert after["token_hash"] != before_declined["token_hash"]
+        assert len(_messages_to(resent_mailer, replacement)) == 1
+
+        retired = _open(client, declined_link)
+        assert retired.status_code == 404
+        fresh = _open(client, _link(_messages_to(resent_mailer, replacement)[0].text, "accept"))
+        assert fresh.status_code == 200, fresh.text
+        assert "number 2" in fresh.text
+    finally:
+        set_mailer_for_tests(None)
+        _cleanup(people=[declined_id, waiting_id], seasons=seasons)
+
+
+def test_prefetch_does_not_answer_the_invite(
+    client: TestClient,
+    dashboard_headers: dict[str, str],
+):
+    suffix = uuid.uuid4().hex[:8]
+    email = f"prefetch-{suffix}@example.com"
+    person, model_id = _add_influencer(name="Prefetch Pat", email=email)
+    assert model_id
+    mailer = RecordingMailer()
+    set_mailer_for_tests(mailer)
+    seasons: list[str] = []
+    try:
+        season_id = _create_season(client, dashboard_headers, "Prefetch Season")
+        seasons.append(season_id)
+        _add_to_season(client, dashboard_headers, season_id, model_id)
+        message = _messages_to(mailer, email)[0]
+        accept = _link(message.text, "accept")
+        decline = _link(message.text, "decline")
+
+        opened_yes = client.get(f"{urlparse(accept).path}?{urlparse(accept).query}")
+        opened_no = client.get(f"{urlparse(decline).path}?{urlparse(decline).query}")
+        assert opened_yes.status_code == 200, opened_yes.text
+        assert opened_no.status_code == 200, opened_no.text
+        assert 'method="post"' in opened_yes.text
+        assert 'method="post"' in opened_no.text
+        assert "<button" in opened_yes.text
+        assert "You&#x27;re in the queue" not in opened_yes.text
+        assert "You declined" not in opened_no.text
+
+        waiting = client.get(f"/api/theme-sessions/{season_id}/invites", headers=dashboard_headers)
+        assert waiting.status_code == 200, waiting.text
+        row = next(item for item in waiting.json()["invites"] if item["email"] == email)
+        assert row["status"] == "invited"
+        assert row["queue_position"] is None
+
+        declined = client.post(
+            "/api/season-invites/respond",
+            data={"token": parse_qs(urlparse(decline).query)["token"][0], "decision": "decline"},
+        )
+        assert declined.status_code == 200, declined.text
+        assert "You declined" in declined.text
+        late_yes = client.post(
+            "/api/season-invites/respond",
+            data={"token": parse_qs(urlparse(accept).query)["token"][0], "decision": "accept"},
+        )
+        assert late_yes.status_code == 200, late_yes.text
+        assert "You declined" in late_yes.text
+
+        after = client.get(f"/api/theme-sessions/{season_id}/invites", headers=dashboard_headers)
+        assert after.status_code == 200, after.text
+        answered = next(item for item in after.json()["invites"] if item["email"] == email)
+        assert answered["status"] == "declined"
+        assert answered["queue_position"] is None
     finally:
         set_mailer_for_tests(None)
         _cleanup(people=[person], seasons=seasons)

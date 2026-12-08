@@ -20,6 +20,8 @@ def _scope(method: str, path: str) -> dict:
         ("GET", "/api/auth/operator/session", False),
         ("POST", "/api/auth/operator/login", False),
         ("POST", "/api/auth/register", False),
+        ("GET", "/api/season-invites/respond", False),
+        ("POST", "/api/season-invites/respond", False),
         ("GET", "/api/store/products", False),
         ("GET", "/api/packs", False),
         ("POST", "/api/cards", True),
