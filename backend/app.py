@@ -170,6 +170,7 @@ from backend.themes_store import (
     upload_theme_photo_sticker,
     upload_theme_poster,
 )
+from backend.services.theme_backgrounds import CreateThemeBackgroundRequest
 from backend.generation_models_store import (
     CheckProviderModelRequest,
     CreateGenerationModelRequest,
@@ -1889,6 +1890,171 @@ def remove_theme_session_poster(
 ) -> dict:
     session = delete_season_poster(db, SEASONS_DIR, session_id)
     return session.model_dump(mode="json")
+
+
+def get_gallery_backgrounds(request: Request) -> dict:
+    if not _operator_request(request):
+        raise HTTPException(status_code=401, detail="operator-unauthorized")
+    from backend.services.theme_backgrounds import list_theme_backgrounds
+
+    return {"images": list_theme_backgrounds(THEMES_DIR)}
+
+@app.post("/api/gallery/backgrounds")
+def post_gallery_background(
+    request: CreateThemeBackgroundRequest,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    from backend.services.theme_backgrounds import create_theme_backgrounds, plan_theme_backgrounds
+
+    plans = plan_theme_backgrounds(
+        db,
+        THEMES_DIR,
+        theme_id=request.theme_id,
+        image_model=request.image_model,
+        prompt=request.prompt,
+        count=request.count,
+    )
+    first = plans[0]
+    job = enqueue(
+        "gallery-background",
+        ["gallery-background", first.theme_id, first.model_id, str(len(plans))],
+        lambda plans=plans: create_theme_backgrounds(THEMES_DIR, plans),
+    )
+    return job.public()
+
+
+@app.post("/api/gallery/backgrounds/upload")
+async def upload_gallery_background(
+    db: Annotated[Session, Depends(get_session)],
+    theme_id: str = Form(...),
+    file: UploadFile = File(...),
+) -> dict:
+    from backend.services.theme_backgrounds import save_uploaded_theme_background
+
+    return save_uploaded_theme_background(db, THEMES_DIR, theme_id, await file.read())
+
+
+@app.delete("/api/gallery/backgrounds/{theme_id}/{image_id}")
+def delete_gallery_background(theme_id: str, image_id: str) -> dict:
+    from backend.services.theme_backgrounds import delete_theme_background
+
+    delete_theme_background(THEMES_DIR, theme_id, image_id)
+    return {"ok": True, "id": image_id}
+
+
+class ClearGalleryBackgroundsRequest(BaseModel):
+    slots: list[dict[str, str]] = Field(default_factory=list, max_length=200)
+
+
+@app.post("/api/gallery/backgrounds/clear")
+def clear_gallery_card_backgrounds(
+    request: ClearGalleryBackgroundsRequest,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    from backend.photo_scratch_store import clear_photo_scratch_backgrounds
+
+    cleared = clear_photo_scratch_backgrounds(db, request.slots)
+    return {"ok": True, "cleared": cleared}
+
+
+@app.get("/api/gallery/biquinis")
+def get_gallery_biquinis() -> dict:
+    from backend.services.theme_backgrounds import list_theme_biquinis
+
+    return {"images": list_theme_biquinis(THEMES_DIR)}
+
+
+@app.post("/api/gallery/biquinis")
+def post_gallery_biquini(
+    request: CreateThemeBackgroundRequest,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    from backend.services.theme_backgrounds import create_theme_biquinis, plan_theme_biquinis
+
+    plans = plan_theme_biquinis(
+        db,
+        THEMES_DIR,
+        theme_id=request.theme_id,
+        image_model=request.image_model,
+        prompt=request.prompt,
+        count=request.count,
+    )
+    first = plans[0]
+    job = enqueue(
+        "gallery-biquini",
+        ["gallery-biquini", first.theme_id, first.model_id, str(len(plans))],
+        lambda plans=plans: create_theme_biquinis(THEMES_DIR, plans),
+    )
+    return job.public()
+
+
+@app.post("/api/gallery/biquinis/upload")
+async def upload_gallery_biquini(
+    db: Annotated[Session, Depends(get_session)],
+    theme_id: str = Form(...),
+    file: UploadFile = File(...),
+) -> dict:
+    from backend.services.theme_backgrounds import save_uploaded_theme_biquini
+
+    return save_uploaded_theme_biquini(db, THEMES_DIR, theme_id, await file.read())
+
+
+@app.delete("/api/gallery/biquinis/{theme_id}/{image_id}")
+def delete_gallery_biquini(theme_id: str, image_id: str) -> dict:
+    from backend.services.theme_backgrounds import delete_theme_biquini
+
+    delete_theme_biquini(THEMES_DIR, theme_id, image_id)
+    return {"ok": True, "id": image_id}
+
+
+@app.get("/api/gallery/dresses")
+def get_gallery_dresses() -> dict:
+    from backend.services.theme_backgrounds import list_theme_dresses
+
+    return {"images": list_theme_dresses(THEMES_DIR)}
+
+
+@app.post("/api/gallery/dresses")
+def post_gallery_dress(
+    request: CreateThemeBackgroundRequest,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    from backend.services.theme_backgrounds import create_theme_dresses, plan_theme_dresses
+
+    plans = plan_theme_dresses(
+        db,
+        THEMES_DIR,
+        theme_id=request.theme_id,
+        image_model=request.image_model,
+        prompt=request.prompt,
+        count=request.count,
+    )
+    first = plans[0]
+    job = enqueue(
+        "gallery-dress",
+        ["gallery-dress", first.theme_id, first.model_id, str(len(plans))],
+        lambda plans=plans: create_theme_dresses(THEMES_DIR, plans),
+    )
+    return job.public()
+
+
+@app.post("/api/gallery/dresses/upload")
+async def upload_gallery_dress(
+    db: Annotated[Session, Depends(get_session)],
+    theme_id: str = Form(...),
+    file: UploadFile = File(...),
+) -> dict:
+    from backend.services.theme_backgrounds import save_uploaded_theme_dress
+
+    return save_uploaded_theme_dress(db, THEMES_DIR, theme_id, await file.read())
+
+
+@app.delete("/api/gallery/dresses/{theme_id}/{image_id}")
+def delete_gallery_dress(theme_id: str, image_id: str) -> dict:
+    from backend.services.theme_backgrounds import delete_theme_dress
+
+    delete_theme_dress(THEMES_DIR, theme_id, image_id)
+    return {"ok": True, "id": image_id}
 
 
 @app.get("/api/themes")

@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from fastapi import HTTPException
 from pydantic import BaseModel
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
@@ -176,6 +177,34 @@ def list_photo_scratch_cards(
         return infos
     # Player shelf: the photo's own publish flag. Parent motion status is ignored.
     return [info for info in infos if info.status == "published"]
+
+
+def clear_photo_scratch_backgrounds(db: Session, slots: list[dict[str, str]]) -> int:
+    """Drop the background still from published photo cards so it leaves the theme gallery."""
+    cleared = 0
+    seen: set[tuple[str, str]] = set()
+    for item in slots:
+        card_id = str(item.get("card_id") or "").strip()
+        slot_id = str(item.get("slot_id") or "").strip()
+        if not re.fullmatch(r"[a-z0-9_]+", card_id) or not re.fullmatch(r"slot_[0-9]{2}", slot_id):
+            raise HTTPException(status_code=400, detail="Invalid card or slot")
+        key = (card_id, slot_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        row = db.scalar(
+            select(PhotoScratchCard).where(
+                PhotoScratchCard.card_id == card_id,
+                PhotoScratchCard.slot_id == slot_id,
+                PhotoScratchCard.status == "published",
+            )
+        )
+        if row is None or not (row.background or "").strip():
+            continue
+        row.background = ""
+        cleared += 1
+    db.flush()
+    return cleared
 
 
 def write_photo_scratch_index(db: Session, root: Path) -> None:

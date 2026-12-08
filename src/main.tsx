@@ -19,6 +19,7 @@ import { LiteFlowPage } from "./videoFlow/lite/LiteFlowPage";
 import { VideoFlowRunPage } from "./videoFlow/VideoFlowRunPage";
 import { SugarDressPage } from "./sugarDress/SugarDressPage";
 import { LeoUiPage } from "./leoUi/LeoUiPage";
+import { GalleryPage } from "./gallery/GalleryPage";
 import "@radix-ui/themes/styles.css";
 import "./styles.css";
 
@@ -75,6 +76,7 @@ const GatedVideoFlowLitePage = withOperatorGate(LiteFlowPage);
 const GatedVideoFlowHubPage = withOperatorGate(VideoFlowHubPage);
 const GatedSugarDressPage = withOperatorGate(SugarDressPage);
 const GatedLeoUiPage = withOperatorGate(LeoUiPage);
+const GatedGalleryPage = withOperatorGate(GalleryPage);
 const DashboardPlayerGame = lazy(() =>
   import("./dashGame/DashboardPlayerGame").then((m) => ({
     default: m.DashboardPlayerGame,
@@ -125,6 +127,7 @@ function pickApp(pathname: string) {
   if (path === "/dashboard/users") return GatedUsersPage;
   if (path === "/symbols" || path === "/dashboard/symbols") return GatedSymbolsPage;
   if (path === "/dashboard/video-flow" || path === "/video-flow") return GatedVideoFlowHubPage;
+  if (path === "/dashboard/gallery" || path.startsWith("/dashboard/gallery/")) return GatedGalleryPage;
   if (path === "/dashboard") return RedirectHome;
   if (path === "/photo-scratch") return PhotoScratchTest;
   if (path === "/video-transition") return VideoTransitionPlaygroundRoute;
