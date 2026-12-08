@@ -318,7 +318,7 @@ function SeasonInvites({
       </fieldset>
       {needle ? (
         <Text size="1" color="gray">
-          {shown.length} match {query.trim()}
+          {shown.length} found
         </Text>
       ) : null}
       <div className="season-roster-scroll" tabIndex={0} role="region" aria-labelledby="season-roster-caption">
