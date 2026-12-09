@@ -201,7 +201,7 @@ export function LiteFlowPage() {
         setThemes(themeList);
         setHealth(healthBody);
         if (!bootCard) {
-          if (bootModel) {
+          if (bootModel && modelList.some((model) => model.id === bootModel)) {
             setModelId(bootModel);
             writeCurrentModelId(bootModel);
           }
