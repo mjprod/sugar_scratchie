@@ -869,3 +869,52 @@ def test_missing_state_still_recovers_published_card(card_id, monkeypatch):
         shutil.rmtree(published, ignore_errors=True)
     assert state["recovered_approvals"] is True
     assert state["approved"] == ["picture", "background", "dress", "boomerang", "card"]
+
+
+@pytest.mark.parametrize("raw_image", ["", "/"])
+def test_background_enqueue_checks_main_picture_when_image_is_blank(
+    client, dashboard_headers, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raw_image: str
+):
+    """A blank or "/" source must be the girl's main picture before staleness checks."""
+    import time
+
+    import backend.app as app_module
+    import backend.services.video_flow as video_flow
+
+    workspace = tmp_path.resolve()
+    monkeypatch.setattr(app_module, "ROOT", workspace)
+    monkeypatch.setattr(video_flow, "ROOT", workspace)
+    monkeypatch.setattr(video_flow, "WORK_DIR", workspace / ".tmp" / "video-flow")
+
+    model_id = "glauco_test"
+    photo = workspace / "public" / "models" / model_id / "main-picture.webp"
+    photo.parent.mkdir(parents=True)
+    photo.write_bytes(b"newer-photo")
+    card_id = "test_main_picture_stale"
+    work = work_dir(card_id)
+    picture = work / "picture.png"
+    picture.write_bytes(b"older-still")
+    earlier = time.time() - 120
+    os.utime(picture, (earlier, earlier))
+    write_state(work, {"approved": ["picture"]})
+
+    def fail_enqueue(*_args, **_kwargs):
+        raise AssertionError("background step queued without checking the main picture")
+
+    monkeypatch.setattr(app_module, "enqueue", fail_enqueue)
+
+    response = client.post(
+        "/api/jobs/video-flow/step",
+        headers=dashboard_headers,
+        json={
+            "image": raw_image,
+            "background_motion_prompt": "motion",
+            "dress_prompt": "dress",
+            "card_id": card_id,
+            "card_label": "Stale picture",
+            "model_id": model_id,
+            "step": "background",
+        },
+    )
+    assert response.status_code == 400, response.text
+    assert "Remake Create picture" in response.json()["detail"]

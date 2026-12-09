@@ -252,9 +252,14 @@ export function useVideoFlowState() {
   const [cardLabel, setCardLabel] = useState(
     hydrateFromStored ? (storedDraft?.cardLabel ?? "") : "",
   );
-  const [modelId, setModelId] = useState(
+  const [modelId, setModelIdState] = useState(
     hydrateFromStored ? (storedDraft?.modelId ?? "") : bootModelId,
   );
+  const modelIdRef = useRef(modelId);
+  const setModelId = useCallback((next: string) => {
+    modelIdRef.current = next;
+    setModelIdState(next);
+  }, []);
   const [writeWebm, setWriteWebm] = useState(storedDraft?.writeWebm ?? flow.defaults.write_webm);
   const [compressPreset, setCompressPreset] = useState<CompressPreset>(
     storedDraft?.compressPreset ?? parseCompressPreset(flow.defaults.compress_preset),
@@ -760,11 +765,18 @@ export function useVideoFlowState() {
             await selectProject(hers.card_id, list);
             return;
           }
+          // selectProject bumps this while the catalog request is in flight.
+          // The ref may still hold a hydrated id this branch is about to leave.
+          if (selectionTokenRef.current !== 0) return;
           setCardId("");
+          desiredCardIdRef.current = "";
           setModelId(bootModel);
-          void fetchModelMainPicturePath(bootModel)
+          const requestedModel = bootModel;
+          void fetchModelMainPicturePath(requestedModel)
             .then((path) => {
-              if (!path) return;
+              if (cancelled || !path) return;
+              if (selectionTokenRef.current !== 0 || desiredCardIdRef.current.trim()) return;
+              if (modelIdRef.current.trim() !== requestedModel) return;
               setImage((current) => (current.trim() ? current : path));
               setFaceImage((current) => (current.trim() ? current : path));
             })

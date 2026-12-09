@@ -246,8 +246,16 @@ export function LiteFlowPage() {
     if (!id || mainPictureFilledFor.current === id) return;
     const model = models.find((entry) => entry.id === id);
     if (!model) return;
+    const previousGirl = mainPictureFilledFor.current;
     mainPictureFilledFor.current = id;
     const path = modelMainPictureWorkspacePath(model);
+    // The first girl only fills blanks, so a loaded draft keeps its own photo.
+    // Switching girls must drop the previous girl's auto-filled photo and face.
+    if (previousGirl) {
+      setImage(path);
+      setFace(path);
+      return;
+    }
     if (!path) return;
     setImage((current) => (current.trim() ? current : path));
     setFace((current) => (current.trim() ? current : path));

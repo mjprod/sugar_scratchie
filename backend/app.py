@@ -2958,17 +2958,21 @@ def save_symbol_points(card_id: str, request: SymbolPointsRequest) -> dict:
 
 @app.post("/api/jobs/video-flow/step")
 def video_flow_step_job(request: VideoFlowStepRequest) -> dict:
-    try:
-        validate_step_enqueue(request.card_id, request.step, force=request.force, image=request.image)
-    except RuntimeError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
     # Mesh / symbols / compress only need the published card — source image is optional.
     # Picture needs her photo too. A blank path used to become the project folder,
     # so re-running after a girl change ignored the new photo.
+    # Resolve that fallback before the staleness checks. A blank or "/" image
+    # would otherwise skip them, or compare Path("/") instead of her main picture.
     image_required = request.step in ("picture", "background", "dress", "card")
     raw_image = request.image.strip()
     if not raw_image or raw_image == "/":
         raw_image = main_picture_workspace_path(request.model_id)
+    try:
+        validate_step_enqueue(
+            request.card_id, request.step, force=request.force, image=raw_image
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if raw_image.startswith(("http://", "https://")):
         image = raw_image
     elif raw_image:
