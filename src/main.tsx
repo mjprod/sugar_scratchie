@@ -8,6 +8,7 @@ import { ModelsPage } from "./ModelsPage";
 import { PacksPage } from "./PacksPage";
 import { OperatorGate } from "./OperatorGate";
 import { PhotoScratchTest } from "./PhotoScratchTest";
+import { ModelsQueuePage } from "./ModelsQueuePage";
 import { SessionsPage } from "./SessionsPage";
 import { ThemesPage } from "./ThemesPage";
 import { AiModelsPage } from "./AiModelsPage";
@@ -67,6 +68,7 @@ const GatedModelsPage = withOperatorGate(ModelsPage);
 const GatedPacksPage = withOperatorGate(PacksPage);
 const GatedThemesPage = withOperatorGate(ThemesPage);
 const GatedSessionsPage = withOperatorGate(SessionsPage);
+const GatedModelsQueuePage = withOperatorGate(ModelsQueuePage);
 const GatedAiModelsPage = withOperatorGate(AiModelsPage);
 const GatedUsersPage = withOperatorGate(UsersPage);
 const GatedSymbolsPage = withOperatorGate(SymbolsPage);
@@ -86,6 +88,15 @@ const DashboardPlayerGame = lazy(() =>
 function RedirectHome() {
   useEffect(() => {
     window.history.replaceState(null, "", "/");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  }, []);
+  return null;
+}
+
+function RedirectModelsQueue() {
+  useEffect(() => {
+    const search = window.location.search;
+    window.history.replaceState(null, "", `/dashboard/gallery/models${search}`);
     window.dispatchEvent(new PopStateEvent("popstate"));
   }, []);
   return null;
@@ -123,6 +134,8 @@ function pickApp(pathname: string) {
   if (path === "/dashboard/packs") return GatedPacksPage;
   if (path === "/dashboard/themes") return GatedThemesPage;
   if (path === "/dashboard/sessions" || path === "/dashboard/seasons") return GatedSessionsPage;
+  if (path === "/dashboard/gallery/models") return GatedModelsQueuePage;
+  if (path === "/dashboard/queue") return RedirectModelsQueue;
   if (path === "/dashboard/ai-models") return GatedAiModelsPage;
   if (path === "/dashboard/users") return GatedUsersPage;
   if (path === "/symbols" || path === "/dashboard/symbols") return GatedSymbolsPage;

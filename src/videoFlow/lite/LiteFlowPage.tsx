@@ -8,6 +8,7 @@ import {
   SYMBOL_POINT_COUNT,
 } from "../../meshGeometry";
 import { api } from "../../shared/api";
+import { writeCurrentModelId } from "../../shared/currentModel";
 import { fetchModels, createMotionCardDraft, type ModelInfo } from "../../shared/models";
 import { fetchThemes, type ThemeInfo } from "../../shared/themes";
 import { PROJECT_ID_PATTERN, slugifyProjectId } from "../projects";
@@ -113,6 +114,10 @@ export function LiteFlowPage() {
     if (typeof window === "undefined") return "";
     return new URLSearchParams(window.location.search).get("card")?.trim() ?? "";
   }, []);
+  const bootModel = useMemo(() => {
+    if (typeof window === "undefined") return "";
+    return new URLSearchParams(window.location.search).get("model")?.trim() ?? "";
+  }, []);
 
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [themes, setThemes] = useState<ThemeInfo[]>([]);
@@ -195,7 +200,13 @@ export function LiteFlowPage() {
         setModels(modelList);
         setThemes(themeList);
         setHealth(healthBody);
-        if (!bootCard) return;
+        if (!bootCard) {
+          if (bootModel && modelList.some((model) => model.id === bootModel)) {
+            setModelId(bootModel);
+            writeCurrentModelId(bootModel);
+          }
+          return;
+        }
         try {
           const data = await api<{ draft: SavedDraft }>(
             `/api/video-flow/${encodeURIComponent(bootCard)}/draft`,
@@ -222,7 +233,7 @@ export function LiteFlowPage() {
     return () => {
       cancelled = true;
     };
-  }, [bootCard]);
+  }, [bootCard, bootModel]);
 
   useEffect(() => {
     if (!cardId) return;
