@@ -41,6 +41,21 @@ function rosterStatusColor(row: RosterRow): "green" | "orange" | "gray" {
   return "gray";
 }
 
+type MailNotice = { key: string; ok: boolean; text: string };
+
+function mailErrorText(caught: unknown): string {
+  const raw = caught instanceof Error ? caught.message : String(caught);
+  const trimmed = raw.trim();
+  if (!trimmed) return "The invite email could not be sent.";
+  try {
+    const body = JSON.parse(trimmed) as { detail?: unknown };
+    if (typeof body.detail === "string" && body.detail.trim()) return body.detail.trim();
+  } catch {
+    return trimmed;
+  }
+  return trimmed;
+}
+
 const FLOW_CALLS = [
   { label: "Run", path: "/dashboard/video-flow/run" },
   { label: "Lite", path: "/dashboard/video-flow/lite" },
@@ -101,6 +116,8 @@ export function SeasonRosterPanel({
   available,
   busy,
   canRemove = true,
+  showFlows = true,
+  queueOnly = false,
   onAdd,
   onRemove,
   onSend,
@@ -110,9 +127,11 @@ export function SeasonRosterPanel({
   available: SeasonInfluencerOption[];
   busy: boolean;
   canRemove?: boolean;
+  showFlows?: boolean;
+  queueOnly?: boolean;
   onAdd: (modelId: string, email?: string) => void;
   onRemove?: (inviteId: string) => void;
-  onSend: (inviteId: string, email?: string) => void;
+  onSend: (inviteId: string, email?: string) => void | Promise<void>;
 }) {
   const baseId = useId().replace(/:/g, "");
   const findId = `${baseId}-find`;
@@ -123,6 +142,8 @@ export function SeasonRosterPanel({
   const [editing, setEditing] = useState<string | null>(null);
   const [filter, setFilter] = useState<RosterFilter>("season");
   const [query, setQuery] = useState("");
+  const [sendingKey, setSendingKey] = useState<string | null>(null);
+  const [mailNotice, setMailNotice] = useState<MailNotice | null>(null);
   const rows: RosterRow[] = [
     ...invites.map((invite) => ({
       key: invite.id,
@@ -152,20 +173,22 @@ export function SeasonRosterPanel({
     available: rows.filter((row) => row.kind === "available").length,
   };
   const needle = query.trim().toLowerCase();
+  const activeFilter: RosterFilter = queueOnly ? "queue" : filter;
   const shown = rows
     .filter((row) => {
+      if (queueOnly && row.kind !== "accepted") return false;
       if (needle) {
         return [row.name, row.email, row.modelId].some((value) => value.toLowerCase().includes(needle));
       }
-      if (filter === "season" && row.kind === "available") return false;
-      if (filter === "queue" && row.kind !== "accepted") return false;
-      if (filter === "waiting" && row.kind !== "invited") return false;
-      if (filter === "declined" && row.kind !== "declined") return false;
-      if (filter === "available" && row.kind !== "available") return false;
+      if (activeFilter === "season" && row.kind === "available") return false;
+      if (activeFilter === "queue" && row.kind !== "accepted") return false;
+      if (activeFilter === "waiting" && row.kind !== "invited") return false;
+      if (activeFilter === "declined" && row.kind !== "declined") return false;
+      if (activeFilter === "available" && row.kind !== "available") return false;
       return true;
     })
     .sort((a, b) => {
-      if (!needle && filter === "queue") return (a.queuePosition ?? 0) - (b.queuePosition ?? 0);
+      if (activeFilter === "queue" && !needle) return (a.queuePosition ?? 0) - (b.queuePosition ?? 0);
       return a.name.localeCompare(b.name);
     });
   const sharedByKey = new Map<string, string[]>();
@@ -195,7 +218,7 @@ export function SeasonRosterPanel({
       <search>
         <form className="season-roster-find" aria-labelledby={findLabelId} onSubmit={(event) => event.preventDefault()}>
           <label id={findLabelId} htmlFor={findId}>
-            Find an influencer
+            {queueOnly ? "Find someone in the queue" : "Find an influencer"}
           </label>
           <input
             id={findId}
@@ -211,22 +234,24 @@ export function SeasonRosterPanel({
           />
         </form>
       </search>
-      <fieldset className="season-roster-filters">
-        <legend className="visually-hidden">Show</legend>
-        {ROSTER_FILTERS.map((option) => (
-          <label key={option.id}>
-            <input
-              type="radio"
-              name={filterName}
-              value={option.id}
-              checked={filter === option.id}
-              onChange={() => setFilter(option.id)}
-            />
-            {option.label}
-            <span className="season-roster-count">{counts[option.id]}</span>
-          </label>
-        ))}
-      </fieldset>
+      {queueOnly ? null : (
+        <fieldset className="season-roster-filters">
+          <legend className="visually-hidden">Show</legend>
+          {ROSTER_FILTERS.map((option) => (
+            <label key={option.id}>
+              <input
+                type="radio"
+                name={filterName}
+                value={option.id}
+                checked={filter === option.id}
+                onChange={() => setFilter(option.id)}
+              />
+              {option.label}
+              <span className="season-roster-count">{counts[option.id]}</span>
+            </label>
+          ))}
+        </fieldset>
+      )}
       {needle ? (
         <Text size="1" color="gray">
           {shown.length} found
@@ -235,7 +260,7 @@ export function SeasonRosterPanel({
       <div className="season-roster-scroll" tabIndex={0} role="region" aria-labelledby={captionId}>
         <table className="season-roster">
           <caption id={captionId} className="visually-hidden">
-            Influencers on this season
+            {queueOnly ? "Models in the queue" : "Influencers on this season"}
           </caption>
           <thead>
             <tr>
@@ -249,7 +274,9 @@ export function SeasonRosterPanel({
           <tbody>
             {shown.length === 0 ? (
               <tr>
-                <td colSpan={5}>No influencers match.</td>
+                <td colSpan={5}>
+                  {needle || !queueOnly ? "No influencers match." : "No one is in the queue yet."}
+                </td>
               </tr>
             ) : (
               shown.map((row) => {
@@ -259,14 +286,21 @@ export function SeasonRosterPanel({
                 const editingRow = editing === row.key;
                 const address = valueFor(row.key, row.email).trim();
                 const shared = sharedByKey.get(row.key) ?? [];
+                const sending = sendingKey === row.key;
+                const rowNotice = mailNotice?.key === row.key ? mailNotice : null;
+                const mailMessage = sending
+                  ? `Sending email to ${address || row.name}…`
+                  : (rowNotice?.text ?? "");
                 const action =
-                  row.kind === "available"
-                    ? "Add"
-                    : row.kind === "declined"
-                      ? "Ask again"
-                      : row.emailSent
-                        ? "Send again"
-                        : "Send";
+                  sending
+                    ? "Sending"
+                    : row.kind === "available"
+                      ? "Add"
+                      : row.kind === "declined"
+                        ? "Ask again"
+                        : row.emailSent
+                          ? "Send again"
+                          : "Send";
                 return (
                   <tr key={row.key}>
                     <th scope="row" id={nameId}>
@@ -322,25 +356,61 @@ export function SeasonRosterPanel({
                             ? `/api/theme-sessions/${encodeURIComponent(seasonId)}/invites`
                             : `/api/theme-sessions/${encodeURIComponent(seasonId)}/invites/${encodeURIComponent(row.inviteId || "")}/send`
                         }
+                        aria-busy={sending || undefined}
                         onSubmit={(event) => {
                           event.preventDefault();
+                          if (sendingKey) return;
                           if (row.kind === "available") {
                             onAdd(row.modelId, address || undefined);
-                          } else if (row.inviteId) {
-                            onSend(row.inviteId, address || undefined);
+                            setEditing(null);
+                            return;
                           }
+                          if (!row.inviteId) return;
+                          const inviteId = row.inviteId;
+                          const sentTo = address;
                           setEditing(null);
+                          setSendingKey(row.key);
+                          setMailNotice((current) => (current?.key === row.key ? null : current));
+                          void (async () => {
+                            try {
+                              await onSend(inviteId, sentTo || undefined);
+                              setMailNotice({
+                                key: row.key,
+                                ok: true,
+                                text: sentTo ? `Email sent to ${sentTo}.` : "Email sent.",
+                              });
+                            } catch (caught) {
+                              setMailNotice({
+                                key: row.key,
+                                ok: false,
+                                text: `Email was not sent. ${mailErrorText(caught)}`,
+                              });
+                            } finally {
+                              setSendingKey(null);
+                            }
+                          })();
                         }}
                       >
-                        {row.modelId ? <FlowCalls modelId={row.modelId} name={row.name} /> : null}
+                        {showFlows && row.modelId ? <FlowCalls modelId={row.modelId} name={row.name} /> : null}
                         {row.kind === "accepted" ? null : (
                           <>
-                            <RosterButton type="submit" verb={action} name={row.name} disabled={busy} />
+                            <RosterButton
+                              type="submit"
+                              verb={action}
+                              name={row.name}
+                              disabled={busy || sendingKey !== null}
+                            />
+                            {sending ? (
+                              <progress
+                                className="season-roster-spinner"
+                                aria-label={`Sending email to ${row.name}`}
+                              />
+                            ) : null}
                             <RosterButton
                               type="button"
                               verb={editingRow ? "Close email" : "Email"}
                               name={row.name}
-                              disabled={busy}
+                              disabled={busy || sending}
                               soft
                               onClick={() => setEditing(editingRow ? null : row.key)}
                             />
@@ -351,10 +421,24 @@ export function SeasonRosterPanel({
                             type="button"
                             verb="Remove"
                             name={row.name}
-                            disabled={busy}
+                            disabled={busy || sending}
                             soft
                             onClick={() => onRemove?.(row.inviteId || "")}
                           />
+                        ) : null}
+                        {mailMessage ? (
+                          <p
+                            className={
+                              sending
+                                ? "season-roster-mail"
+                                : rowNotice?.ok
+                                  ? "season-roster-mail season-roster-mail-ok"
+                                  : "season-roster-mail season-roster-mail-bad"
+                            }
+                            role="status"
+                          >
+                            {mailMessage}
+                          </p>
                         ) : null}
                       </form>
                     </td>

@@ -7400,6 +7400,123 @@ dd {
   min-height: 2.25rem;
 }
 
+.season-roster-mail {
+  flex-basis: 100%;
+  margin: 0;
+  white-space: normal;
+  font-size: 0.8125rem;
+  color: var(--gray-11, #6b7280);
+}
+
+.season-roster-mail-ok {
+  color: var(--green-11, #18794e);
+}
+
+.season-roster-mail-bad {
+  color: var(--red-11, #ce2c31);
+}
+
+@property --arc-start {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+@property --arc-end {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+@property --progress-dash-animation {
+  syntax: "*";
+  inherits: false;
+  initial-value: , progress-dash 3s ease-in-out infinite;
+}
+
+.season-roster-spinner:indeterminate::-webkit-progress-bar,
+.season-roster-spinner:indeterminate::-webkit-progress-value,
+.season-roster-spinner:indeterminate::-moz-progress-bar,
+.season-roster-spinner:indeterminate::slider-fill {
+  display: none;
+  background: none;
+}
+
+.season-roster-spinner:indeterminate {
+  --_from: calc(90deg + var(--arc-start, 0deg));
+  --_to: calc(90deg + var(--arc-end, 158deg));
+  --size: 1.1rem;
+  --thickness: 2px;
+  --spinner-color: var(--accent-9, #e5484d);
+  --track-color: var(--gray-a5, #e2e5e7);
+  --_used-spinner-duration: 1.5s;
+  position: relative;
+  width: var(--size);
+  height: var(--size);
+  border-radius: 50%;
+  appearance: none;
+  background: conic-gradient(
+      from var(--_from),
+      var(--spinner-color) calc(var(--_to) - var(--_from)),
+      transparent 0
+    )
+    var(--track-color);
+  animation: progress-spin var(--_used-spinner-duration) linear infinite var(--progress-dash-animation, );
+}
+
+@supports (background-clip: border-area) {
+  .season-roster-spinner:indeterminate {
+    background-clip: border-area;
+    border: var(--thickness) solid transparent;
+    background-origin: border-box;
+  }
+}
+
+@supports not (background-clip: border-area) {
+  .season-roster-spinner:indeterminate {
+    --clip-boundary: calc(100% - var(--thickness));
+    mask-image: radial-gradient(farthest-side, transparent var(--clip-boundary), black var(--clip-boundary));
+    border: 0;
+  }
+}
+
+@media (forced-colors: active) {
+  .season-roster-spinner:indeterminate {
+    forced-color-adjust: none;
+    --spinner-color: CanvasText;
+    --track-color: Canvas;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .season-roster-spinner:indeterminate {
+    --_used-spinner-duration: 6s;
+    --progress-dash-animation: ;
+    --arc-end: 158deg;
+  }
+}
+
+@keyframes progress-spin {
+  to {
+    rotate: 1turn;
+  }
+}
+
+@keyframes progress-dash {
+  from {
+    --arc-start: 0deg;
+    --arc-end: 3deg;
+  }
+  50% {
+    --arc-start: 100deg;
+    --arc-end: 358deg;
+  }
+  to {
+    --arc-start: 360deg;
+    --arc-end: 363deg;
+  }
+}
+
 .season-roster-email {
   display: inline-flex;
   align-items: center;

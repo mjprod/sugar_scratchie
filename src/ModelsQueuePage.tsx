@@ -204,16 +204,15 @@ export function ModelsQueuePage() {
                   available={available}
                   busy={busy}
                   canRemove={false}
+                  queueOnly
                   onAdd={(modelId, email) =>
                     void run(async () => {
                       applyRoster(season.id, await addSeasonInfluencer(season.id, modelId, email));
                     })
                   }
-                  onSend={(inviteId, email) =>
-                    void run(async () => {
-                      applyRoster(season.id, await sendSeasonInfluencer(season.id, inviteId, email));
-                    })
-                  }
+                  onSend={async (inviteId, email) => {
+                    applyRoster(season.id, await sendSeasonInfluencer(season.id, inviteId, email));
+                  }}
                 />
               ) : rosterFailed ? null : (
                 <Text color="gray" size="2">

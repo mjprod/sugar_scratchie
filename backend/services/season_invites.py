@@ -16,7 +16,8 @@ from sqlalchemy.orm import Session
 
 from backend.auth.sessions import hash_token
 from backend.db.models import Creator, PreInfluencer, SeasonInfluencerInvite, ThemeSession, utcnow
-from backend.mail import send_season_invite_email
+from backend.mail import MailNotDelivered, send_season_invite_email
+from backend.mail.mailer import ConsoleMailer, get_mailer
 from backend.theme_sessions_store import DEFAULT_SESSION_ID
 
 logger = logging.getLogger("sugar.season_invites")
@@ -119,7 +120,14 @@ def add_season_influencer(
             status_code=409, detail="That influencer is already on this season"
         ) from None
     if address:
-        _deliver(season, invite, address, _display_name(invite, contact, model), token)
+        try:
+            _deliver(season, invite, address, _display_name(invite, contact, model), token)
+        except MailNotDelivered:
+            logger.warning(
+                "season invite email not sent season=%s invite=%s",
+                season.id,
+                invite.id,
+            )
     return season_roster(db, season.id)
 
 
@@ -148,7 +156,18 @@ def send_season_influencer(
     if invite.status == "accepted":
         raise HTTPException(status_code=400, detail="They already accepted this season")
     token = secrets.token_urlsafe(32)
-    if not _deliver(season, invite, address, _display_name(invite, person, creator, address), token):
+    try:
+        delivered = _deliver(
+            season, invite, address, _display_name(invite, person, creator, address), token
+        )
+    except MailNotDelivered as exc:
+        raise HTTPException(status_code=502, detail=exc.detail) from None
+    if not delivered:
+        if isinstance(get_mailer(), ConsoleMailer):
+            raise HTTPException(
+                status_code=502,
+                detail="No mail provider is configured, so nothing was sent to the inbox.",
+            )
         raise HTTPException(status_code=502, detail="The invite email could not be sent")
     if invite.status == "declined":
         invite.status = "invited"

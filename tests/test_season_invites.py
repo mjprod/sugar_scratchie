@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from backend.db.engine import get_engine
 from backend.db.models import Creator, PreInfluencer, SeasonInfluencerInvite, ThemeSession
 from backend.mail import RecordingMailer, set_mailer_for_tests
+from backend.mail.mailer import ConsoleMailer
 
 
 class FailingMailer:
@@ -566,6 +567,79 @@ def test_prefetch_does_not_answer_the_invite(
         answered = next(item for item in after.json()["invites"] if item["email"] == email)
         assert answered["status"] == "declined"
         assert answered["queue_position"] is None
+    finally:
+        set_mailer_for_tests(None)
+        _cleanup(people=[person], seasons=seasons)
+
+
+def test_console_mailer_does_not_report_the_invite_as_sent(
+    client: TestClient,
+    dashboard_headers: dict[str, str],
+):
+    suffix = uuid.uuid4().hex[:8]
+    email = f"logged-{suffix}@example.com"
+    person, model_id = _add_influencer(name="Logged Lou", email=email)
+    assert model_id
+    set_mailer_for_tests(ConsoleMailer())
+    seasons: list[str] = []
+    try:
+        season_id = _create_season(client, dashboard_headers, "Logged Season")
+        seasons.append(season_id)
+        added = _add_to_season(client, dashboard_headers, season_id, model_id)
+        row = next(item for item in added["invites"] if item["email"] == email)
+        assert row["email_sent"] is False
+
+        sent = client.post(
+            f"/api/theme-sessions/{season_id}/invites/{row['id']}/send",
+            headers=dashboard_headers,
+            json={},
+        )
+        assert sent.status_code == 502, sent.text
+        assert sent.json()["detail"] == (
+            "No mail provider is configured, so nothing was sent to the inbox."
+        )
+        roster = client.get(
+            f"/api/theme-sessions/{season_id}/invites", headers=dashboard_headers
+        )
+        assert roster.status_code == 200, roster.text
+        still = next(item for item in roster.json()["invites"] if item["email"] == email)
+        assert still["email_sent"] is False
+    finally:
+        set_mailer_for_tests(None)
+        _cleanup(people=[person], seasons=seasons)
+
+
+def test_missing_aws_credentials_explain_the_send_failure(
+    client: TestClient,
+    dashboard_headers: dict[str, str],
+):
+    class NoCredsMailer:
+        def send(self, *, to: str, subject: str, html: str, text: str) -> None:
+            from botocore.exceptions import NoCredentialsError
+
+            raise NoCredentialsError()
+
+    suffix = uuid.uuid4().hex[:8]
+    email = f"nocreds-{suffix}@example.com"
+    person, model_id = _add_influencer(name="No Creds", email=email)
+    assert model_id
+    set_mailer_for_tests(NoCredsMailer())
+    seasons: list[str] = []
+    try:
+        season_id = _create_season(client, dashboard_headers, "No Creds Season")
+        seasons.append(season_id)
+        added = _add_to_season(client, dashboard_headers, season_id, model_id)
+        row = next(item for item in added["invites"] if item["email"] == email)
+        assert row["email_sent"] is False
+        sent = client.post(
+            f"/api/theme-sessions/{season_id}/invites/{row['id']}/send",
+            headers=dashboard_headers,
+            json={},
+        )
+        assert sent.status_code == 502, sent.text
+        assert sent.json()["detail"] == (
+            "AWS credentials are missing, so SES could not send the invite."
+        )
     finally:
         set_mailer_for_tests(None)
         _cleanup(people=[person], seasons=seasons)
