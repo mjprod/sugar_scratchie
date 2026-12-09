@@ -29,6 +29,9 @@ VIDEO_EXTENSIONS = {".mp4", ".webm"}
 AVATAR_MAX_PX = 512
 # 2× the recommended 820×312 cover.
 COVER_MAX_PX = 1640
+# Source photo used to generate this girl's covers, swipe, trailers, and cards.
+MAIN_PICTURE_STEM = "main-picture"
+MAIN_PICTURE_MAX_PX = 2048
 # Transparent profile dress cutout (1× / 2× portrait).
 PROFILE_DRESS_MAX_PX = 626
 PROFILE_DRESS_2X_MAX_PX = 1024
@@ -52,6 +55,7 @@ MODEL_POSTER_STEMS: dict[str, str] = {
     "swipe-poster": "swipePosterUrl",
     "ultra-card-trailer-poster": "ultraCardTrailerPosterUrl",
     "cover": "coverUrl",
+    MAIN_PICTURE_STEM: "mainPictureUrl",
     PROFILE_DRESS_STEM: "profileDressUrl",
     PROFILE_DRESS_2X_STEM: "profileDress2xUrl",
 }
@@ -59,6 +63,7 @@ MODEL_POSTER_STEMS: dict[str, str] = {
 # Poster stems that are re-encoded on upload; video-paired posters keep their bytes.
 POSTER_MAX_PX: dict[str, int] = {
     "cover": COVER_MAX_PX,
+    MAIN_PICTURE_STEM: MAIN_PICTURE_MAX_PX,
     PROFILE_DRESS_STEM: PROFILE_DRESS_MAX_PX,
     PROFILE_DRESS_2X_STEM: PROFILE_DRESS_2X_MAX_PX,
 }
@@ -143,6 +148,8 @@ class ModelInfo(BaseModel):
     ultraCardTrailerPosterUrl: str | None = None
     # Landscape model cover (recommended 820×312), e.g. "/models/julianaval/cover.webp".
     coverUrl: str | None = None
+    # Source photo for generated content, e.g. "/models/julianaval/main-picture.webp".
+    mainPictureUrl: str | None = None
     # Transparent profile dress cutout 1× (347×626), e.g. "/models/julianaval/profile-dress.webp".
     profileDressUrl: str | None = None
     # Transparent profile dress cutout 2× (566×1024).
@@ -329,6 +336,17 @@ def find_swipe_poster(model_dir: Path) -> str | None:
     return find_model_poster(model_dir, SWIPE_POSTER_STEM)
 
 
+def main_picture_file(models_dir: Path, model_id: str) -> Path | None:
+    """On-disk source photo for a girl, if one has been uploaded."""
+    slug = (model_id or "").strip()
+    if not MODEL_ID_PATTERN.match(slug):
+        return None
+    model_dir = models_dir / slug
+    if not model_dir.is_dir():
+        return None
+    return _find_image(model_dir, MAIN_PICTURE_STEM)
+
+
 def find_model_videos(model_dir: Path) -> dict[str, str | None]:
     return {
         field: find_model_video(model_dir, stem)
@@ -390,6 +408,7 @@ def _row_to_info(row: Creator, models_dir: Path) -> ModelInfo:
         ultraCardTrailerUrl=videos.get("ultraCardTrailerUrl"),
         ultraCardTrailerPosterUrl=posters.get("ultraCardTrailerPosterUrl"),
         coverUrl=posters.get("coverUrl"),
+        mainPictureUrl=posters.get("mainPictureUrl"),
         profileDressUrl=posters.get("profileDressUrl"),
         profileDress2xUrl=posters.get("profileDress2xUrl"),
         theme_avatars=find_theme_avatars(model_dir) if model_dir.is_dir() else {},

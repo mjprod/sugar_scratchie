@@ -251,6 +251,7 @@ from backend.services.video_flow import (
     run_generate_source_image,
     run_mesh_candidate_generation,
     run_video_flow_step,
+    main_picture_workspace_path,
     save_flow_draft,
     validate_step_enqueue,
     video_flow as run_video_flow,
@@ -1685,6 +1686,16 @@ async def post_model_cover(
     return model.dict()
 
 
+@app.post("/api/models/{model_id}/main-picture")
+async def post_model_main_picture(
+    model_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+) -> dict:
+    model = await upload_model_poster(db, MODELS_DIR, model_id, "main-picture", file)
+    return model.dict()
+
+
 @app.post("/api/models/{model_id}/profile-dress")
 async def post_model_profile_dress(
     model_id: str,
@@ -2956,6 +2967,8 @@ def video_flow_step_job(request: VideoFlowStepRequest) -> dict:
     # so re-running after a girl change ignored the new photo.
     image_required = request.step in ("picture", "background", "dress", "card")
     raw_image = request.image.strip()
+    if not raw_image or raw_image == "/":
+        raw_image = main_picture_workspace_path(request.model_id)
     if raw_image.startswith(("http://", "https://")):
         image = raw_image
     elif raw_image:

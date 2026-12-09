@@ -9,7 +9,12 @@ import {
 } from "../../meshGeometry";
 import { api } from "../../shared/api";
 import { writeCurrentModelId } from "../../shared/currentModel";
-import { fetchModels, createMotionCardDraft, type ModelInfo } from "../../shared/models";
+import {
+  fetchModels,
+  createMotionCardDraft,
+  modelMainPictureWorkspacePath,
+  type ModelInfo,
+} from "../../shared/models";
 import { fetchThemes, type ThemeInfo } from "../../shared/themes";
 import { PROJECT_ID_PATTERN, slugifyProjectId } from "../projects";
 import type { VideoFlowStepKey } from "../schema";
@@ -234,6 +239,19 @@ export function LiteFlowPage() {
       cancelled = true;
     };
   }, [bootCard, bootModel]);
+
+  const mainPictureFilledFor = useRef("");
+  useEffect(() => {
+    const id = modelId.trim();
+    if (!id || mainPictureFilledFor.current === id) return;
+    const model = models.find((entry) => entry.id === id);
+    if (!model) return;
+    mainPictureFilledFor.current = id;
+    const path = modelMainPictureWorkspacePath(model);
+    if (!path) return;
+    setImage((current) => (current.trim() ? current : path));
+    setFace((current) => (current.trim() ? current : path));
+  }, [modelId, models]);
 
   useEffect(() => {
     if (!cardId) return;

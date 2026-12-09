@@ -135,6 +135,8 @@ export type ModelGlobalMedia = {
   ultraCardTrailerPosterUrl?: string | null;
   /** Landscape model cover (recommended 820×312), e.g. "/models/julianaval/cover.webp". */
   coverUrl?: string | null;
+  /** Source photo for this girl, e.g. "/models/julianaval/main-picture.webp". */
+  mainPictureUrl?: string | null;
   /** Transparent profile dress cutout 1× (347×626), e.g. "/models/julianaval/profile-dress.webp". */
   profileDressUrl?: string | null;
   /** Transparent profile dress cutout 2× (566×1024). */
@@ -167,6 +169,7 @@ export type ModelPosterKind =
   | "swipe-poster"
   | "ultra-card-trailer-poster"
   | "cover"
+  | "main-picture"
   | "profile-dress";
 
 export const MODEL_VIDEO_POSTER_KIND: Record<ModelVideoKind, ModelPosterKind> = {
@@ -535,6 +538,27 @@ export async function uploadModelSwipePoster(
 
 export async function uploadModelCover(modelId: string, file: File): Promise<ModelInfo> {
   return uploadModelPoster(modelId, "cover", file);
+}
+
+/** Workspace path the video flow sends when this girl has a main picture. */
+export function modelMainPictureWorkspacePath(model: {
+  id: string;
+  mainPictureUrl?: string | null;
+}): string {
+  if (!model.id.trim() || !model.mainPictureUrl?.trim()) return "";
+  return `public/models/${model.id}/main-picture.webp`;
+}
+
+export async function fetchModelMainPicturePath(modelId: string): Promise<string> {
+  const id = modelId.trim();
+  if (!id) return "";
+  const models = await fetchModels();
+  const model = models.find((entry) => entry.id === id);
+  return model ? modelMainPictureWorkspacePath(model) : "";
+}
+
+export async function uploadModelMainPicture(modelId: string, file: File): Promise<ModelInfo> {
+  return uploadModelPoster(modelId, "main-picture", file);
 }
 
 export async function uploadModelProfileDress(
