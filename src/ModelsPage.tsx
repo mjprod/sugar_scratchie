@@ -710,10 +710,8 @@ export function ModelsPage() {
         });
     };
     load();
-    window.addEventListener("popstate", load);
     return () => {
       cancelled = true;
-      window.removeEventListener("popstate", load);
     };
   }, []);
 
