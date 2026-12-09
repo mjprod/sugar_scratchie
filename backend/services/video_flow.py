@@ -1437,6 +1437,24 @@ def flow_state(card_id: str, *, probe_videos: bool = True) -> dict:
     }
 
 
+def model_main_picture_file(model_id: str) -> Path | None:
+    """The girl's uploaded main picture, or None when this model has no source photo."""
+    from backend.models_store import main_picture_file
+
+    return main_picture_file(ROOT / "public" / "models", model_id)
+
+
+def main_picture_workspace_path(model_id: str) -> str:
+    """Workspace-relative path of the girl's main picture, or "" when it is missing."""
+    found = model_main_picture_file(model_id)
+    if found is None:
+        return ""
+    try:
+        return found.resolve().relative_to(ROOT.resolve()).as_posix()
+    except ValueError:
+        return ""
+
+
 def _usable_source_image(image: str | Path) -> str:
     """A Setup photo path. The project folder is not a photo.
 
@@ -1537,8 +1555,16 @@ def save_flow_draft(
         )
         return "models" if str(raw or "").strip() == "models" else "prompts"
 
+    girl_id = model_id.strip() or str(existing.get("model_id") or "").strip()
+    source_image = _usable_source_image(image)
+    if not source_image:
+        source_image = main_picture_workspace_path(girl_id)
+    face_saved = setup_field(face_image, "face_image")
+    if not str(face_saved).strip():
+        face_saved = main_picture_workspace_path(girl_id) or face_saved
+
     draft = {
-        "image": _usable_source_image(image),
+        "image": source_image,
         "theme": saved_theme,
         "picture_prompt": setup_field(picture_prompt, "picture_prompt"),
         "picture_prompts": saved_picture_prompts(),
@@ -1573,7 +1599,7 @@ def save_flow_draft(
         "compress_preset": normalize_compress_preset(compress_preset),
         "source_mode": setup_field(source_mode, "source_mode", "upload"),
         "source_prompt": setup_field(source_prompt, "source_prompt"),
-        "face_image": setup_field(face_image, "face_image"),
+        "face_image": face_saved,
         "bikini_image": setup_field(bikini_image, "bikini_image"),
         "base_image": setup_field(base_image, "base_image"),
         "mesh_tune": mesh_tune_from_dict(mesh_tune).model_dump(),
@@ -2205,9 +2231,11 @@ def run_generate_photo_scratch_layer(
         if not raw_source:
             raw_source = str(draft.get("image") or "").strip()
         if not raw_source:
+            raw_source = main_picture_workspace_path(str(draft.get("model_id") or ""))
+        if not raw_source:
             raise RuntimeError(
                 "Bikini/clothes generation needs the Flow source image. "
-                "Set it in Setup first."
+                "Set it in Setup, or upload the model's main picture."
             )
         if raw_source.startswith(("http://", "https://")):
             raise RuntimeError("Source image must be a local workspace path, not a URL.")
@@ -2217,7 +2245,10 @@ def run_generate_photo_scratch_layer(
         if not girl_path.is_file():
             raise RuntimeError(f"Source image not found: {raw_source}")
         # Optional Setup face reference — pins her identity across regenerations.
+        # A blank face falls back to the model's main picture.
         face_path = _optional_draft_image(draft, "face_image", "Face reference")
+        if face_path is None:
+            face_path = model_main_picture_file(str(draft.get("model_id") or ""))
         if layer_type == "bikini":
             bikini_path = _optional_draft_image(draft, "bikini_image", "Bikini model")
 
@@ -3235,8 +3266,14 @@ def build_picture_still(
 ) -> Path:
     """Bikini, face, then one scenery still from the source model selected in Setup."""
     work = paths["picture"].parent
+    if not _usable_source_image(image):
+        filled = main_picture_workspace_path(str(draft.get("model_id") or ""))
+        if filled:
+            image = filled
     i2v_image: str | Path = image
     face_path = _optional_draft_image(draft, "face_image", "Face reference")
+    if face_path is None:
+        face_path = model_main_picture_file(str(draft.get("model_id") or ""))
     bikini_path = _optional_draft_image(draft, "bikini_image", "Bikini model")
     compare_mode = (
         "models" if str(draft.get("picture_compare_mode") or "").strip() == "models" else "prompts"

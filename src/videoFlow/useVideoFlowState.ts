@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../shared/api";
+import { fetchModelMainPicturePath } from "../shared/models";
 import { readCurrentModelId, writeCurrentModelId } from "../shared/currentModel";
 import { labelFromProjectId } from "./projects";
 import type { VideoFlowProject } from "./projects";
@@ -251,9 +252,14 @@ export function useVideoFlowState() {
   const [cardLabel, setCardLabel] = useState(
     hydrateFromStored ? (storedDraft?.cardLabel ?? "") : "",
   );
-  const [modelId, setModelId] = useState(
+  const [modelId, setModelIdState] = useState(
     hydrateFromStored ? (storedDraft?.modelId ?? "") : bootModelId,
   );
+  const modelIdRef = useRef(modelId);
+  const setModelId = useCallback((next: string) => {
+    modelIdRef.current = next;
+    setModelIdState(next);
+  }, []);
   const [writeWebm, setWriteWebm] = useState(storedDraft?.writeWebm ?? flow.defaults.write_webm);
   const [compressPreset, setCompressPreset] = useState<CompressPreset>(
     storedDraft?.compressPreset ?? parseCompressPreset(flow.defaults.compress_preset),
@@ -534,6 +540,20 @@ export function useVideoFlowState() {
     latestPromptFingerprint.current = appliedFingerprint;
     if (!localPromptsNewer) lastSavedPromptFingerprint.current = appliedFingerprint;
     setPromptsDirty(appliedFingerprint !== lastSavedPromptFingerprint.current);
+    const girl = draft.modelId.trim();
+    if (girl && (!imageToApply.trim() || !faceToApply.trim())) {
+      void fetchModelMainPicturePath(girl)
+        .then((path) => {
+          if (!path) return;
+          if (desiredCardIdRef.current && draft.cardId !== desiredCardIdRef.current) return;
+          const latest = readStoredVideoFlowDraft();
+          if (latest?.cardId !== draft.cardId) return;
+          if ((latest?.modelId ?? "").trim() !== girl) return;
+          if (!imageToApply.trim()) setImage((current) => (current.trim() ? current : path));
+          if (!faceToApply.trim()) setFaceImage((current) => (current.trim() ? current : path));
+        })
+        .catch(() => undefined);
+    }
     writeStoredVideoFlowDraft({
       ...draft,
       image: imageToApply,
@@ -748,8 +768,22 @@ export function useVideoFlowState() {
             await selectProject(hers.card_id, list);
             return;
           }
+          // selectProject bumps this while the catalog request is in flight.
+          // The ref may still hold a hydrated id this branch is about to leave.
+          if (selectionTokenRef.current !== 0) return;
           setCardId("");
+          desiredCardIdRef.current = "";
           setModelId(bootModel);
+          const requestedModel = bootModel;
+          void fetchModelMainPicturePath(requestedModel)
+            .then((path) => {
+              if (cancelled || !path) return;
+              if (selectionTokenRef.current !== 0 || desiredCardIdRef.current.trim()) return;
+              if (modelIdRef.current.trim() !== requestedModel) return;
+              setImage((current) => (current.trim() ? current : path));
+              setFaceImage((current) => (current.trim() ? current : path));
+            })
+            .catch(() => undefined);
           return;
         }
         const storedId = storedDraft?.cardId?.trim() || readActiveProjectId();

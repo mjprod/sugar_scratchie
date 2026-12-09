@@ -9,7 +9,12 @@ import {
 } from "../../meshGeometry";
 import { api } from "../../shared/api";
 import { writeCurrentModelId } from "../../shared/currentModel";
-import { fetchModels, createMotionCardDraft, type ModelInfo } from "../../shared/models";
+import {
+  fetchModels,
+  createMotionCardDraft,
+  modelMainPictureWorkspacePath,
+  type ModelInfo,
+} from "../../shared/models";
 import { fetchThemes, type ThemeInfo } from "../../shared/themes";
 import { PROJECT_ID_PATTERN, slugifyProjectId } from "../projects";
 import type { VideoFlowStepKey } from "../schema";
@@ -234,6 +239,27 @@ export function LiteFlowPage() {
       cancelled = true;
     };
   }, [bootCard, bootModel]);
+
+  const mainPictureFilledFor = useRef("");
+  useEffect(() => {
+    const id = modelId.trim();
+    if (!id || mainPictureFilledFor.current === id) return;
+    const model = models.find((entry) => entry.id === id);
+    if (!model) return;
+    const previousGirl = mainPictureFilledFor.current;
+    mainPictureFilledFor.current = id;
+    const path = modelMainPictureWorkspacePath(model);
+    // The first girl only fills blanks, so a loaded draft keeps its own photo.
+    // Switching girls must drop the previous girl's auto-filled photo and face.
+    if (previousGirl) {
+      setImage(path);
+      setFace(path);
+      return;
+    }
+    if (!path) return;
+    setImage((current) => (current.trim() ? current : path));
+    setFace((current) => (current.trim() ? current : path));
+  }, [modelId, models]);
 
   useEffect(() => {
     if (!cardId) return;

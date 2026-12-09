@@ -13,6 +13,7 @@ from backend.db.models import Creator
 from backend.models_store import (
     AVATAR_MAX_PX,
     COVER_MAX_PX,
+    MAIN_PICTURE_MAX_PX,
     PROFILE_DRESS_2X_MAX_PX,
     PROFILE_DRESS_MAX_PX,
     upload_model_avatar,
@@ -89,6 +90,23 @@ def test_cover_upload_is_resized_webp(db_session, model):
     with Image.open(models_dir / model_id / "cover.webp") as img:
         assert img.format == "WEBP"
         assert img.size == (COVER_MAX_PX, 624)
+
+
+def test_main_picture_upload_is_resized_webp(db_session, model):
+    model_id, models_dir = model
+    data = _png(3000, 4000)
+
+    info = asyncio.run(
+        upload_model_poster(
+            db_session, models_dir, model_id, "main-picture", _upload(data, "girl.png")
+        )
+    )
+
+    assert _path(info.mainPictureUrl) == f"/models/{model_id}/main-picture.webp"
+    with Image.open(models_dir / model_id / "main-picture.webp") as img:
+        assert img.format == "WEBP"
+        assert max(img.size) == MAIN_PICTURE_MAX_PX
+        assert img.size == (1536, 2048)
 
 
 def test_profile_dress_upload_writes_1x_and_2x_webp(db_session, model):

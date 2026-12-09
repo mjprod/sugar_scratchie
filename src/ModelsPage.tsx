@@ -65,6 +65,7 @@ import {
   uploadModelVideo,
   uploadModelPoster,
   uploadModelCover,
+  uploadModelMainPicture,
   CARD_STATUS_OPTIONS,
   INFLUENCER_STATUS_OPTIONS,
   MODEL_SOCIAL_FIELDS,
@@ -662,6 +663,7 @@ export function ModelsPage() {
   const videoInputRef = useRef<HTMLInputElement>(null);
   const modelPosterInputRef = useRef<HTMLInputElement>(null);
   const coverInputRef = useRef<HTMLInputElement>(null);
+  const mainPictureInputRef = useRef<HTMLInputElement>(null);
   const trailerPosterInputRef = useRef<HTMLInputElement>(null);
   const motionPosterInputRef = useRef<HTMLInputElement>(null);
   const [avatarTargetId, setAvatarTargetId] = useState("");
@@ -688,6 +690,7 @@ export function ModelsPage() {
     kind: ModelVideoKind;
   } | null>(null);
   const [coverTargetId, setCoverTargetId] = useState("");
+  const [mainPictureTargetId, setMainPictureTargetId] = useState("");
   /** First-frame poster previews keyed by `modelVideoPosterKey`. */
   const [videoPosters, setVideoPosters] = useState<Record<string, string>>({});
   const [queueSpots, setQueueSpots] = useState<Map<string, ModelQueueSpot>>(() => new Map());
@@ -1497,6 +1500,19 @@ export function ModelsPage() {
     }
   }
 
+  async function handleMainPictureUpload(modelId: string, file: File) {
+    setBusy(true);
+    setError("");
+    try {
+      await uploadModelMainPicture(modelId, file);
+      await refresh();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleGenerateModelPoster(
     modelId: string,
     kind: ModelVideoKind,
@@ -1692,6 +1708,10 @@ export function ModelsPage() {
               onCoverClick={() => {
                 setCoverTargetId(selectedModel.id);
                 coverInputRef.current?.click();
+              }}
+              onMainPictureClick={() => {
+                setMainPictureTargetId(selectedModel.id);
+                mainPictureInputRef.current?.click();
               }}
               onSaveStatus={(status) => void handleSaveStatus(selectedModel.id, status)}
               onSaveTags={(tags) => void handleSaveTags(selectedModel.id, tags)}
@@ -2359,6 +2379,18 @@ export function ModelsPage() {
           if (file && coverTargetId) void handleCoverUpload(coverTargetId, file);
         }}
       />
+      <input
+        ref={mainPictureInputRef}
+        accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+        aria-label="Upload main picture"
+        hidden
+        type="file"
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = "";
+          if (file && mainPictureTargetId) void handleMainPictureUpload(mainPictureTargetId, file);
+        }}
+      />
     </main>
   );
 }
@@ -2522,6 +2554,14 @@ const MODEL_COVER_THUMB = {
   marginBottom: 8,
 } as const;
 
+const MODEL_MAIN_PICTURE_THUMB = {
+  width: "100%",
+  maxWidth: 220,
+  aspectRatio: "3 / 4",
+  borderRadius: 8,
+  marginBottom: 8,
+} as const;
+
 const MODEL_MEDIA_CARD_STYLE = {
   border: "1px solid var(--gray-a6)",
   borderRadius: 12,
@@ -2536,6 +2576,121 @@ function mediaPathBasename(path: string) {
   const trimmed = path.trim();
   if (!trimmed) return "";
   return trimmed.split("/").pop()?.split("?")[0] ?? trimmed;
+}
+
+function ModelMainPictureSlot({
+  busy,
+  pathHint,
+  url,
+  onUpload,
+}: {
+  busy: boolean;
+  pathHint: string;
+  url?: string | null;
+  onUpload: () => void;
+}) {
+  const src = url?.trim() || "";
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const thumbShellStyle = {
+    position: "relative" as const,
+    ...MODEL_MAIN_PICTURE_THUMB,
+    overflow: "hidden" as const,
+    background: "var(--gray-a3)",
+  };
+
+  return (
+    <Box style={MODEL_MEDIA_CARD_STYLE}>
+      <Text as="div" mb="1" size="2" weight="bold">
+        Main picture
+      </Text>
+      <Text as="div" color="gray" mb="2" size="1">
+        Clear photo of this girl. Covers, swipe, trailers, and every card are made from this
+        picture. The long side is kept up to 2048 px.
+      </Text>
+      {src ? (
+        <button
+          type="button"
+          aria-label="Enlarge main picture"
+          title="Click preview to enlarge"
+          onClick={() => setPreviewOpen(true)}
+          style={{
+            ...thumbShellStyle,
+            display: "block",
+            border: "none",
+            padding: 0,
+            cursor: "pointer",
+          }}
+        >
+          <img
+            alt="Main picture of this girl"
+            src={src}
+            style={{
+              width: "100%",
+              height: "100%",
+              objectFit: "contain",
+              display: "block",
+            }}
+          />
+        </button>
+      ) : (
+        <Box
+          style={{
+            ...thumbShellStyle,
+            display: "grid",
+            placeItems: "center",
+            color: "var(--gray-a9)",
+            fontSize: 12,
+          }}
+        >
+          No main picture yet
+        </Box>
+      )}
+      <Text as="div" color="gray" mb="2" size="1">
+        <CodeInline>{pathHint}</CodeInline>
+        {src ? ` · ${mediaPathBasename(src)}` : null}
+      </Text>
+      <Flex gap="2" mt="auto" wrap="wrap">
+        <Button disabled={busy} size="1" variant="soft" onClick={onUpload}>
+          <Upload {...iconProps} />
+          {src ? "Replace main picture" : "Upload main picture"}
+        </Button>
+      </Flex>
+      {src ? (
+        <Dialog.Root open={previewOpen} onOpenChange={setPreviewOpen}>
+          <Dialog.Content style={{ maxWidth: 520 }}>
+            <Dialog.Title>Main picture</Dialog.Title>
+            <Box
+              my="3"
+              style={{
+                display: "grid",
+                placeItems: "center",
+                borderRadius: 8,
+                background: "var(--gray-a3)",
+              }}
+            >
+              <img
+                alt="Main picture of this girl"
+                src={src}
+                style={{
+                  width: "100%",
+                  maxHeight: "70vh",
+                  objectFit: "contain",
+                  display: "block",
+                }}
+              />
+            </Box>
+            <Flex justify="end">
+              <Dialog.Close>
+                <Button size="2" variant="soft">
+                  Close
+                </Button>
+              </Dialog.Close>
+            </Flex>
+          </Dialog.Content>
+        </Dialog.Root>
+      ) : null}
+    </Box>
+  );
 }
 
 function ModelCoverSlot({
@@ -3079,6 +3234,7 @@ function ModelDetail({
   onGeneratePoster,
   onSwipePosterClick,
   onCoverClick,
+  onMainPictureClick,
   onSaveStatus,
   onSaveTags,
   onSetDefaultModal,
@@ -3154,6 +3310,7 @@ function ModelDetail({
   onGeneratePoster: (kind: ModelVideoKind, videoUrl: string) => void;
   onSwipePosterClick: () => void;
   onCoverClick: () => void;
+  onMainPictureClick: () => void;
   onSaveStatus: (status: InfluencerStatus) => void;
   onSaveTags: (tags: string[]) => void;
   onSetDefaultModal: (cardId: string | null) => void;
@@ -3634,11 +3791,17 @@ function ModelDetail({
             Global media
           </Text>
           <Text as="div" color="gray" mb="2" size="1">
-            Cover, home swipe, and ultra trailer for this model — served to the
-            product app via <CodeInline>/api/models</CodeInline>. Foil packs are on the Packs
-            page.
+            Main picture is the source for this girl. Cover, home swipe, and ultra trailer
+            are what the product app shows, via <CodeInline>/api/models</CodeInline>. Foil
+            packs are on the Packs page.
           </Text>
           <Grid columns={{ initial: "1", sm: "2" }} gap="3" mb="3" style={{ alignItems: "stretch" }}>
+            <ModelMainPictureSlot
+              busy={busy}
+              pathHint={`models/${model.id}/main-picture.*`}
+              url={model.mainPictureUrl}
+              onUpload={onMainPictureClick}
+            />
             <ModelCoverSlot
               busy={busy}
               pathHint={`models/${model.id}/cover.*`}

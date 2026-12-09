@@ -71,6 +71,64 @@ def test_blank_source_image_is_not_the_project_folder(client, workspace, dashboa
     assert read_flow_draft(CARD_ID)["image"].endswith("girl.png")
 
 
+def test_blank_source_and_face_use_model_main_picture(client, workspace, monkeypatch, dashboard_headers):
+    import backend.services.video_flow as video_flow
+    from backend.services.video_flow import read_flow_draft, save_flow_draft
+
+    monkeypatch.setattr(video_flow, "ROOT", workspace)
+    model_id = "glauco_test"
+    photo = workspace / "public" / "models" / model_id / "main-picture.webp"
+    photo.parent.mkdir(parents=True)
+    photo.write_bytes(b"webp")
+
+    save_flow_draft(
+        image="",
+        background_motion_prompt="motion",
+        foreground_motion_prompt="motion",
+        dress_prompt="dress",
+        card_id=CARD_ID,
+        card_label="Bikini ref",
+        model="m",
+        model_id=model_id,
+        resolution="720p",
+        image_field="image",
+        endpoint="/e",
+        video_field="video",
+        enhance_dress_prompt=False,
+        tracker="all",
+        write_webm=False,
+        face_image="",
+    )
+    saved = read_flow_draft(CARD_ID)
+    assert saved["image"] == f"public/models/{model_id}/main-picture.webp"
+    assert saved["face_image"] == f"public/models/{model_id}/main-picture.webp"
+
+    custom = workspace / ".tmp" / "uploads" / "other.png"
+    custom.parent.mkdir(parents=True, exist_ok=True)
+    custom.write_bytes(b"png")
+    save_flow_draft(
+        image=str(custom),
+        background_motion_prompt="motion",
+        foreground_motion_prompt="motion",
+        dress_prompt="dress",
+        card_id=CARD_ID,
+        card_label="Bikini ref",
+        model="m",
+        model_id=model_id,
+        resolution="720p",
+        image_field="image",
+        endpoint="/e",
+        video_field="video",
+        enhance_dress_prompt=False,
+        tracker="all",
+        write_webm=False,
+        face_image=".tmp/uploads/face.png",
+    )
+    kept = read_flow_draft(CARD_ID)
+    assert kept["image"].endswith("other.png")
+    assert kept["face_image"] == ".tmp/uploads/face.png"
+
+
 def test_draft_round_trips_bikini_image(client, workspace, dashboard_headers):
     from backend.services.video_flow import read_flow_draft, save_flow_draft
 
