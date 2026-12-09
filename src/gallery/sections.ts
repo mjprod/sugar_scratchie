@@ -20,8 +20,8 @@ export const GALLERY_SECTIONS = [
   {
     id: "models",
     href: "/dashboard/gallery/models",
-    label: "Models",
-    blurb: "Creator portraits.",
+    label: "Models Queue",
+    blurb: "Who is in line to be made this season.",
   },
 ] as const;
 

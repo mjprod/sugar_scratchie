@@ -12,6 +12,7 @@ import {
   useState,
 } from "react";
 import { api, operatorFetch, uploadFile } from "../shared/api";
+import { writeCurrentModelId } from "../shared/currentModel";
 import { createMotionCardDraft, fetchModels, type ModelInfo } from "../shared/models";
 import { fetchThemes, type ThemeInfo } from "../shared/themes";
 import {
@@ -457,6 +458,10 @@ export function LeoUiPage() {
   const bootCard = useMemo(() => {
     if (typeof window === "undefined") return "";
     return new URLSearchParams(window.location.search).get("card")?.trim() ?? "";
+  }, []);
+  const bootModel = useMemo(() => {
+    if (typeof window === "undefined") return "";
+    return new URLSearchParams(window.location.search).get("model")?.trim() ?? "";
   }, []);
 
   const rootRef = useRef<HTMLElement | null>(null);
@@ -982,7 +987,13 @@ export function LeoUiPage() {
         setModels(modelList);
         setThemes(themeList);
         setHealth(healthBody);
-        if (!bootCard) return;
+        if (!bootCard) {
+          if (bootModel) {
+            setModelId(bootModel);
+            writeCurrentModelId(bootModel);
+          }
+          return;
+        }
         try {
           const data = await api<{ draft: SavedDraft }>(
             `/api/video-flow/${encodeURIComponent(bootCard)}/draft`,
@@ -1013,7 +1024,7 @@ export function LeoUiPage() {
     return () => {
       cancelled = true;
     };
-  }, [bootCard]);
+  }, [bootCard, bootModel]);
 
   useEffect(() => {
     if (!modelId) {

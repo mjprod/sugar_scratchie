@@ -99,6 +99,7 @@ import {
 } from "./videoFlow/projects";
 import { captureVideoFirstFrame, captureVideoSrcFirstFrame, dataUrlToFile } from "./shared/media";
 import { InfluencerN8nButton } from "./InfluencerN8nDialog";
+import { loadModelQueueSpots, ModelQueueLink, type ModelQueueSpot } from "./modelQueue";
 import { OperatorStatusBar } from "./OperatorStatusBar";
 import { ModelVideoSlot } from "./ModelVideoSlot";
 import { previewSource } from "./videoFlow/ui";
@@ -689,11 +690,31 @@ export function ModelsPage() {
   const [coverTargetId, setCoverTargetId] = useState("");
   /** First-frame poster previews keyed by `modelVideoPosterKey`. */
   const [videoPosters, setVideoPosters] = useState<Record<string, string>>({});
+  const [queueSpots, setQueueSpots] = useState<Map<string, ModelQueueSpot>>(() => new Map());
 
   useEffect(() => {
     const sync = () => setSelectedModelId(readSelectedModelId());
     window.addEventListener("popstate", sync);
     return () => window.removeEventListener("popstate", sync);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = () => {
+      loadModelQueueSpots()
+        .then((spots) => {
+          if (!cancelled) setQueueSpots(spots);
+        })
+        .catch(() => {
+          if (!cancelled) setQueueSpots(new Map());
+        });
+    };
+    load();
+    window.addEventListener("popstate", load);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("popstate", load);
+    };
   }, []);
 
   useEffect(() => {
@@ -1591,6 +1612,7 @@ export function ModelsPage() {
               editingName={editingName}
               importableCards={importableCards}
               model={selectedModel}
+              queueSpot={queueSpots.get(selectedModel.id) ?? null}
               modelCards={cardsByModel.get(selectedModel.id) ?? []}
               models={models}
               photoCatalog={photoCatalog}
@@ -1907,6 +1929,7 @@ export function ModelsPage() {
                       <Flex direction="column" gap="2">
                         {defaultInfluencers.map((model) => {
                           const count = (publishedCardsByModel.get(model.id) ?? []).length;
+                          const queueSpot = queueSpots.get(model.id);
                           return (
                             <Flex
                               key={model.id}
@@ -1947,6 +1970,7 @@ export function ModelsPage() {
                                 </Box>
                               </a>
                               <Flex gap="2" align="center">
+                                {queueSpot ? <ModelQueueLink spot={queueSpot} /> : null}
                                 <Badge color="pink" size="1" variant="solid">
                                   default
                                 </Badge>
@@ -2008,10 +2032,11 @@ export function ModelsPage() {
                     const count = (cardsByModel.get(model.id) ?? []).length;
                     const location = modelLocationLine(model);
                     const tags = modelTags(model);
-                    return (
-                      <a key={model.id} className="models-list-card" href={modelDetailHref(model.id)}>
+                    const queueSpot = queueSpots.get(model.id);
+                    const cardBody = (
+                      <>
                         <ModelAvatar model={model} size={44} />
-                        <Box style={{ minWidth: 0 }}>
+                        <Box style={{ minWidth: 0, flex: 1 }}>
                           <Flex align="center" gap="2">
                             <Text as="div" size="3" weight="bold" truncate>
                               <Flex align="center" gap="2" asChild>
@@ -2069,7 +2094,22 @@ export function ModelsPage() {
                             </Flex>
                           ) : null}
                         </Box>
-                      </a>
+                      </>
+                    );
+                    if (!queueSpot) {
+                      return (
+                        <a key={model.id} className="models-list-card" href={modelDetailHref(model.id)}>
+                          {cardBody}
+                        </a>
+                      );
+                    }
+                    return (
+                      <div key={model.id} className="models-list-card">
+                        <a className="models-list-card-main" href={modelDetailHref(model.id)}>
+                          {cardBody}
+                        </a>
+                        <ModelQueueLink spot={queueSpot} />
+                      </div>
                     );
                   })
                   ) : (
@@ -2988,6 +3028,7 @@ function ModelDetail({
   editingName,
   importableCards,
   model,
+  queueSpot = null,
   modelCards,
   models,
   photoCatalog,
@@ -3062,6 +3103,7 @@ function ModelDetail({
   editingName: string;
   importableCards: CardInfo[];
   model: ModelInfo;
+  queueSpot?: ModelQueueSpot | null;
   modelCards: CardInfo[];
   models: ModelInfo[];
   photoCatalog: PublishedPhotoInfo[];
@@ -3350,6 +3392,7 @@ function ModelDetail({
                     {model.id}
                   </Badge>
                   <InfluencerStatusBadge status={model.status} />
+                  {queueSpot ? <ModelQueueLink spot={queueSpot} /> : null}
                   {modelTags(model).map((tag) => (
                     <Badge key={tag} color={tagColor(tag)} variant="soft">
                       {tag}
