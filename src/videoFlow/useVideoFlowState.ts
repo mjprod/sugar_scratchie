@@ -546,6 +546,9 @@ export function useVideoFlowState() {
         .then((path) => {
           if (!path) return;
           if (desiredCardIdRef.current && draft.cardId !== desiredCardIdRef.current) return;
+          const latest = readStoredVideoFlowDraft();
+          if (latest?.cardId !== draft.cardId) return;
+          if ((latest?.modelId ?? "").trim() !== girl) return;
           if (!imageToApply.trim()) setImage((current) => (current.trim() ? current : path));
           if (!faceToApply.trim()) setFaceImage((current) => (current.trim() ? current : path));
         })
