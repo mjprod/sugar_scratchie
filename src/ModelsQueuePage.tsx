@@ -116,6 +116,7 @@ export function ModelsQueuePage() {
   }
 
   const rosterReady = Boolean(season) && loadedSeasonId === seasonId && !loading;
+  const rosterFailed = Boolean(error) && !loading && !busy && !rosterReady;
 
   return (
     <main className="dashboard-root">
@@ -182,10 +183,12 @@ export function ModelsQueuePage() {
               Loading the queue…
             </Text>
           ) : !season ? (
-            <Text color="gray" size="2">
-              No season yet. Create one on <a href="/dashboard/seasons">Seasons</a>, then add
-              influencers here.
-            </Text>
+            error ? null : (
+              <Text color="gray" size="2">
+                No season yet. Create one on <a href="/dashboard/seasons">Seasons</a>, then add
+                influencers here.
+              </Text>
+            )
           ) : (
             <>
               {customSeasons.length === 1 ? (
@@ -212,7 +215,7 @@ export function ModelsQueuePage() {
                     })
                   }
                 />
-              ) : (
+              ) : rosterFailed ? null : (
                 <Text color="gray" size="2">
                   Loading influencers…
                 </Text>

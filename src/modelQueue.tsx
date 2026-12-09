@@ -20,11 +20,40 @@ export function ModelQueueLink({ spot }: { spot: ModelQueueSpot }) {
   );
 }
 
+/**
+ * Live first, then the next season to start, then drafts, then the most recently
+ * ended. The API lists seasons by start date, oldest ended season first.
+ */
+function queueSeasonOrder(session: ThemeSessionInfo): [number, number] {
+  const rank = session.is_running
+    ? 0
+    : session.status === "running"
+      ? 1
+      : session.status === "scheduled"
+        ? 2
+        : session.status === "draft"
+          ? 3
+          : session.status === "ended"
+            ? 4
+            : 5;
+  const stamp = Date.parse(
+    (session.status === "ended" ? session.ends_at || session.starts_at : session.starts_at) || "",
+  );
+  const time = Number.isNaN(stamp) ? Number.POSITIVE_INFINITY : stamp;
+  return [rank, session.status === "ended" ? -time : time];
+}
+
+export function compareQueueSeasons(a: ThemeSessionInfo, b: ThemeSessionInfo): number {
+  const [aRank, aTime] = queueSeasonOrder(a);
+  const [bRank, bTime] = queueSeasonOrder(b);
+  return aRank - bRank || aTime - bTime;
+}
+
 /** Prefer the live season when the same model is queued on more than one. */
 export async function loadModelQueueSpots(): Promise<Map<string, ModelQueueSpot>> {
   const sessions = await fetchThemeSessions();
   const custom = sessions.filter((session) => !session.is_default);
-  const ordered = [...custom].sort((a, b) => Number(b.is_running) - Number(a.is_running));
+  const ordered = [...custom].sort(compareQueueSeasons);
   const rosters = await Promise.all(
     ordered.map(async (session) => ({ session, roster: await fetchSeasonRoster(session.id) })),
   );
@@ -47,5 +76,5 @@ export async function loadModelQueueSpots(): Promise<Map<string, ModelQueueSpot>
 export function pickQueueSeason(sessions: ThemeSessionInfo[], requested: string): string {
   const custom = sessions.filter((session) => !session.is_default);
   if (requested && custom.some((session) => session.id === requested)) return requested;
-  return custom.find((session) => session.is_running)?.id || custom[0]?.id || "";
+  return [...custom].sort(compareQueueSeasons)[0]?.id || "";
 }
