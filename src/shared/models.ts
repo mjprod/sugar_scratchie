@@ -545,8 +545,12 @@ export function modelMainPictureWorkspacePath(model: {
   id: string;
   mainPictureUrl?: string | null;
 }): string {
-  if (!model.id.trim() || !model.mainPictureUrl?.trim()) return "";
-  return `public/models/${model.id}/main-picture.webp`;
+  const id = model.id.trim();
+  const url = model.mainPictureUrl?.trim() || "";
+  if (!id || !url) return "";
+  const filename = url.split("/").pop()?.split("?")[0] ?? "";
+  if (!filename) return "";
+  return `public/models/${id}/${filename}`;
 }
 
 export async function fetchModelMainPicturePath(modelId: string): Promise<string> {
