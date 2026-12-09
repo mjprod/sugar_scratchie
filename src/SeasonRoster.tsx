@@ -69,7 +69,7 @@ function FlowCalls({ modelId, name }: { modelId: string; name: string }) {
       {FLOW_CALLS.map((call) => (
         <a
           key={call.path}
-          href={hrefWithModel(call.path, modelId)}
+          href={hrefWithModel(call.path, modelId, { picture: "main" })}
           onClick={() => writeCurrentModelId(modelId)}
         >
           {call.label}
@@ -77,6 +77,77 @@ function FlowCalls({ modelId, name }: { modelId: string; name: string }) {
         </a>
       ))}
     </nav>
+  );
+}
+
+function MainPictureCell({
+  name,
+  modelId,
+  src,
+  disabled,
+  onUpload,
+}: {
+  name: string;
+  modelId: string;
+  src: string;
+  disabled: boolean;
+  onUpload: (modelId: string, file: File) => Promise<void>;
+}) {
+  const inputId = useId();
+  const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState("");
+  const missing = !src;
+
+  return (
+    <div className="season-roster-picture">
+      {src ? (
+        <img
+          alt={`Main picture of ${name}`}
+          src={src}
+          width={72}
+          height={96}
+          decoding="async"
+        />
+      ) : (
+        <p>Add a main picture before sending.</p>
+      )}
+      <label htmlFor={inputId} className={missing ? "is-required" : undefined}>
+        {uploading ? "Uploading…" : missing ? "Add main picture" : "Replace picture"}
+        <span className="visually-hidden"> for {name}</span>
+      </label>
+      <input
+        id={inputId}
+        className="visually-hidden"
+        type="file"
+        accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+        disabled={disabled || uploading || !modelId}
+        required={missing}
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = "";
+          if (!file) return;
+          setUploading(true);
+          setError("");
+          void (async () => {
+            try {
+              await onUpload(modelId, file);
+            } catch (caught) {
+              setError(mailErrorText(caught));
+            } finally {
+              setUploading(false);
+            }
+          })();
+        }}
+      />
+      {uploading ? (
+        <progress className="season-roster-spinner" aria-label={`Uploading main picture for ${name}`} />
+      ) : null}
+      {error ? (
+        <p className="season-roster-mail season-roster-mail-bad" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </div>
   );
 }
 
@@ -118,6 +189,8 @@ export function SeasonRosterPanel({
   canRemove = true,
   showFlows = true,
   queueOnly = false,
+  mainPictures,
+  onUploadMainPicture,
   onAdd,
   onRemove,
   onSend,
@@ -129,6 +202,8 @@ export function SeasonRosterPanel({
   canRemove?: boolean;
   showFlows?: boolean;
   queueOnly?: boolean;
+  mainPictures?: Record<string, string>;
+  onUploadMainPicture?: (modelId: string, file: File) => Promise<void>;
   onAdd: (modelId: string, email?: string) => void;
   onRemove?: (inviteId: string) => void;
   onSend: (inviteId: string, email?: string) => void | Promise<void>;
@@ -173,13 +248,15 @@ export function SeasonRosterPanel({
     available: rows.filter((row) => row.kind === "available").length,
   };
   const needle = query.trim().toLowerCase();
-  const activeFilter: RosterFilter = queueOnly ? "queue" : filter;
+  const activeFilter: RosterFilter = filter;
+  const matchesNeedle = (row: RosterRow) =>
+    [row.name, row.email, row.modelId].some((value) => value.toLowerCase().includes(needle));
+  const inQueueOrWaiting = (row: RosterRow) => row.kind === "accepted" || row.kind === "invited";
   const shown = rows
     .filter((row) => {
-      if (queueOnly && row.kind !== "accepted") return false;
-      if (needle) {
-        return [row.name, row.email, row.modelId].some((value) => value.toLowerCase().includes(needle));
-      }
+      if (queueOnly && !inQueueOrWaiting(row)) return false;
+      if (needle) return matchesNeedle(row);
+      if (queueOnly) return true;
       if (activeFilter === "season" && row.kind === "available") return false;
       if (activeFilter === "queue" && row.kind !== "accepted") return false;
       if (activeFilter === "waiting" && row.kind !== "invited") return false;
@@ -188,6 +265,13 @@ export function SeasonRosterPanel({
       return true;
     })
     .sort((a, b) => {
+      if (queueOnly && !needle) {
+        const rank = (row: RosterRow) => (row.kind === "accepted" ? 0 : 1);
+        const byRank = rank(a) - rank(b);
+        if (byRank !== 0) return byRank;
+        if (a.kind === "accepted") return (a.queuePosition ?? 0) - (b.queuePosition ?? 0);
+        return a.name.localeCompare(b.name);
+      }
       if (activeFilter === "queue" && !needle) return (a.queuePosition ?? 0) - (b.queuePosition ?? 0);
       return a.name.localeCompare(b.name);
     });
@@ -218,7 +302,7 @@ export function SeasonRosterPanel({
       <search>
         <form className="season-roster-find" aria-labelledby={findLabelId} onSubmit={(event) => event.preventDefault()}>
           <label id={findLabelId} htmlFor={findId}>
-            {queueOnly ? "Find someone in the queue" : "Find an influencer"}
+            {queueOnly ? "Find someone in the queue or waiting" : "Find an influencer"}
           </label>
           <input
             id={findId}
@@ -258,13 +342,14 @@ export function SeasonRosterPanel({
         </Text>
       ) : null}
       <div className="season-roster-scroll" tabIndex={0} role="region" aria-labelledby={captionId}>
-        <table className="season-roster">
+        <table className={onUploadMainPicture ? "season-roster season-roster-with-picture" : "season-roster"}>
           <caption id={captionId} className="visually-hidden">
-            {queueOnly ? "Models in the queue" : "Influencers on this season"}
+            {queueOnly ? "Models in the queue and waiting" : "Influencers on this season"}
           </caption>
           <thead>
             <tr>
               <th scope="col">Influencer</th>
+              {onUploadMainPicture ? <th scope="col">Picture</th> : null}
               <th scope="col">Model</th>
               <th scope="col">Email</th>
               <th scope="col">Status</th>
@@ -274,8 +359,8 @@ export function SeasonRosterPanel({
           <tbody>
             {shown.length === 0 ? (
               <tr>
-                <td colSpan={5}>
-                  {needle || !queueOnly ? "No influencers match." : "No one is in the queue yet."}
+                <td colSpan={onUploadMainPicture ? 6 : 5}>
+                  {needle || !queueOnly ? "No influencers match." : "No one is in the queue or waiting."}
                 </td>
               </tr>
             ) : (
@@ -291,6 +376,8 @@ export function SeasonRosterPanel({
                 const mailMessage = sending
                   ? `Sending email to ${address || row.name}…`
                   : (rowNotice?.text ?? "");
+                const pictureSrc = row.modelId ? mainPictures?.[row.modelId]?.trim() || "" : "";
+                const needsPicture = Boolean(onUploadMainPicture) && Boolean(row.modelId) && !pictureSrc;
                 const action =
                   sending
                     ? "Sending"
@@ -306,6 +393,17 @@ export function SeasonRosterPanel({
                     <th scope="row" id={nameId}>
                       {row.name}
                     </th>
+                    {onUploadMainPicture ? (
+                      <td>
+                        <MainPictureCell
+                          name={row.name}
+                          modelId={row.modelId}
+                          src={pictureSrc}
+                          disabled={busy || sending}
+                          onUpload={onUploadMainPicture}
+                        />
+                      </td>
+                    ) : null}
                     <td>{row.modelId}</td>
                     <td>
                       {editingRow ? (
@@ -359,7 +457,7 @@ export function SeasonRosterPanel({
                         aria-busy={sending || undefined}
                         onSubmit={(event) => {
                           event.preventDefault();
-                          if (sendingKey) return;
+                          if (sendingKey || needsPicture) return;
                           if (row.kind === "available") {
                             onAdd(row.modelId, address || undefined);
                             setEditing(null);
@@ -391,14 +489,16 @@ export function SeasonRosterPanel({
                           })();
                         }}
                       >
-                        {showFlows && row.modelId ? <FlowCalls modelId={row.modelId} name={row.name} /> : null}
+                        {showFlows && row.modelId && !needsPicture ? (
+                          <FlowCalls modelId={row.modelId} name={row.name} />
+                        ) : null}
                         {row.kind === "accepted" ? null : (
                           <>
                             <RosterButton
                               type="submit"
                               verb={action}
                               name={row.name}
-                              disabled={busy || sendingKey !== null}
+                              disabled={busy || sendingKey !== null || needsPicture}
                             />
                             {sending ? (
                               <progress

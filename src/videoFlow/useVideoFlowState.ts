@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../shared/api";
 import { fetchModelMainPicturePath } from "../shared/models";
-import { readCurrentModelId, writeCurrentModelId } from "../shared/currentModel";
+import { readCurrentModelId, readMainPictureRequest, writeCurrentModelId } from "../shared/currentModel";
 import { labelFromProjectId } from "./projects";
 import type { VideoFlowProject } from "./projects";
 import {
@@ -550,7 +550,9 @@ export function useVideoFlowState() {
           if (latest?.cardId !== draft.cardId) return;
           if ((latest?.modelId ?? "").trim() !== girl) return;
           if (!imageToApply.trim()) setImage((current) => (current.trim() ? current : path));
-          if (!faceToApply.trim()) setFaceImage((current) => (current.trim() ? current : path));
+          if (!faceToApply.trim() && !readMainPictureRequest()) {
+            setFaceImage((current) => (current.trim() ? current : path));
+          }
         })
         .catch(() => undefined);
     }
@@ -719,6 +721,16 @@ export function useVideoFlowState() {
     const params = new URLSearchParams(window.location.search);
     const bootCard = params.get("card")?.trim() || "";
     const bootModel = readCurrentModelId();
+    const sendMainPicture = readMainPictureRequest();
+    const sendMain = async (girl: string) => {
+      const id = girl.trim();
+      if (!sendMainPicture || !id) return;
+      const path = await fetchModelMainPicturePath(id);
+      if (cancelled || !path) return;
+      if (modelIdRef.current.trim() !== id) return;
+      setImage(path);
+      setFaceImage((current) => (current.trim() === path ? "" : current));
+    };
     refreshProjects()
       .then(async (list) => {
         if (cancelled) return;
@@ -742,6 +754,7 @@ export function useVideoFlowState() {
           );
           // Pass the fresh list — projectsRef may not have re-rendered yet.
           await selectProject(bootCard, list);
+          await sendMain(modelIdRef.current);
           return;
         }
         if (bootModel) {
@@ -761,11 +774,13 @@ export function useVideoFlowState() {
           ).trim();
           if (storedId && storedModel === bootModel) {
             await selectProject(storedId, list);
+            await sendMain(bootModel);
             return;
           }
           const hers = list.find((entry) => (entry.draft?.model_id || "").trim() === bootModel);
           if (hers) {
             await selectProject(hers.card_id, list);
+            await sendMain(bootModel);
             return;
           }
           // selectProject bumps this while the catalog request is in flight.
@@ -774,6 +789,10 @@ export function useVideoFlowState() {
           setCardId("");
           desiredCardIdRef.current = "";
           setModelId(bootModel);
+          if (sendMainPicture) {
+            await sendMain(bootModel);
+            return;
+          }
           const requestedModel = bootModel;
           void fetchModelMainPicturePath(requestedModel)
             .then((path) => {

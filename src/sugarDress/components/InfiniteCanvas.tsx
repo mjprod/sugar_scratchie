@@ -1,3 +1,4 @@
+import { readMainPictureRequest } from '../../shared/currentModel'
 import { dressFetch } from '../lib/dressApi'
 import {
   useCallback,
@@ -433,6 +434,23 @@ export function InfiniteCanvas({
     },
     [rememberStill],
   )
+
+  const sentMainPictureFor = useRef('')
+  useEffect(() => {
+    if (!readMainPictureRequest()) return
+    const src = model.mainPictureUrl?.trim()
+    if (!src) return
+    const key = `${model.id}:${src}`
+    if (sentMainPictureFor.current === key) return
+    if (itemsRef.current.some((item) => item.src === src)) {
+      sentMainPictureFor.current = key
+      return
+    }
+    sentMainPictureFor.current = key
+    void addMediaFromSrc(src, { kind: 'screen', screen: getViewportCenter() }).catch(() => {
+      if (sentMainPictureFor.current === key) sentMainPictureFor.current = ''
+    })
+  }, [model.id, model.mainPictureUrl, addMediaFromSrc, getViewportCenter])
 
   const addImagesAtScreen = useCallback(
     async (files: FileList | File[], screen: Point) => {

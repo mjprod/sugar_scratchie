@@ -7350,6 +7350,14 @@ dd {
   --label-5: "Actions";
 }
 
+.season-roster-with-picture {
+  --label-2: "Picture";
+  --label-3: "Model";
+  --label-4: "Email";
+  --label-5: "Status";
+  --label-6: "Actions";
+}
+
 .season-roster thead {
   position: sticky;
   inset-block-start: 0;
@@ -7572,6 +7580,48 @@ dd {
   .season-roster td:nth-child(3)::before { content: var(--label-3) ": "; }
   .season-roster td:nth-child(4)::before { content: var(--label-4) ": "; }
   .season-roster td:nth-child(5)::before { content: var(--label-5) ": "; }
+  .season-roster td:nth-child(6)::before { content: var(--label-6) ": "; }
+}
+
+.season-roster-picture {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  max-inline-size: 16rem;
+  white-space: normal;
+}
+
+.season-roster-picture img {
+  width: 4.5rem;
+  height: 6rem;
+  object-fit: cover;
+  border-radius: 6px;
+  background: var(--gray-a3, #eee);
+}
+
+.season-roster-picture p {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 0.8125rem;
+}
+
+.season-roster-picture label {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.25rem;
+  padding: 0.2rem 0.65rem;
+  border-radius: 6px;
+  background: var(--gray-a3, #eee);
+  color: inherit;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.season-roster-picture label.is-required {
+  background: var(--accent-9, #e5484d);
+  color: white;
 }
 
 .asset-gallery {

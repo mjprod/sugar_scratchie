@@ -12,8 +12,13 @@ import {
   useState,
 } from "react";
 import { api, operatorFetch, uploadFile } from "../shared/api";
-import { writeCurrentModelId } from "../shared/currentModel";
-import { createMotionCardDraft, fetchModels, type ModelInfo } from "../shared/models";
+import { readMainPictureRequest, writeCurrentModelId } from "../shared/currentModel";
+import {
+  createMotionCardDraft,
+  fetchModels,
+  modelMainPictureWorkspacePath,
+  type ModelInfo,
+} from "../shared/models";
 import { fetchThemes, type ThemeInfo } from "../shared/themes";
 import {
   modelsForRole,
@@ -1025,6 +1030,32 @@ export function LeoUiPage() {
       cancelled = true;
     };
   }, [bootCard, bootModel]);
+
+  const mainPictureFilledFor = useRef("");
+  useEffect(() => {
+    const id = modelId.trim();
+    if (!id || mainPictureFilledFor.current === id) return;
+    const model = models.find((entry) => entry.id === id);
+    if (!model) return;
+    const previousGirl = mainPictureFilledFor.current;
+    mainPictureFilledFor.current = id;
+    const path = modelMainPictureWorkspacePath(model);
+    // A queue link puts the main picture on her photo and leaves the face empty.
+    // Switching girls drops the previous girl's auto-filled photo and face.
+    if (readMainPictureRequest() && path) {
+      setImage(path);
+      setFace((current) => (current.trim() === path ? "" : current));
+      return;
+    }
+    if (previousGirl) {
+      setImage(path);
+      setFace(path);
+      return;
+    }
+    if (!path) return;
+    setImage((current) => (current.trim() ? current : path));
+    setFace((current) => (current.trim() ? current : path));
+  }, [modelId, models]);
 
   useEffect(() => {
     if (!modelId) {

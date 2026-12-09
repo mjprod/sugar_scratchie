@@ -6,6 +6,7 @@ export type DressModel = {
   label: string;
   avatar: string | null;
   influencerName?: string | null;
+  mainPictureUrl?: string | null;
 };
 
 export type GalleryKind = "bikini" | "cosplay" | "";
