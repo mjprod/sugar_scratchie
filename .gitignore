@@ -73,6 +73,10 @@ android/captures/
 *~
 public/mesh/index.json
 
+# Local Sugar Dress generated outputs (not sample gallery assets)
+sugar-dress/Generate/
+sugar-dress/Dresses/
+
 # Copied from public/lotties/_bubbles when a symbol group is seeded.
 # The seed pack is the source; an existing copy is not overwritten.
 public/lotties/*/bubbles/
