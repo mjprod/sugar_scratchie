@@ -592,7 +592,12 @@ import logging
 
 configure_logging()
 logger = logging.getLogger("sugar.jobs")
-app = FastAPI(title="Sugar Scratchie Dashboard API")
+app = FastAPI(
+    title="Sugar Scratchie Dashboard API",
+    docs_url="/api/docs",
+    redoc_url="/api/redoc",
+    openapi_url="/api/openapi.json",
+)
 app.add_middleware(OperatorAuthMiddleware)
 app.add_middleware(
     CORSMiddleware,
