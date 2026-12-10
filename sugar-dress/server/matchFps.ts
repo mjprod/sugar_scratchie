@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { runCmd } from './runCmd.ts'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { homedir, tmpdir } from 'node:os'
@@ -90,26 +90,8 @@ function atempoChain(speed: number): string {
   return parts.join(',')
 }
 
-function run(cmd: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args)
-    const out: Buffer[] = []
-    const err: Buffer[] = []
-    child.stdout.on('data', (chunk) => out.push(Buffer.from(chunk)))
-    child.stderr.on('data', (chunk) => err.push(Buffer.from(chunk)))
-    child.on('error', reject)
-    child.on('close', (code) => {
-      resolve({
-        code: code ?? 1,
-        stdout: Buffer.concat(out).toString('utf8'),
-        stderr: Buffer.concat(err).toString('utf8'),
-      })
-    })
-  })
-}
-
 async function probeVideo(path: string): Promise<Probe> {
-  const result = await run('ffprobe', [
+  const result = await runCmd('ffprobe', [
     '-v',
     'error',
     '-show_entries',
@@ -183,7 +165,7 @@ export async function matchFpsFile(
     args.push('-an')
   }
   args.push(outPath)
-  const encoded = await run('ffmpeg', args)
+  const encoded = await runCmd('ffmpeg', args)
   if (encoded.code !== 0) throw new Error('Could not match the frame rate')
   return probeVideo(outPath)
 }
@@ -235,7 +217,11 @@ export function motionLagFrames(reference: number[], generated: number[], maxLag
 }
 
 /** setpts factor that puts `generated` motion onto `reference` speed. 1 means leave it. */
-export function motionSpeed(reference: number[], generated: number[], minDelta = 0.06): number {
+export async function motionSpeed(
+  reference: number[],
+  generated: number[],
+  minDelta = 0.06,
+): Promise<number> {
   const score = (speed: number, off: number) => {
     let n = 0
     let sa = 0
@@ -278,6 +264,7 @@ export function motionSpeed(reference: number[], generated: number[], minDelta =
         speed = candidate
       }
     }
+    if (step % 25 === 0) await new Promise((resolve) => setImmediate(resolve))
   }
   if (best < 0.55 || best < baseline + 0.12 || Math.abs(speed - 1) < minDelta) return 1
   return 1 / speed
@@ -287,7 +274,7 @@ async function grayEnergy(filePath: string): Promise<number[]> {
   const rawPath = `${filePath}.raw`
   const width = 32
   const height = 32
-  const dumped = await run('ffmpeg', [
+  const dumped = await runCmd('ffmpeg', [
     '-y',
     '-i',
     filePath,
@@ -320,7 +307,7 @@ async function shiftFrames(fromPath: string, outPath: string, lag: number, frame
     lag > 0
       ? `trim=start_frame=${skip},setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=${pad}`
       : `tpad=start_mode=clone:start_duration=${pad},trim=end_frame=${frames},setpts=PTS-STARTPTS`
-  const encoded = await run('ffmpeg', [
+  const encoded = await runCmd('ffmpeg', [
     '-y',
     '-i',
     fromPath,
@@ -361,7 +348,7 @@ async function scaleSpeed(fromPath: string, outPath: string, setpts: number, aud
   if (audio) args.push('-af', atempoChain(1 / setpts), '-c:a', 'aac')
   else args.push('-an')
   args.push(outPath)
-  const encoded = await run('ffmpeg', args)
+  const encoded = await runCmd('ffmpeg', args)
   if (encoded.code !== 0) throw new Error('Could not match the motion speed')
 }
 
@@ -378,7 +365,7 @@ export async function alignSpeedToReference(
     const outPath = join(dir, 'out.mp4')
     await writeFile(fromPath, source)
     await writeFile(toPath, reference)
-    const setpts = motionSpeed(await grayEnergy(toPath), await grayEnergy(fromPath), minDelta)
+    const setpts = await motionSpeed(await grayEnergy(toPath), await grayEnergy(fromPath), minDelta)
     if (setpts === 1) return source
     const clip = await probeVideo(fromPath)
     await scaleSpeed(fromPath, outPath, setpts, clip.audio)
@@ -421,7 +408,7 @@ export async function scaleTo720p(source: Buffer, reencode = false): Promise<Buf
     const fromPath = join(dir, 'from.mp4')
     const outPath = join(dir, 'out.mp4')
     await writeFile(fromPath, source)
-    const probed = await run('ffprobe', [
+    const probed = await runCmd('ffprobe', [
       '-v',
       'error',
       '-select_streams',
@@ -465,7 +452,7 @@ export async function scaleTo720p(source: Buffer, reencode = false): Promise<Buf
     if (clip.audio) args.push('-c:a', 'aac')
     else args.push('-an')
     args.push(outPath)
-    const encoded = await run('ffmpeg', args)
+    const encoded = await runCmd('ffmpeg', args)
     if (encoded.code !== 0) throw new Error('Could not fit the video to 720p')
     return await readFile(outPath)
   } finally {
@@ -479,7 +466,7 @@ export async function scaleTo1080(source: Buffer): Promise<Buffer> {
     const fromPath = join(dir, 'from.mp4')
     const outPath = join(dir, 'out.mp4')
     await writeFile(fromPath, source)
-    const probed = await run('ffprobe', [
+    const probed = await runCmd('ffprobe', [
       '-v',
       'error',
       '-select_streams',
@@ -525,7 +512,7 @@ export async function scaleTo1080(source: Buffer): Promise<Buffer> {
     if (clip.audio) args.push('-c:a', 'aac')
     else args.push('-an')
     args.push(outPath)
-    const encoded = await run('ffmpeg', args)
+    const encoded = await runCmd('ffmpeg', args)
     if (encoded.code !== 0) throw new Error('Could not fit the video to 1080p')
     return await readFile(outPath)
   } finally {
@@ -638,7 +625,7 @@ export async function trimLastSecond(source: Buffer): Promise<Buffer> {
     if (clip.audio) args.push('-map', '0:a?', '-c:a', 'aac')
     else args.push('-an')
     args.push(outPath)
-    const encoded = await run('ffmpeg', args)
+    const encoded = await runCmd('ffmpeg', args)
     if (encoded.code !== 0) throw new Error('Could not trim the video')
     return await readFile(outPath)
   } finally {
@@ -712,7 +699,7 @@ async function framePsnr(a: string, aFrame: number, b: string, bFrame: number) {
     const left = join(dir, 'a.png')
     const right = join(dir, 'b.png')
     const shot = async (src: string, frame: number, out: string) => {
-      const result = await run('ffmpeg', [
+      const result = await runCmd('ffmpeg', [
         '-y',
         '-i',
         src,
@@ -726,7 +713,7 @@ async function framePsnr(a: string, aFrame: number, b: string, bFrame: number) {
     }
     await shot(a, aFrame, left)
     await shot(b, bFrame, right)
-    const scored = await run('ffmpeg', ['-i', left, '-i', right, '-lavfi', 'psnr', '-f', 'null', '-'])
+    const scored = await runCmd('ffmpeg', ['-i', left, '-i', right, '-lavfi', 'psnr', '-f', 'null', '-'])
     const match = /average:([0-9.]+|inf)/.exec(scored.stderr)
     if (!match) throw new Error('psnr')
     return match[1] === 'inf' ? 100 : Number(match[1])
@@ -771,7 +758,7 @@ export async function keepSourcePlate(
     if (pulled.some((item) => item.code !== 0)) {
       return giveUp('Video cosplay plate: could not read frames')
     }
-    const plated = await run(FACE_PYTHON, [
+    const plated = await runCmd(FACE_PYTHON, [
       KEEP_CLOTHES,
       srcDir,
       editDir,
@@ -818,7 +805,7 @@ export async function keepSourcePlate(
     ]
     if (clip.audio) args.push('-map', '1:a:0', '-c:a', 'aac', '-t', (frames / clip.fps).toFixed(3))
     args.push(outPath)
-    const encoded = await run('ffmpeg', args)
+    const encoded = await runCmd('ffmpeg', args)
     if (encoded.code !== 0) {
       return giveUp(`Video cosplay plate: ${encoded.stderr.slice(-400)}`)
     }
@@ -873,12 +860,12 @@ if (isDirectRun) {
   if (motionLagFrames(refEnergy, refEnergy) !== 0) throw new Error('lag zero')
   const pace = Array.from({ length: 120 }, (_, i) => Math.sin(i / 7) ** 2)
   const slower = Array.from({ length: 120 }, (_, i) => pace[Math.min(119, Math.round(i / 1.25))])
-  const sped = motionSpeed(pace, slower)
+  const sped = await motionSpeed(pace, slower)
   if (Math.abs(sped - 0.8) > 0.03) throw new Error(`speed ${sped}`)
-  if (motionSpeed(pace, pace) !== 1) throw new Error('speed one')
+  if ((await motionSpeed(pace, pace)) !== 1) throw new Error('speed one')
   const dir = await mkdtemp(join(tmpdir(), 'sugar-fps-check-'))
   try {
-    const narrow = await run('ffmpeg', [
+    const narrow = await runCmd('ffmpeg', [
       '-y',
       '-f',
       'lavfi',
@@ -898,7 +885,7 @@ if (isDirectRun) {
     if (covered.width !== 720 || covered.height !== 1280) {
       throw new Error(`cover ${covered.width}x${covered.height}`)
     }
-    const made = await run('ffmpeg', [
+    const made = await runCmd('ffmpeg', [
       '-y',
       '-f',
       'lavfi',
@@ -912,7 +899,7 @@ if (isDirectRun) {
       'yuv420p',
       join(dir, 'from.mp4'),
     ])
-    const ref = await run('ffmpeg', [
+    const ref = await runCmd('ffmpeg', [
       '-y',
       '-f',
       'lavfi',
@@ -935,7 +922,7 @@ if (isDirectRun) {
     const same = await readFile(join(dir, 'to.mp4'))
     const fitted = await matchFpsToReference(same, same)
     if (!fitted.equals(same)) throw new Error('skip')
-    const long = await run('ffmpeg', [
+    const long = await runCmd('ffmpeg', [
       '-y',
       '-f',
       'lavfi',
@@ -947,7 +934,7 @@ if (isDirectRun) {
       'yuv420p',
       join(dir, 'long.mp4'),
     ])
-    const short = await run('ffmpeg', [
+    const short = await runCmd('ffmpeg', [
       '-y',
       '-f',
       'lavfi',
@@ -987,7 +974,7 @@ if (isDirectRun) {
       throw new Error(`trim ${trimmedFacts.frames} vs ${longFacts.frames}`)
     }
     const tiny = join(dir, 'tiny.mp4')
-    const madeTiny = await run('ffmpeg', [
+    const madeTiny = await runCmd('ffmpeg', [
       '-y',
       '-f',
       'lavfi',
@@ -1011,7 +998,7 @@ if (isDirectRun) {
     if (!shortTrim) throw new Error('trim short')
     const srcPlate = join(dir, 'plate-src.mp4')
     const editPlate = join(dir, 'plate-edit.mp4')
-    const gray = await run('ffmpeg', [
+    const gray = await runCmd('ffmpeg', [
       '-y',
       '-f',
       'lavfi',
@@ -1029,7 +1016,7 @@ if (isDirectRun) {
       '8',
       srcPlate,
     ])
-    const red = await run('ffmpeg', [
+    const red = await runCmd('ffmpeg', [
       '-y',
       '-f',
       'lavfi',
@@ -1051,11 +1038,11 @@ if (isDirectRun) {
     const plated = await keepSourcePlate(await readFile(editPlate), await readFile(srcPlate))
     const shot = join(dir, 'plated.png')
     await writeFile(join(dir, 'plated.mp4'), plated)
-    const snap = await run('ffmpeg', ['-y', '-i', join(dir, 'plated.mp4'), '-frames:v', '1', shot])
+    const snap = await runCmd('ffmpeg', ['-y', '-i', join(dir, 'plated.mp4'), '-frames:v', '1', shot])
     if (snap.code !== 0) throw new Error('plate snap')
     const plateClip = await probeVideo(join(dir, 'plated.mp4'))
     if (plateClip.frames !== 4) throw new Error(`plate frames ${plateClip.frames}`)
-    const check = await run(FACE_PYTHON, [
+    const check = await runCmd(FACE_PYTHON, [
       '-c',
       `from PIL import Image
 import sys
