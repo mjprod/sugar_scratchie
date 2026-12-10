@@ -28,6 +28,7 @@ from backend.routers import auth as auth_router
 from backend.routers import board as board_router
 from backend.routers import card_plays as card_plays_router
 from backend.routers import collection as collection_router
+from backend.routers import dress_api as dress_api_router
 from backend.routers import inbox as inbox_router
 from backend.routers import me as me_router
 from backend.routers import packs as packs_router
@@ -614,6 +615,7 @@ app.include_router(store_router.router)
 app.include_router(packs_router.router)
 app.include_router(promoter_router.router)
 app.include_router(collection_router.router)
+app.include_router(dress_api_router.router)
 app.include_router(card_plays_router.router)
 app.include_router(board_router.router)
 app.include_router(rewards_router.router)

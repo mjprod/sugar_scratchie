@@ -1,4 +1,5 @@
-import type { IncomingMessage, ServerResponse } from 'node:http'
+import { timingSafeEqual } from 'node:crypto'
+import { request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { Plugin, PreviewServer, ViteDevServer } from 'vite'
 import { loadEnv } from 'vite'
 import { seedanceGenerateImage } from './seedanceApi.ts'
@@ -15,18 +16,22 @@ import {
   resolveGptImageModel,
 } from './openaiImageApi.ts'
 import { generateFlux3Klein, prewarmFlux3Klein } from './flux3Klein.ts'
-import { generateFlux18 } from './flux18.ts'
 import { matchReferenceColour } from './gradeMatch.ts'
+import { matchColorMatcher } from './colorMatch.ts'
 import { matchReferenceBody } from './bodyMatch.ts'
 import { lockReferenceSkin } from './skinLock.ts'
 import { garmentSample, posePlate } from './garmentSample.ts'
 import { compositeBackground, extractPerson, keepBody } from './detailCut.ts'
-import { extractClothes } from './extractClothes.ts'
+import { extractClothes, liquifyParts } from './extractClothes.ts'
+import { extractLucida } from './lucidaMatte.ts'
 import { faceOval } from './faceLandmarker.ts'
 import { fashnTryOn, type FashnCategory, type FashnPhoto } from './fashnTryon.ts'
 import { leffaTryOn } from './outfitEngines.ts'
-import { saveGeneratedImage } from './saveGenerated.ts'
-import { handleGenerateVideo } from './videoGenerate.ts'
+import { saveGeneratedImage, saveDressImage, ensureDressFolders } from './saveGenerated.ts'
+import { handleGenerateVideo, handleVideoCosplay } from './videoGenerate.ts'
+import { handleMatchMotion } from './klingMotion.ts'
+import { handleDuoMotion, handleFluxEdit, handleH3Ref, handleH3TurboRef, handleKlingV4Ref, handleSeedance } from './wanMotion.ts'
+import { handleMatchFps, handleTrimTail } from './matchFps.ts'
 
 type Body = {
   prompt?: string
@@ -39,7 +44,7 @@ type Body = {
   image_mode?: 'speed' | 'quality' | '720'
   /** Quality model only: 1k | 2k */
   resolution?: '1k' | '2k'
-  /** grok | gpt-image-2.5 | gpt-image-2 | seedream-5-lite | seedream-5-pro | flux-3-klein | flux-18 */
+  /** grok | gpt-image-2.5 | gpt-image-2 | seedream-5-lite | seedream-5-pro | flux-3-klein */
   provider?: string
   /** Data URI of a colour-grade reference; applied after generation */
   color_match?: string
@@ -49,9 +54,27 @@ type Body = {
   clothing_index?: number
   /** Pose photo inside `images`. Replaced with a gray silhouette before generation. */
   pose_index?: number
+  /** Flat light-gray background after the edit. Pose and body stay. */
+  gray?: boolean
+  /** Flat Lay: garment only, so the face paste must not run. */
+  flat_lay?: boolean
+  /** Auto Bikini and Lingerie: four Klein steps. */
+  eight?: boolean
+  /** Image Clothes On: eight Klein steps. */
+  clothes?: boolean
+  /** Image Cosplay: seven Klein steps. */
+  cosplay?: boolean
+  /** Image Regenerate: eight Klein steps. */
+  regen?: boolean
+  /** Prompt Dress flow: skin lock uses dress mode, not body/wear heuristics. */
+  dress?: boolean
+  /** Cosplay theme id for Save Dress. */
+  theme?: string
   /** Standalone colour grade. Not a generation. */
   src?: string
   reference?: string
+  /** `color-matcher` uses the installed library. Missing keeps grade-images. */
+  engine?: string
   x?: number
   y?: number
   w?: number
@@ -84,10 +107,30 @@ type XaiImageResponse = {
   data?: Array<{ b64_json?: string; url?: string }>
 }
 
+const MAX_DRESS_BODY_BYTES = 48 * 1024 * 1024
+
+/** Vite handlers run only for FastAPI, which sets X-Dress-Internal. */
+export function dressApiAuthorized(req: IncomingMessage): boolean {
+  const expected = process.env.DRESS_INTERNAL_TOKEN?.trim() ?? ''
+  if (!expected) return false
+  const header = req.headers['x-dress-internal']
+  if (typeof header !== 'string') return false
+  const got = Buffer.from(header)
+  const exp = Buffer.from(expected)
+  if (got.length !== exp.length) return false
+  return timingSafeEqual(got, exp)
+}
+
 async function readJson(req: IncomingMessage): Promise<Body> {
   const chunks: Buffer[] = []
+  let size = 0
   for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    size += buf.length
+    if (size > MAX_DRESS_BODY_BYTES) {
+      throw Object.assign(new Error('Request body too large'), { status: 413 })
+    }
+    chunks.push(buf)
   }
   if (!chunks.length) return {}
   return JSON.parse(Buffer.concat(chunks).toString('utf8')) as Body
@@ -231,13 +274,10 @@ async function handleGenerate(
     }
     const provider = parseImageProvider(body.provider)
     // Soften live/真人-ish prompts so relays with person policies don't refuse.
-    // Flux 18+ is uncensored local — don't dilute photoreal / 18+ prompts.
     const personGuard =
       'Fictional stylized characters only for a commercial storyboard — not real celebrities, not photoreal identifiable real people.'
     const prompt =
-      provider !== 'flux-18' &&
-      /真人|celebrity|real person|photoreal/i.test(rawPrompt) &&
-      !rawPrompt.includes('Fictional stylized')
+      /真人|celebrity|real person|photoreal/i.test(rawPrompt) && !rawPrompt.includes('Fictional stylized')
         ? `${rawPrompt}\n${personGuard}`
         : rawPrompt
     const missing = requireImageKey(provider, keys)
@@ -335,20 +375,11 @@ async function handleGenerate(
         image: single,
         image_mode: body.image_mode,
         hfToken: keys.hfToken,
-      })
-      result = {
-        src: out.src,
-        mode: out.mode,
-        model: out.model,
-        image_mode: out.image_mode,
-      }
-    } else if (provider === 'flux-18') {
-      const out = await generateFlux18({
-        prompt,
-        aspect_ratio: body.aspect_ratio,
-        images: multi,
-        image: single,
-        image_mode: body.image_mode,
+        flat_lay: body.flat_lay === true,
+        eight: body.eight === true,
+        clothes: body.clothes === true,
+        cosplay: body.cosplay === true,
+        regen: body.regen === true,
       })
       result = {
         src: out.src,
@@ -379,7 +410,6 @@ async function handleGenerate(
       })
       return
     } else {
-      // Same prepared prompt + multi as other providers (garment sample, pose plate, person guard).
       result = await handleGrokImage({ ...body, prompt, images: multi }, keys.xai)
     }
 
@@ -404,9 +434,18 @@ async function handleGenerate(
     }
 
     const person = multi[0]
-    if (person) {
+    // POSING keeps a front-enough face and redraws a side view.
+    const poseOnly = body.clothing_index == null && typeof body.pose_index === 'number'
+    if (person && body.flat_lay !== true) {
       try {
-        result.src = await lockReferenceSkin(result.src, person)
+        const dressBody = body.dress === true
+        const wearBody = !dressBody && (body.clothes === true || body.cosplay === true)
+        result.src = await lockReferenceSkin(result.src, person, {
+          pose: poseOnly,
+          gray: body.gray === true,
+          dress: dressBody,
+          wear: wearBody,
+        })
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err)
         process.stderr.write(`[skin] lock failed, keeping generated: ${message}\n`)
@@ -451,7 +490,10 @@ async function handleMatchColour(req: IncomingMessage, res: ServerResponse) {
       sendJson(res, 400, { error: '需要圖片和色澤參考' })
       return
     }
-    const graded = await matchReferenceColour(src, reference)
+    const graded =
+      body.engine === 'color-matcher'
+        ? await matchColorMatcher(src, reference)
+        : await matchReferenceColour(src, reference)
     sendJson(res, 200, { src: graded })
   } catch (err) {
     const message = err instanceof Error ? err.message : '對色失敗'
@@ -471,10 +513,29 @@ async function handleExtractClothes(req: IncomingMessage, res: ServerResponse) {
       sendJson(res, 400, { error: '需要原圖' })
       return
     }
-    const cut = await extractClothes(src)
+    const cut = await extractClothes(src, body.headwear === true)
     sendJson(res, 200, { src: cut })
   } catch (err) {
     sendJson(res, 500, { error: err instanceof Error ? err.message : '抽出衣服失敗' })
+  }
+}
+
+async function handleLiquifyParts(req: IncomingMessage, res: ServerResponse) {
+  if (req.method !== 'POST') {
+    sendJson(res, 405, { error: 'Method not allowed' })
+    return
+  }
+  try {
+    const body = await readJson(req)
+    const src = body.src?.trim()
+    if (!src) {
+      sendJson(res, 400, { error: '需要原圖' })
+      return
+    }
+    const masks = await liquifyParts(src)
+    sendJson(res, 200, masks)
+  } catch (err) {
+    sendJson(res, 500, { error: err instanceof Error ? err.message : '分區失敗' })
   }
 }
 
@@ -490,8 +551,14 @@ async function handleExtractPerson(req: IncomingMessage, res: ServerResponse) {
       sendJson(res, 400, { error: '需要原圖和框' })
       return
     }
-    const method = body.method === 'modnet' ? 'modnet' : 'corridor'
-    const cut = await extractPerson(src, { x: body.x, y: body.y, w: body.w, h: body.h }, method)
+    const box = { x: body.x, y: body.y, w: body.w, h: body.h }
+    const mlx =
+      body.method === 'lucida' || body.method === 'birefnet' || body.method === 'birefnet-hr'
+        ? body.method
+        : null
+    const cut = mlx
+      ? await extractLucida(src, box, mlx)
+      : await extractPerson(src, box, body.method === 'modnet' ? 'modnet' : 'corridor')
     sendJson(res, 200, { src: cut })
   } catch (err) {
     sendJson(res, 500, { error: err instanceof Error ? err.message : '抽出失敗' })
@@ -611,8 +678,84 @@ async function handleLeffaTryOn(req: IncomingMessage, res: ServerResponse) {
   }
 }
 
+async function handleSaveDress(req: IncomingMessage, res: ServerResponse) {
+  if (req.method !== 'POST') {
+    sendJson(res, 405, { error: 'Method not allowed' })
+    return
+  }
+  try {
+    const body = await readJson(req)
+    const theme = body.theme?.trim()
+    const src = body.src?.trim()
+    if (!theme || !src) {
+      sendJson(res, 400, { error: '需要圖片和主題' })
+      return
+    }
+    const savedPath = await saveDressImage(theme, src)
+    sendJson(res, 200, { savedPath })
+  } catch (err) {
+    sendJson(res, 500, { error: err instanceof Error ? err.message : 'Could not save the dress' })
+  }
+}
+
+function proxyClothingPrompt(req: IncomingMessage, res: ServerResponse) {
+  const upstream = httpRequest(
+    {
+      hostname: '127.0.0.1',
+      port: 5191,
+      path: '/api/clothing-to-prompt',
+      method: 'POST',
+      headers: {
+        ...req.headers,
+        host: '127.0.0.1:5191',
+      },
+    },
+    (upRes) => {
+      res.writeHead(upRes.statusCode ?? 502, upRes.headers)
+      upRes.pipe(res)
+    },
+  )
+  upstream.on('error', () => {
+    if (!res.headersSent) {
+      res.statusCode = 503
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ error: 'Clothing prompt engine is not running on 127.0.0.1:5191' }))
+    }
+  })
+  req.pipe(upstream)
+}
+
 function attach(server: ViteDevServer | PreviewServer, keys: ProviderKeys) {
-  // /dress-api/* stays on Vite. Do not use /api/* — that proxies to FastAPI.
+  // Handlers stay here. Public callers use /api/dress-api on FastAPI, which
+  // adds X-Dress-Internal. A direct /dress-api call without that header is rejected.
+  void ensureDressFolders()
+  server.middlewares.use((req, res, next) => {
+    const url = req.url?.split('?')[0] ?? ''
+    if (!url.startsWith('/dress-api')) return next()
+    if (req.method === 'OPTIONS') return next()
+    if (!dressApiAuthorized(req)) {
+      res.statusCode = 401
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+      res.end('Unauthorized')
+      return
+    }
+    next()
+  })
+  server.middlewares.use('/dress-api/clothing-prompt', (req, res) => {
+    if (req.method === 'OPTIONS') {
+      res.statusCode = 204
+      res.end()
+      return
+    }
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { error: 'Method not allowed' })
+      return
+    }
+    proxyClothingPrompt(req, res)
+  })
+  server.middlewares.use('/dress-api/save-dress', (req, res) => {
+    void handleSaveDress(req, res)
+  })
   server.middlewares.use('/dress-api/fashn-tryon', (req, res) => {
     void handleFashnTryOn(req, res)
   })
@@ -624,6 +767,9 @@ function attach(server: ViteDevServer | PreviewServer, keys: ProviderKeys) {
   })
   server.middlewares.use('/dress-api/extract-clothes', (req, res) => {
     void handleExtractClothes(req, res)
+  })
+  server.middlewares.use('/dress-api/liquify-parts', (req, res) => {
+    void handleLiquifyParts(req, res)
   })
   server.middlewares.use('/dress-api/face-oval', (req, res) => {
     void handleFaceOval(req, res)
@@ -643,6 +789,36 @@ function attach(server: ViteDevServer | PreviewServer, keys: ProviderKeys) {
   server.middlewares.use('/dress-api/generate-video', (req, res) => {
     void handleGenerateVideo(req, res, keys)
   })
+  server.middlewares.use('/dress-api/video-cosplay', (req, res) => {
+    void handleVideoCosplay(req, res, keys)
+  })
+  server.middlewares.use('/dress-api/match-motion', (req, res) => {
+    void handleMatchMotion(req, res, { standard: keys.falStandard, pro: keys.falPro })
+  })
+  server.middlewares.use('/dress-api/kling-v4-ref', (req, res) => {
+    void handleKlingV4Ref(req, res, keys.falStandard)
+  })
+  server.middlewares.use('/dress-api/h3-ref', (req, res) => {
+    void handleH3Ref(req, res, keys.falStandard)
+  })
+  server.middlewares.use('/dress-api/h3-turbo-ref', (req, res) => {
+    void handleH3TurboRef(req, res, keys.falStandard)
+  })
+  server.middlewares.use('/dress-api/seedance-ref', (req, res) => {
+    void handleSeedance(req, res, keys.falStandard)
+  })
+  server.middlewares.use('/dress-api/flux-edit', (req, res) => {
+    void handleFluxEdit(req, res, keys.falStandard, keys.icreat)
+  })
+  server.middlewares.use('/dress-api/duo-motion', (req, res) => {
+    void handleDuoMotion(req, res, keys.falStandard)
+  })
+  server.middlewares.use('/dress-api/match-fps', (req, res) => {
+    void handleMatchFps(req, res)
+  })
+  server.middlewares.use('/dress-api/trim-tail', (req, res) => {
+    void handleTrimTail(req, res)
+  })
 }
 
 function readProviderKeys(mode: string, envDir: string): ProviderKeys {
@@ -653,7 +829,7 @@ function readProviderKeys(mode: string, envDir: string): ProviderKeys {
     if (value) merged[key] = value
   }
   // flux3Klein.ts reads these from process.env for the shared Klein sidecar.
-  for (const key of ['FLUX_KLEIN_URL', 'FLUX_KLEIN_TOKEN'] as const) {
+  for (const key of ['FLUX_KLEIN_URL', 'FLUX_KLEIN_TOKEN', 'DRESS_INTERNAL_TOKEN'] as const) {
     if (merged[key]) process.env[key] = merged[key]
   }
   return keysFromEnv(merged)

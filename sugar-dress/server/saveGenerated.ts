@@ -1,11 +1,18 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { COSPLAY_THEMES } from '../../src/sugarDress/lib/dressEdit.ts'
 
 /** Generated files for this app only. Canvas keeps its own Generate folder. */
 export const GENERATE_DIR = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
   '../Generate',
+)
+
+/** One folder per Cosplay theme. */
+export const DRESS_DIR = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../Dresses',
 )
 
 const EXT_BY_MIME: Record<string, string> = {
@@ -51,6 +58,26 @@ async function ensureDir() {
 
 function fileName(tag: string | undefined, ext: string) {
   return `${stamp()}${tag ? `-${tag}` : ''}-${shortId()}.${ext}`
+}
+
+export function dressFolder(themeId: string): string {
+  const theme = COSPLAY_THEMES.find((item) => item.id === themeId)
+  if (!theme || /[\\/]|\.\./.test(theme.label)) throw new Error('Unknown theme')
+  return path.join(DRESS_DIR, theme.label)
+}
+
+export async function ensureDressFolders(): Promise<void> {
+  await Promise.all(COSPLAY_THEMES.map((theme) => mkdir(dressFolder(theme.id), { recursive: true })))
+}
+
+export async function saveDressImage(themeId: string, src: string): Promise<string> {
+  const data = parseDataUri(src)
+  if (!data) throw new Error('Unsupported image source')
+  const dir = dressFolder(themeId)
+  await mkdir(dir, { recursive: true })
+  const filePath = path.join(dir, fileName(undefined, EXT_BY_MIME[data.mime] ?? 'png'))
+  await writeFile(filePath, data.buffer)
+  return filePath
 }
 
 /**
@@ -168,4 +195,18 @@ export async function saveGeneratedAudio(
     console.error('[saveGeneratedAudio]', err)
     return null
   }
+}
+
+const isDressRun = String(process.argv[1] ?? '').includes('saveGenerated')
+if (isDressRun) {
+  const police = dressFolder('police')
+  if (!police.endsWith(`${path.sep}Dresses${path.sep}Police`)) throw new Error('dress folder')
+  let rejected = false
+  try {
+    dressFolder('../Generate')
+  } catch {
+    rejected = true
+  }
+  if (!rejected) throw new Error('dress folder rejected a bad theme')
+  console.log('saveGenerated ok')
 }

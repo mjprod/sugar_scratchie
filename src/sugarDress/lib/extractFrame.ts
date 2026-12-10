@@ -62,6 +62,18 @@ export function clampFrame(frame: Box, imgW: number, imgH: number): Box {
   return { x, y, width, height }
 }
 
+/** Keep a free crop inside the photo. The aspect may change. */
+export function clampFree(frame: Box, imgW: number, imgH: number): Box {
+  const width = Math.max(32, Math.min(frame.width, imgW))
+  const height = Math.max(32, Math.min(frame.height, imgH))
+  return {
+    x: Math.min(Math.max(0, frame.x), Math.max(0, imgW - width)),
+    y: Math.min(Math.max(0, frame.y), Math.max(0, imgH - height)),
+    width,
+    height,
+  }
+}
+
 export function loadImage(src: string): Promise<HTMLImageElement> {
   const img = new Image()
   img.src = src
@@ -88,6 +100,7 @@ export async function isOpaque(src: string): Promise<boolean> {
 export async function cropImage(
   src: string,
   frame: { x: number; y: number; w: number; h: number },
+  format: 'image/jpeg' | 'image/png' = 'image/jpeg',
 ): Promise<string> {
   const img = await loadImage(src)
   const canvas = document.createElement('canvas')
@@ -96,7 +109,7 @@ export async function cropImage(
   const ctx = canvas.getContext('2d')
   if (!ctx) throw new Error('Could not crop')
   ctx.drawImage(img, frame.x, frame.y, frame.w, frame.h, 0, 0, canvas.width, canvas.height)
-  return canvas.toDataURL('image/jpeg', 0.92)
+  return format === 'image/png' ? canvas.toDataURL('image/png') : canvas.toDataURL('image/jpeg', 0.92)
 }
 
 /** White plate so the model does not treat transparency as black. The cutout alpha is kept separately. */
@@ -126,6 +139,10 @@ if (argv?.[1]?.includes('extractFrame')) {
     throw new Error('clamp failed ' + JSON.stringify(shoved))
   }
   if (Math.abs(shoved.width / shoved.height - 0.5) > 0.002) throw new Error('clamp changed aspect')
+  const free = clampFree({ x: -10, y: 5, width: 900, height: 40 }, 1000, 500)
+  if (free.x !== 0 || free.y !== 5 || free.width !== 900 || free.height !== 40) {
+    throw new Error('free clamp ' + JSON.stringify(free))
+  }
   if (nearestAspect(9, 16) !== '9:16' || nearestAspect(1000, 1000) !== '1:1') {
     throw new Error('nearest aspect')
   }

@@ -47,6 +47,42 @@ export function resizeLocked(
   }
 }
 
+/** Opposite corner stays. Width and height move on their own. */
+export function resizeFree(start: Box, corner: Corner, dx: number, dy: number): Box {
+  const right = start.x + start.width
+  const bottom = start.y + start.height
+  let x = start.x
+  let y = start.y
+  let width = start.width
+  let height = start.height
+  if (corner === 'se') {
+    width += dx
+    height += dy
+  } else if (corner === 'nw') {
+    x += dx
+    y += dy
+    width = right - x
+    height = bottom - y
+  } else if (corner === 'ne') {
+    y += dy
+    width += dx
+    height = bottom - y
+  } else {
+    x += dx
+    width = right - x
+    height += dy
+  }
+  if (width < MIN_SIDE) {
+    if (corner === 'nw' || corner === 'sw') x -= MIN_SIDE - width
+    width = MIN_SIDE
+  }
+  if (height < MIN_SIDE) {
+    if (corner === 'nw' || corner === 'ne') y -= MIN_SIDE - height
+    height = MIN_SIDE
+  }
+  return { x, y, width, height }
+}
+
 const argv = (globalThis as { process?: { argv?: string[] } }).process?.argv
 const isDirectRun = argv?.[1]?.includes('resizeItem') ?? false
 
@@ -71,6 +107,10 @@ if (isDirectRun) {
   const nw = resizeLocked(start, 'nw', 0, 0)
   if (nw.x !== 10 || nw.y !== 20 || nw.width !== 100 || nw.height !== 200) {
     throw new Error('nw anchor ' + JSON.stringify(nw))
+  }
+  const freed = resizeFree(start, 'se', 40, 10)
+  if (freed.width !== 140 || freed.height !== 210 || freed.x !== 10 || freed.y !== 20) {
+    throw new Error('free resize ' + JSON.stringify(freed))
   }
   console.log('resizeLocked ok')
 }

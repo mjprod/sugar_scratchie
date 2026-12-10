@@ -21,7 +21,6 @@ export type ImageProvider =
   | 'gpt-image-2.5'
   | 'gpt-image-2'
   | 'flux-3-klein'
-  | 'flux-18'
 
 export const OPENAI_VIDEO_PROVIDERS: GenProvider[] = [
   'sora-2',
@@ -91,6 +90,12 @@ export type ProviderKeys = {
   firecrawl: string
   /** Hugging Face token for gated FLUX 3 Klein weights. */
   hfToken: string
+  /** Fal key for Kling Motion Control. Standard unless FAL_KEY_STANDARD is set. */
+  fal: string
+  falStandard: string
+  falPro: string
+  /** iCreat video API. Empty when unset. */
+  icreat: string
 }
 
 const OPENAI_VIDEO_SET = new Set<string>(OPENAI_VIDEO_PROVIDERS)
@@ -104,9 +109,8 @@ export function parseGenProvider(v: unknown): GenProvider {
   return 'grok'
 }
 
-/** Old image ids (grok, gpt, seedream) stay on the Klein path. Flux 18+ is its own local model. */
-export function parseImageProvider(v: unknown): ImageProvider {
-  if (v === 'flux-18') return 'flux-18'
+/** Old image ids, including the removed Flux 18+ id, stay on Klein. */
+export function parseImageProvider(_v: unknown): ImageProvider {
   return 'flux-3-klein'
 }
 
@@ -243,6 +247,10 @@ export function keysFromEnv(env: Record<string, string>): ProviderKeys {
     pixabay: env.PIXABAY_API_KEY || '',
     firecrawl: env.FIRECRAWL_API_KEY || '',
     hfToken: env.HF_TOKEN || env.HUGGING_FACE_HUB_TOKEN || '',
+    fal: env.FAL_KEY || env.FAL_KEY_STANDARD || '',
+    falStandard: env.FAL_KEY_STANDARD || env.FAL_KEY || '',
+    falPro: env.FAL_KEY_PRO || '',
+    icreat: env.ICREAT_API_KEY || '',
   }
 }
 
@@ -288,7 +296,7 @@ export function requireImageKey(
   provider: ImageProvider,
   keys: ProviderKeys,
 ): string | null {
-  if (provider === 'flux-3-klein' || provider === 'flux-18') return null
+  if (provider === 'flux-3-klein') return null
   if (provider === 'grok') {
     return keys.xai
       ? null

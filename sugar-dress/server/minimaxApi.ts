@@ -52,7 +52,7 @@ export async function minimaxGenerateVideo(
   keys: ProviderKeys,
   input: VideoInput,
 ): Promise<{ url: string; duration: number; model: string }> {
-  const duration = Math.min(15, Math.max(4, Math.round(input.duration || 6)))
+  const duration = Math.min(15, Math.max(4, Math.round(input.duration || 5)))
   const asked = input.aspect_ratio || ''
   const ratio = RATIOS.has(asked) ? asked : input.startImage ? 'adaptive' : '16:9'
   const content: Record<string, unknown>[] = [{ type: 'text', text: input.prompt }]

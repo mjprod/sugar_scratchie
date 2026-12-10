@@ -31,6 +31,12 @@ export type CanvasItem = {
   caption?: string
   /** Present on generated items; carries params for regeneration */
   genMeta?: GenMeta
+  /** Earlier pictures, oldest first. The first one is the image before any edit. */
+  prior?: string[]
+  /** Box sizes paired with `prior`, when a crop changed the frame. */
+  priorSize?: { width: number; height: number }[]
+  /** Extracted person. The item box stays clear so the canvas shows through. */
+  cutout?: boolean
   /** Gallery group this still belongs to, so a later edit stays in that group. */
   galleryKind?: 'bikini' | 'cosplay' | ''
   galleryTheme?: string

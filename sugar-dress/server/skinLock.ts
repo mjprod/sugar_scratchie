@@ -38,8 +38,23 @@ async function writeDataUri(file: string, src: string): Promise<void> {
   await writeFile(file, Buffer.from(m[2], 'base64'))
 }
 
+export type SkinLockMode = {
+  pose?: boolean
+  gray?: boolean
+  dress?: boolean
+  wear?: boolean
+}
+
 /** Match skin brightness in the result to the source person. Clothes are left alone. */
-export async function lockReferenceSkin(generated: string, reference: string): Promise<string> {
+export async function lockReferenceSkin(
+  generated: string,
+  reference: string,
+  mode: SkinLockMode = {},
+): Promise<string> {
+  const pose = mode.pose === true
+  const gray = mode.gray === true
+  const dress = mode.dress === true
+  const wear = mode.wear === true
   const python = pythonBin()
   if (!existsSync(python) || !existsSync(SCRIPT)) {
     throw new Error('本機 skin lock 還沒裝好')
@@ -51,7 +66,7 @@ export async function lockReferenceSkin(generated: string, reference: string): P
   try {
     await writeDataUri(srcFile, generated)
     await writeDataUri(refFile, reference)
-    await run(python, [SCRIPT, srcFile, refFile, outFile], dir)
+    await run(python, [SCRIPT, srcFile, refFile, outFile, ...(pose ? ['--pose'] : []), ...(gray ? ['--gray'] : []), ...(dress ? ['--dress'] : []), ...(wear ? ['--wear'] : [])], dir)
     if (!existsSync(outFile)) throw new Error('膚色對應沒寫出圖片')
     const buf = await readFile(outFile)
     return `data:image/png;base64,${buf.toString('base64')}`

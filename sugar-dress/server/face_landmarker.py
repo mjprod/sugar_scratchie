@@ -46,15 +46,28 @@ def landmarker():
     return mp, vision.FaceLandmarker.create_from_options(options)
 
 
-def detect(path: str) -> list[list[float]]:
+def read_face(path: str) -> dict:
     mp, detector = landmarker()
     image = mp.Image.create_from_file(path)
     result = detector.detect(image)
     if not result.face_landmarks:
-        return []
+        return {"points": [], "eyes": []}
     lm = result.face_landmarks[0]
     w, h = image.width, image.height
-    return [[round(lm[i].x * w, 2), round(lm[i].y * h, 2)] for i in oval_order()]
+
+    def pt(i: int) -> list[float]:
+        return [round(lm[i].x * w, 2), round(lm[i].y * h, 2)]
+
+    # 33 and 263 are the outer eye corners. 1 is the nose tip.
+    return {
+        "points": [pt(i) for i in oval_order()],
+        "eyes": [pt(33), pt(263)],
+        "nose": pt(1),
+    }
+
+
+def detect(path: str) -> list[list[float]]:
+    return read_face(path)["points"]
 
 
 def self_check() -> None:
@@ -76,7 +89,7 @@ def main() -> None:
         return
     if len(sys.argv) != 2:
         raise SystemExit("usage: face_landmarker.py image | --self-check")
-    print(json.dumps({"points": detect(sys.argv[1])}), flush=True)
+    print(json.dumps(read_face(sys.argv[1])), flush=True)
 
 
 if __name__ == "__main__":

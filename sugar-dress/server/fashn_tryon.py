@@ -19,17 +19,14 @@ PHOTOS = ("model", "flat-lay")
 
 
 def sample_settings(steps: int) -> dict:
-    """Mask the old outfit so the garment photo fills it, and use the quality step count.
+    """Keep the person photo intact. Masking the torso fills that hole from the clothes photo, face included.
 
-    guidance stays at the official 1.5. Raising it also clamps the person
-    photo and saturates color. ponytail: a much longer garment can still be
-    limited by the original clothing outline. Upgrade path is segmentation-free
-    plus a garment-only composite.
+    guidance stays at the official 1.5. Raising it clamps the person photo and saturates color.
     """
     return {
         "num_timesteps": steps,
         "guidance_scale": 1.5,
-        "segmentation_free": False,
+        "segmentation_free": True,
     }
 
 
@@ -60,7 +57,7 @@ def main() -> None:
         checked("tops", "model")
         checked("one-pieces", "flat-lay")
         settings = sample_settings(50)
-        if settings["segmentation_free"] or settings["guidance_scale"] != 1.5 or settings["num_timesteps"] != 50:
+        if not settings["segmentation_free"] or settings["guidance_scale"] != 1.5 or settings["num_timesteps"] != 50:
             raise SystemExit(f"sample settings drifted: {settings}")
         try:
             checked("hat", "model")

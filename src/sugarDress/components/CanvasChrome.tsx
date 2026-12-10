@@ -7,8 +7,17 @@ import {
   MagnifyingGlassMinus,
   MagnifyingGlassPlus,
   ArrowsOut,
+  Mountains,
 } from '@phosphor-icons/react'
 import { hrefWithModel } from '../../shared/currentModel'
+import { COSPLAY_THEMES } from '../lib/dressEdit'
+import { themeBackgroundPrompt } from '../lib/backgroundPrompt'
+import {
+  loadBackgroundRandomSeed,
+  loadBackgroundSeed,
+  saveBackgroundRandomSeed,
+  saveBackgroundSeed,
+} from '../lib/backgroundModels'
 import type { InteractionMode } from '../types'
 import { IMAGE_MODES, type ImageMode } from '../lib/promptRefs'
 import type { ImageProvider } from '../lib/genProvider'
@@ -55,6 +64,7 @@ type Props = {
   imageProvider: ImageProvider
   onImageProviderChange: (provider: ImageProvider) => void
   genBusy: boolean
+  onBackground: (prompt: string, seed?: number) => void
   modelId: string
   modelLabel: string
   modelAvatar: string | null
@@ -84,6 +94,7 @@ export function CanvasChrome({
   imageProvider,
   onImageProviderChange,
   genBusy,
+  onBackground,
   modelId,
   modelLabel,
   modelAvatar,
@@ -97,6 +108,11 @@ export function CanvasChrome({
   const startedAt = useRef<number | null>(null)
   const finishedMs = useRef<number | null>(null)
   const [assetOpen, setAssetOpen] = useState(false)
+  const [bgOpen, setBgOpen] = useState(false)
+  const [bgRandomSeed, setBgRandomSeed] = useState(() => loadBackgroundRandomSeed())
+  const [bgSeed, setBgSeed] = useState(() => loadBackgroundSeed() ?? 42)
+  const bgPopRef = useRef<HTMLDivElement>(null)
+  const bgToggleRef = useRef<HTMLButtonElement>(null)
   const [pickPurpose, setPickPurpose] = useState<string | undefined>()
   const popRef = useRef<HTMLDivElement>(null)
   const toggleRef = useRef<HTMLButtonElement>(null)
@@ -159,6 +175,24 @@ export function CanvasChrome({
       window.removeEventListener('keydown', onKey)
     }
   }, [assetOpen])
+
+  useEffect(() => {
+    if (!bgOpen) return
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as Node
+      if (bgPopRef.current?.contains(t) || bgToggleRef.current?.contains(t)) return
+      setBgOpen(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setBgOpen(false)
+    }
+    window.addEventListener('pointerdown', onDown, true)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('pointerdown', onDown, true)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [bgOpen])
 
   return (
     <>
@@ -255,6 +289,77 @@ export function CanvasChrome({
             >
               <ImageSquare size={18} weight="duotone" />
             </button>
+          </div>
+          <div className="bg-chrome-wrap">
+            <button
+              ref={bgToggleRef}
+              type="button"
+              className={bgOpen ? 'tool-btn active' : 'tool-btn'}
+              onClick={() => setBgOpen((open) => !open)}
+              title="Background"
+              aria-expanded={bgOpen}
+              aria-haspopup="dialog"
+            >
+              <Mountains size={18} weight="duotone" />
+            </button>
+            {bgOpen && (
+              <div
+                ref={bgPopRef}
+                className="bg-theme-pop"
+                role="dialog"
+                aria-label="Background"
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                <div className="bg-seed-row">
+                  <p>Seed</p>
+                  <label className="bg-seed-check">
+                    <input
+                      type="checkbox"
+                      checked={bgRandomSeed}
+                      onChange={(e) => {
+                        const random = e.target.checked
+                        setBgRandomSeed(random)
+                        saveBackgroundRandomSeed(random)
+                      }}
+                    />
+                    Random seed
+                  </label>
+                  {!bgRandomSeed && (
+                    <input
+                      type="number"
+                      className="bg-seed-input"
+                      value={bgSeed}
+                      onChange={(e) => {
+                        const n = Number(e.target.value)
+                        if (!Number.isFinite(n)) return
+                        const seed = Math.trunc(n)
+                        setBgSeed(seed)
+                        saveBackgroundSeed(seed)
+                      }}
+                    />
+                  )}
+                </div>
+                <p className="bg-aspect-note">Output 9:16 portrait</p>
+                <p>Theme</p>
+                <div role="group" aria-label="Theme">
+                  {COSPLAY_THEMES.map((theme) => (
+                    <button
+                      key={theme.id}
+                      type="button"
+                      disabled={!themeBackgroundPrompt(theme.id)}
+                      onClick={() => {
+                        const prompt = themeBackgroundPrompt(theme.id)
+                        if (!prompt) return
+                        setBgOpen(false)
+                        onBackground(prompt, bgRandomSeed ? undefined : bgSeed)
+                      }}
+                    >
+                      {theme.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
           <button
             type="button"
