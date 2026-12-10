@@ -8,10 +8,13 @@ Stop:
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
+import os
 import tempfile
 import time
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -19,6 +22,7 @@ import mlx.core as mx
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from PIL import Image
+from starlette.concurrency import run_in_threadpool
 
 MODEL_ID = "mlx-community/Qwen3-VL-8B-Instruct-8bit"
 HOST = "127.0.0.1"
@@ -57,7 +61,21 @@ Do not invent hidden or unobservable details.
 
 Output only the final clothing prompt."""
 
-STATE: dict = {"model": None, "processor": None, "config": None, "cache": {}}
+CACHE_MAX = 64
+MAX_UPLOAD_BYTES = 15 * 1024 * 1024
+GEN_LOCK = asyncio.Lock()
+
+
+class LruCache(OrderedDict):
+    def set(self, key: str, value: dict) -> None:
+        if key in self:
+            del self[key]
+        self[key] = value
+        while len(self) > CACHE_MAX:
+            self.popitem(last=False)
+
+
+STATE: dict = {"model": None, "processor": None, "config": None, "cache": LruCache()}
 
 
 def fit_long_edge(image: Image.Image, long_edge: int) -> Image.Image:
@@ -164,9 +182,13 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan)
+_cors = os.environ.get(
+    "CLOTHING_PROMPT_CORS",
+    "https://127.0.0.1:5080,https://localhost:5080,http://127.0.0.1:5180,http://localhost:5180",
+)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://127.0.0.1:5180", "http://localhost:5180"],
+    allow_origins=[origin.strip() for origin in _cors.split(",") if origin.strip()],
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
@@ -197,6 +219,8 @@ async def clothing_to_prompt(
     raw = await file.read()
     if not raw:
         raise HTTPException(400, "An image is required")
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, "Image is too large")
     key = hashlib.sha256(raw).hexdigest() + ":" + detail
     if fresh != "1":
         cached = STATE["cache"].get(key)
@@ -208,7 +232,8 @@ async def clothing_to_prompt(
     except ValueError as err:
         raise HTTPException(400, str(err)) from err
     prep_ms = round((time.perf_counter() - prep) * 1000, 1)
-    result = describe(image, 0.6 if fresh == "1" else TEMPERATURE)
+    async with GEN_LOCK:
+        result = await run_in_threadpool(describe, image, 0.6 if fresh == "1" else TEMPERATURE)
     result["preprocess_ms"] = prep_ms
     body = {
         "prompt": result["prompt"],
@@ -223,7 +248,7 @@ async def clothing_to_prompt(
         "peak_memory_gb": result["peak_memory_gb"],
         "cached": False,
     }
-    STATE["cache"][key] = {k: v for k, v in body.items() if k != "processing_time_ms"}
+    STATE["cache"].set(key, {k: v for k, v in body.items() if k != "processing_time_ms"})
     return body
 
 

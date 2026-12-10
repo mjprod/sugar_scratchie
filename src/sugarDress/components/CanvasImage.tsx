@@ -604,11 +604,14 @@ export function CanvasImage({
         }
       }
       last = meta.mediaTime
-      if (!reverseRef.current && video.videoWidth > 0) {
+      const cachePlayback =
+        reverseRef.current || framePartnerId != null || showHandles
+      if (cachePlayback && video.videoWidth > 0 && samples.length >= 6) {
         const fps = fpsRef.current || 24
         const index = Math.max(0, Math.round(meta.mediaTime * fps))
-        if (!frames[index]) {
-          const w = 480
+        const cached = frames.filter(Boolean).length
+        if (!frames[index] && cached < 120) {
+          const w = 240
           const h = Math.max(1, Math.round((w * video.videoHeight) / video.videoWidth))
           try {
             if (scratch.width !== w || scratch.height !== h) {
@@ -633,7 +636,7 @@ export function CanvasImage({
       for (const frame of frames) frame?.close()
       frames.length = 0
     }
-  }, [item.id, item.kind, item.src, FRAME_GRAB])
+  }, [framePartnerId, item.id, item.kind, item.src, showHandles, FRAME_GRAB])
 
   useEffect(() => {
     const video = videoRef.current
@@ -814,11 +817,14 @@ export function CanvasImage({
       body.append('file', blob, 'clothes.png')
       body.append('detail', 'high')
       if (fresh) body.append('fresh', '1')
-      const res = await fetch('http://127.0.0.1:5191/api/clothing-to-prompt', {
-        method: 'POST',
-        body,
-      })
-      const data = (await res.json()) as { prompt?: string; error?: string; detail?: string }
+      const res = await dressFetch('/clothing-prompt', { method: 'POST', body })
+      const text = await res.text()
+      let data: { prompt?: string; error?: string; detail?: string }
+      try {
+        data = text ? (JSON.parse(text) as { prompt?: string; error?: string; detail?: string }) : {}
+      } catch {
+        throw new Error(text.slice(0, 200) || 'Prompt generate failed')
+      }
       if (!res.ok || !data.prompt) {
         const message = typeof data.detail === 'string' ? data.detail : data.error
         throw new Error(message || 'Prompt generate failed')
@@ -826,11 +832,7 @@ export function CanvasImage({
       setPromptText(data.prompt)
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Prompt generate failed'
-      setActError(
-        message === 'Failed to fetch'
-          ? 'Clothing prompt engine is not running on 127.0.0.1:5191.'
-          : message,
-      )
+      setActError(message)
     } finally {
       setPromptBusy(false)
     }
