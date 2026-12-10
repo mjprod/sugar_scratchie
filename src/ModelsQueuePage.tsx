@@ -3,6 +3,7 @@ import { Box, Button, Callout, Container, Flex, Heading, Text } from "@radix-ui/
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { pickQueueSeason } from "./modelQueue";
 import { SeasonRosterPanel } from "./SeasonRoster";
+import { fetchModels, uploadModelMainPicture } from "./shared/models";
 import {
   addSeasonInfluencer,
   fetchSeasonRoster,
@@ -29,6 +30,7 @@ export function ModelsQueuePage() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [mainPictures, setMainPictures] = useState<Record<string, string>>({});
   const rosterTicket = useRef(0);
 
   const customSeasons = sessions.filter((session) => !session.is_default);
@@ -54,9 +56,12 @@ export function ModelsQueuePage() {
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    fetchThemeSessions()
-      .then(async (nextSessions) => {
+    Promise.all([fetchThemeSessions(), fetchModels()])
+      .then(async ([nextSessions, models]) => {
         if (cancelled) return;
+        setMainPictures(
+          Object.fromEntries(models.map((model) => [model.id, model.mainPictureUrl?.trim() || ""])),
+        );
         setSessions(nextSessions);
         const nextId = pickQueueSeason(nextSessions, requestedSeason());
         setSeasonId(nextId);
@@ -204,16 +209,23 @@ export function ModelsQueuePage() {
                   available={available}
                   busy={busy}
                   canRemove={false}
+                  queueOnly
+                  mainPictures={mainPictures}
+                  onUploadMainPicture={async (modelId, file) => {
+                    const updated = await uploadModelMainPicture(modelId, file);
+                    setMainPictures((current) => ({
+                      ...current,
+                      [modelId]: updated.mainPictureUrl?.trim() || "",
+                    }));
+                  }}
                   onAdd={(modelId, email) =>
                     void run(async () => {
                       applyRoster(season.id, await addSeasonInfluencer(season.id, modelId, email));
                     })
                   }
-                  onSend={(inviteId, email) =>
-                    void run(async () => {
-                      applyRoster(season.id, await sendSeasonInfluencer(season.id, inviteId, email));
-                    })
-                  }
+                  onSend={async (inviteId, email) => {
+                    applyRoster(season.id, await sendSeasonInfluencer(season.id, inviteId, email));
+                  }}
                 />
               ) : rosterFailed ? null : (
                 <Text color="gray" size="2">

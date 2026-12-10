@@ -645,6 +645,7 @@ export function SessionsPage() {
                         invites={invites}
                         available={available}
                         busy={busy}
+                        showFlows={false}
                         onAdd={(modelId, email) =>
                           run(async () => {
                             const seasonId = selected.id;
@@ -659,13 +660,11 @@ export function SessionsPage() {
                             applySeasonRoster(seasonId, roster);
                           })
                         }
-                        onSend={(inviteId, email) =>
-                          run(async () => {
-                            const seasonId = selected.id;
-                            const roster = await sendSeasonInfluencer(seasonId, inviteId, email);
-                            applySeasonRoster(seasonId, roster);
-                          })
-                        }
+                        onSend={async (inviteId, email) => {
+                          const seasonId = selected.id;
+                          const roster = await sendSeasonInfluencer(seasonId, inviteId, email);
+                          applySeasonRoster(seasonId, roster);
+                        }}
                       />
                     )}
                   </Box>

@@ -8,7 +8,7 @@ import {
   SYMBOL_POINT_COUNT,
 } from "../../meshGeometry";
 import { api } from "../../shared/api";
-import { writeCurrentModelId } from "../../shared/currentModel";
+import { readMainPictureRequest, writeCurrentModelId } from "../../shared/currentModel";
 import {
   fetchModels,
   createMotionCardDraft,
@@ -251,6 +251,12 @@ export function LiteFlowPage() {
     const path = modelMainPictureWorkspacePath(model);
     // The first girl only fills blanks, so a loaded draft keeps its own photo.
     // Switching girls must drop the previous girl's auto-filled photo and face.
+    // A queue link puts the main picture on her photo and leaves the face empty.
+    if (readMainPictureRequest() && path) {
+      setImage(path);
+      setFace((current) => (current.trim() === path ? "" : current));
+      return;
+    }
     if (previousGirl) {
       setImage(path);
       setFace(path);

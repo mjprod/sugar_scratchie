@@ -18,8 +18,17 @@ from backend.mail.messages import reset_password_content, season_invite_content,
 
 logger = logging.getLogger("sugar.mail")
 
+
+class MailNotDelivered(Exception):
+    """The invite was not delivered, with a reason safe to show the operator."""
+
+    def __init__(self, detail: str) -> None:
+        self.detail = detail
+        super().__init__(detail)
+
 __all__ = [
     "ConsoleMailer",
+    "MailNotDelivered",
     "Mailer",
     "OutboundMessage",
     "RecordingMailer",
@@ -65,15 +74,30 @@ def send_season_invite_email(
         season_label=season_label,
         token=token,
     )
-    try:
-        (mailer or get_mailer()).send(
+    active = mailer or get_mailer()
+    # ConsoleMailer only prints the invite. That is not delivery.
+    if isinstance(active, ConsoleMailer):
+        active.send(
             to=to,
             subject=content.subject,
             html=content.html,
             text=content.text,
         )
-    except Exception:
+        logger.warning("season invite logged only; no mail provider is configured to=%s", to)
+        return False
+    try:
+        active.send(
+            to=to,
+            subject=content.subject,
+            html=content.html,
+            text=content.text,
+        )
+    except Exception as exc:
         logger.exception("Failed to send season invite to %s", to)
+        if type(exc).__name__ == "NoCredentialsError":
+            raise MailNotDelivered(
+                "AWS credentials are missing, so SES could not send the invite."
+            ) from exc
         return False
     return True
 

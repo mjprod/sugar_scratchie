@@ -25,6 +25,11 @@ export function writeCurrentModelId(id: string) {
   }
 }
 
+/** Queue flow links set this so Run, Lite, LeoUI, and Dress start from the main picture. */
+export function readMainPictureRequest(search = window.location.search): boolean {
+  return new URLSearchParams(search).get("picture") === "main";
+}
+
 export function hrefWithModel(path: string, modelId: string, extra?: Record<string, string>): string {
   const params = new URLSearchParams();
   const girl = modelId.trim();
