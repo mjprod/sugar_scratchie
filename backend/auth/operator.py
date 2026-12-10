@@ -125,6 +125,9 @@ def needs_operator(scope: Scope) -> bool:
         return False
     if path.startswith("/api/jobs"):
         return True
+    # API docs expose the whole schema. GET /api/* is otherwise public, so gate them explicitly.
+    if path in ("/api/docs", "/api/docs/oauth2-redirect", "/api/redoc", "/api/openapi.json"):
+        return True
     # Invite rows include influencer emails. The public reply link is a different path.
     if path.startswith("/api/theme-sessions/") and path.endswith("/invites"):
         return True
