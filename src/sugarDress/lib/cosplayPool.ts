@@ -4,7 +4,7 @@ export type PoolLook = { costume: string; reference?: string }
 
 const DB = 'sugar-dress-outfits'
 const STORE = 'cosplay-pool'
-const DB_VERSION = 1
+const DB_VERSION = 2
 const usedPool = new Map<string, Set<string>>()
 const usedBikini: Record<BikiniKind, Set<string>> = {
   bikini: new Set<string>(),
@@ -27,9 +27,14 @@ function outfitCostume(themeId: string, label: string): string {
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(DB, DB_VERSION)
-    req.onupgradeneeded = () => {
+    req.onupgradeneeded = (event) => {
       const db = req.result
-      if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: 'id' })
+      const store = db.objectStoreNames.contains(STORE)
+        ? req.transaction!.objectStore(STORE)
+        : db.createObjectStore(STORE, { keyPath: 'id' })
+      if (event.oldVersion < 2 && !store.indexNames.contains('themeId')) {
+        store.createIndex('themeId', 'themeId', { unique: false })
+      }
     }
     req.onsuccess = () => {
       const db = req.result
@@ -40,11 +45,16 @@ function openDb(): Promise<IDBDatabase> {
   })
 }
 
-function readAll(db: IDBDatabase): Promise<Row[]> {
+function readTheme(db: IDBDatabase, themeId: string): Promise<Row[]> {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE, 'readonly')
-    const req = tx.objectStore(STORE).getAll()
-    req.onsuccess = () => resolve((req.result as Row[]) ?? [])
+    const store = tx.objectStore(STORE)
+    const useIndex = store.indexNames.contains('themeId')
+    const req = useIndex ? store.index('themeId').getAll(themeId) : store.getAll()
+    req.onsuccess = () => {
+      const rows = (req.result as Row[]) ?? []
+      resolve(useIndex ? rows : rows.filter((row) => row.themeId === themeId))
+    }
     req.onerror = () => reject(req.error ?? new Error('Could not read the outfit pool'))
   })
 }
@@ -53,8 +63,8 @@ function readAll(db: IDBDatabase): Promise<Row[]> {
 export async function outfitsFor(themeId: string): Promise<string[]> {
   const db = await openDb()
   try {
-    const rows = await readAll(db)
-    return rows.filter((row) => row.themeId === themeId).map((row) => row.src)
+    const rows = await readTheme(db, themeId)
+    return rows.map((row) => row.src)
   } finally {
     db.close()
   }
@@ -63,8 +73,8 @@ export async function outfitsFor(themeId: string): Promise<string[]> {
 export async function addOutfit(themeId: string, src: string): Promise<void> {
   const db = await openDb()
   try {
-    const rows = await readAll(db)
-    if (rows.some((row) => row.themeId === themeId && row.src === src)) return
+    const rows = await readTheme(db, themeId)
+    if (rows.some((row) => row.src === src)) return
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE, 'readwrite')
       tx.objectStore(STORE).add({ id: crypto.randomUUID(), themeId, src })
