@@ -72,6 +72,7 @@ export function Liquify({ src, under, onCancel, onApply }: Props) {
   const featherRef = useRef(0.35)
   const presentRef = useRef<(x0: number, y0: number, x1: number, y1: number) => void>(() => {})
   const [ready, setReady] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [steps, setSteps] = useState(0)
   const [applying, setApplying] = useState(false)
   const [size, setSize] = useState(0.14)
@@ -196,7 +197,8 @@ export function Liquify({ src, under, onCancel, onApply }: Props) {
         img.onerror = () => reject(new Error('Could not read the image'))
         img.src = url
       })
-    void Promise.all([load(src), under ? load(under) : Promise.resolve(null)]).then(([top, back]) => {
+    void Promise.all([load(src), under ? load(under) : Promise.resolve(null)])
+      .then(([top, back]) => {
       if (dead) return
       const frame = back ?? top
       const size = workSize(frame.naturalWidth, frame.naturalHeight)
@@ -242,7 +244,11 @@ export function Liquify({ src, under, onCancel, onApply }: Props) {
       setReady(true)
       layout()
       if (back) presentRef.current(0, 0, size.w - 1, size.h - 1)
-    })
+      })
+      .catch((err: unknown) => {
+        if (dead) return
+        setLoadError(err instanceof Error ? err.message : 'Could not read the image')
+      })
     const stage = stageRef.current
     const onWheel = (event: WheelEvent) => {
       const canvas = canvasRef.current
@@ -655,6 +661,11 @@ export function Liquify({ src, under, onCancel, onApply }: Props) {
               : 'Drag to push the photo. Lock Pen draws a curve. Eraser lays pink underneath, and Liquify covers that pink. Restore paints it back. Spread rubs a color open and drags that color along the stroke. Paint samples a screen color, then draws it. Paint Eraser rubs that color off. Scroll to zoom. Drag the bottom-right corner to resize.'}
           </p>
         </header>
+        {loadError ? (
+          <p className="extract-error" role="alert">
+            {loadError}
+          </p>
+        ) : null}
         <div
           ref={stageRef}
           className="extract-stage"
