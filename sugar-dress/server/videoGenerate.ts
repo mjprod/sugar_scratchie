@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { runCmd } from './runCmd.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
@@ -414,7 +414,14 @@ export async function handleGenerateVideo(
         console.error('[trimHoldTail]', err)
       }
     }
-    if (resolution === '720p') videoBuffer = await scaleTo720p(videoBuffer)
+    if (resolution === '720p') {
+      try {
+        videoBuffer = await scaleTo720p(videoBuffer)
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        process.stderr.write(`[scaleTo720p] failed, keeping original: ${message}\n`)
+      }
+    }
     const modeLabel = startImage ? 'image-to-video' : 'text-to-video'
     const savedPath = await saveGeneratedVideo(videoBuffer, { mode: modeLabel })
 
@@ -461,24 +468,6 @@ function videoBytes(uri: string): Buffer {
   const match = /^data:[^;,]+;base64,([\s\S]*)$/.exec(uri)
   if (!match) throw new Error('A video is required')
   return Buffer.from(match[1], 'base64')
-}
-
-function runCmd(cmd: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] })
-    const out: Buffer[] = []
-    const err: Buffer[] = []
-    child.stdout.on('data', (chunk) => out.push(Buffer.from(chunk)))
-    child.stderr.on('data', (chunk) => err.push(Buffer.from(chunk)))
-    child.on('error', reject)
-    child.on('close', (code) =>
-      resolve({
-        code: code ?? 1,
-        stdout: Buffer.concat(out).toString('utf8'),
-        stderr: Buffer.concat(err).toString('utf8'),
-      }),
-    )
-  })
 }
 
 const FACE_PYTHON = join(homedir(), '.local/share/sugar-dress-face/bin/python')
@@ -530,7 +519,14 @@ async function editCostumeOnly(source: Buffer, prompt: string, apiKey: string): 
     await writeFile(sourcePath, source)
     await writeFile(join(dir, 'costume.png'), costume)
     const facts = await mp4Facts(source)
-    const pulled = await runCmd('ffmpeg', ['-y', '-i', sourcePath, join(srcDir, '%04d.png')])
+    const pulled = await runCmd('ffmpeg', [
+      '-y',
+      '-i',
+      sourcePath,
+      '-vf',
+      'scale=720:-2:flags=lanczos',
+      join(srcDir, '%04d.png'),
+    ])
     if (pulled.code !== 0) throw new Error('Could not read the video frames')
     const fitted = await runCmd(FACE_PYTHON, [FIT_COSTUME, join(dir, 'costume.png'), srcDir, outDir])
     if (fitted.code !== 0 || !fitted.stdout.includes('fit_costume')) {
