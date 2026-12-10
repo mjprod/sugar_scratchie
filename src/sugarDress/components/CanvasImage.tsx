@@ -842,50 +842,65 @@ export function CanvasImage({
   }
 
   const runPose = () => {
-    if (!onPoseImage) return
+    if (!onPoseImage || actBusy) return
     setActError(null)
-    void onPoseImage(item.src).catch((err: unknown) => {
-      setActError(err instanceof Error ? err.message : 'Pose failed')
-    })
+    setActBusy(true)
+    void onPoseImage(item.src)
+      .catch((err: unknown) => {
+        setActError(err instanceof Error ? err.message : 'Pose failed')
+      })
+      .finally(() => setActBusy(false))
   }
 
   const runAutoBikini = () => {
-    if (!onAutoBikini) return
+    if (!onAutoBikini || bikiniBusy) return
     setActError(null)
-    void onAutoBikini(item.src, bikiniCount, bikiniKind, bikiniCount === 1 ? bikiniColor : undefined).catch((err: unknown) => {
-      setActError(err instanceof Error ? err.message : 'Auto bikini failed')
-    })
+    setBikiniBusy(true)
+    void onAutoBikini(item.src, bikiniCount, bikiniKind, bikiniCount === 1 ? bikiniColor : undefined)
+      .catch((err: unknown) => {
+        setActError(err instanceof Error ? err.message : 'Auto bikini failed')
+      })
+      .finally(() => setBikiniBusy(false))
   }
 
   const runCosplay = (count: 1 | 2 | 3) => {
     const run = item.kind === 'video' ? onVideoCosplay : onCosplay
-    if (!run || !cosplayTheme) return
+    if (!run || !cosplayTheme || cosplayBusy) return
     setActError(null)
+    setCosplayBusy(true)
     const job =
       item.kind === 'video'
         ? onVideoCosplay!(item.src, cosplayTheme, count, neonOn, videoGrok)
         : onCosplay!(item.src, cosplayTheme, count, neonOn)
-    void job.catch((err: unknown) => {
-      setActError(err instanceof Error ? err.message : 'Cosplay failed')
-    })
+    void job
+      .catch((err: unknown) => {
+        setActError(err instanceof Error ? err.message : 'Cosplay failed')
+      })
+      .finally(() => setCosplayBusy(false))
   }
 
   const runPackage = () => {
-    if (!onCosplay || item.kind === 'video') return
+    if (!onCosplay || item.kind === 'video' || cosplayBusy) return
     setActError(null)
-    void onCosplay(item.src, 'package', 1, false).catch((err: unknown) => {
-      setActError(err instanceof Error ? err.message : 'Cosplay failed')
-    })
+    setCosplayBusy(true)
+    void onCosplay(item.src, 'package', 1, false)
+      .catch((err: unknown) => {
+        setActError(err instanceof Error ? err.message : 'Cosplay failed')
+      })
+      .finally(() => setCosplayBusy(false))
   }
 
   const runDress = async () => {
     const text = line.trim()
-    if (!text || !onDressImage) return
+    if (!text || !onDressImage || actBusy) return
     setActError(null)
+    setActBusy(true)
     try {
       await onDressImage(item.src, null, text)
     } catch (err) {
       setActError(err instanceof Error ? err.message : 'Failed')
+    } finally {
+      setActBusy(false)
     }
   }
 
@@ -1168,11 +1183,14 @@ export function CanvasImage({
                 onClick={(e) => {
                   e.stopPropagation()
                   const text = motionPrompt.trim()
-                  if (!text) return
+                  if (!text || motionBusy) return
                   setMotionError(null)
-                  void onMakeMotion(item.id, text, motionSeconds, motionEngine).catch((err: unknown) => {
-                    setMotionError(err instanceof Error ? err.message : 'Motion failed')
-                  })
+                  setMotionBusy(true)
+                  void onMakeMotion(item.id, text, motionSeconds, motionEngine)
+                    .catch((err: unknown) => {
+                      setMotionError(err instanceof Error ? err.message : 'Motion failed')
+                    })
+                    .finally(() => setMotionBusy(false))
                 }}
               >
                 {motionBusy ? 'Making…' : 'Confirm'}
@@ -1369,10 +1387,13 @@ export function CanvasImage({
                 onClick={(e) => {
                   e.stopPropagation()
                   const text = editPrompt.trim()
-                  if (!text || !onVideoPrompt) return
-                  void onVideoPrompt(item.src, text, editEngine).catch((err: unknown) => {
-                    setActError(err instanceof Error ? err.message : 'Prompt failed')
-                  })
+                  if (!text || !onVideoPrompt || editBusy) return
+                  setEditBusy(true)
+                  void onVideoPrompt(item.src, text, editEngine)
+                    .catch((err: unknown) => {
+                      setActError(err instanceof Error ? err.message : 'Prompt failed')
+                    })
+                    .finally(() => setEditBusy(false))
                 }}
               >
                 {editBusy ? 'Editing…' : 'Confirm'}
