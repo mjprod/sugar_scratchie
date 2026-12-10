@@ -554,11 +554,14 @@ export function CanvasImage({
     }
     setTrimError(null)
     stopReverse()
+    if (keep == null) {
+      if (partnerKeep == null) setTrimError('Cannot go under 5 seconds')
+      return
+    }
     if (notify && framePartnerId) {
       notifyPlayback(framePartnerId, 'pause')
       notifyTrim(framePartnerId)
     }
-    if (keep == null) return
     trimGuard.current = true
     setTrimBusy(true)
     void toDataUri(item.src)
