@@ -200,11 +200,18 @@ const WAN_COSTUME_SENTENCE =
   /costume:|no hat|no gloves|no belt|neckline closes|top of this costume|collar is closed|stay covered|thigh-high|micro-mini|badge|epaulette|apron|necktie|neon/i
 
 function wanPrompt(prompt: string): string {
-  const kept = prompt
+  const sentences = prompt
     .split(/\n+|(?<=[.!?])\s+/)
     .map((sentence) => sentence.trim())
-    .filter((sentence) => sentence && !WAN_EDIT_SENTENCE.test(sentence) && WAN_COSTUME_SENTENCE.test(sentence))
-  return kept.join(' ').replace(/\s+/g, ' ').trim()
+    .filter(Boolean)
+  const kept = sentences.filter(
+    (sentence) => !WAN_EDIT_SENTENCE.test(sentence) && WAN_COSTUME_SENTENCE.test(sentence),
+  )
+  const body = (kept.length ? kept : sentences.filter((sentence) => !WAN_EDIT_SENTENCE.test(sentence)))
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return body || prompt.replace(/\s+/g, ' ').trim()
 }
 
 /** Concrete duration and ratio are what icreat can price. The posted text must not read as an in-place edit. */
@@ -463,7 +470,14 @@ async function icreatQueuedVideo(key: string, model: string, body: unknown): Pro
       if (!url) throw new Error('Seedance 2.5 Spicy returned no video')
       return url
     }
-    if (data?.status === 'FAILED') throw new Error(icreatMessage(data, poll.status))
+    if (
+      data?.status === 'FAILED' ||
+      data?.status === 'CANCELLED' ||
+      data?.status === 'CANCELED' ||
+      data?.status === 'EXPIRED'
+    ) {
+      throw new Error(icreatMessage(data, poll.status))
+    }
   }
   throw new Error('Seedance 2.5 Spicy timed out')
 }
