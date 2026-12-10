@@ -24,6 +24,27 @@ function writeMeshIndex() {
   writeFileSync(meshIndexFile, JSON.stringify({ files: getMeshJsonFiles() }, null, 2));
 }
 
+const apiProxyTarget = "http://127.0.0.1:8090";
+
+function apiProxy() {
+  return {
+    // Dress calls are authorized on FastAPI, then proxied back to the Vite handlers.
+    // Keep the browser Host so a public tunnel still requires DRESS_API_TOKEN.
+    "/api/dress-api": {
+      target: apiProxyTarget,
+      changeOrigin: false,
+      timeout: 3_600_000,
+      proxyTimeout: 3_600_000,
+    },
+    "/api": {
+      target: apiProxyTarget,
+      changeOrigin: false,
+      // Operator auth is cookie-based (login at /dashboard/login).
+      // Do not inject X-Dashboard-Token here — that bypassed the login UI.
+    },
+  };
+}
+
 export default defineConfig(({ mode: _mode }) => {
   return {
   resolve: {
@@ -33,7 +54,7 @@ export default defineConfig(({ mode: _mode }) => {
     dedupe: ["react", "react-dom"],
   },
   plugins: [
-    // Dress /dress-api/* middleware must register before the FastAPI /api proxy.
+    // Dress /dress-api/* handlers stay on this process. /api/* proxies to FastAPI.
     xaiImagineApi(),
     react(),
     basicSsl(),
@@ -72,19 +93,13 @@ export default defineConfig(({ mode: _mode }) => {
     watch: {
       ignored: ["**/n8n/**", "**/n8n-data/**"],
     },
-    proxy: {
-      "/api": {
-        target: "http://127.0.0.1:8090",
-        // Operator auth is cookie-based (login at /dashboard/login).
-        // Do not inject X-Dashboard-Token here — that bypassed the login UI.
-        // Sugar Dress uses /dress-api/* (Vite plugin), not this /api proxy.
-      },
-    },
+    proxy: apiProxy(),
   },
   preview: {
     host: "0.0.0.0",
     port: 5080,
     https: true,
+    proxy: apiProxy(),
   },
   };
 });

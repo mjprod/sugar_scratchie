@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto'
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { Plugin, PreviewServer, ViteDevServer } from 'vite'
 import { loadEnv } from 'vite'
@@ -108,18 +109,16 @@ type XaiImageResponse = {
 
 const MAX_DRESS_BODY_BYTES = 48 * 1024 * 1024
 
-function isLoopbackAddress(req: IncomingMessage): boolean {
-  const addr = req.socket?.remoteAddress ?? ''
-  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1'
-}
-
-/** Paid /dress-api routes: loopback always allowed; remote needs DRESS_API_TOKEN. */
+/** Vite handlers run only for FastAPI, which sets X-Dress-Internal. */
 export function dressApiAuthorized(req: IncomingMessage): boolean {
-  if (isLoopbackAddress(req)) return true
-  const expected = process.env.DRESS_API_TOKEN?.trim()
+  const expected = process.env.DRESS_INTERNAL_TOKEN?.trim() ?? ''
   if (!expected) return false
-  const header = req.headers['x-dress-api-token']
-  return (typeof header === 'string' && header === expected) || false
+  const header = req.headers['x-dress-internal']
+  if (typeof header !== 'string') return false
+  const got = Buffer.from(header)
+  const exp = Buffer.from(expected)
+  if (got.length !== exp.length) return false
+  return timingSafeEqual(got, exp)
 }
 
 async function readJson(req: IncomingMessage): Promise<Body> {
@@ -727,7 +726,8 @@ function proxyClothingPrompt(req: IncomingMessage, res: ServerResponse) {
 }
 
 function attach(server: ViteDevServer | PreviewServer, keys: ProviderKeys) {
-  // /dress-api/* stays on Vite. Do not use /api/* — that proxies to FastAPI.
+  // Handlers stay here. Public callers use /api/dress-api on FastAPI, which
+  // adds X-Dress-Internal. A direct /dress-api call without that header is rejected.
   void ensureDressFolders()
   server.middlewares.use((req, res, next) => {
     const url = req.url?.split('?')[0] ?? ''
@@ -829,7 +829,7 @@ function readProviderKeys(mode: string, envDir: string): ProviderKeys {
     if (value) merged[key] = value
   }
   // flux3Klein.ts reads these from process.env for the shared Klein sidecar.
-  for (const key of ['FLUX_KLEIN_URL', 'FLUX_KLEIN_TOKEN'] as const) {
+  for (const key of ['FLUX_KLEIN_URL', 'FLUX_KLEIN_TOKEN', 'DRESS_INTERNAL_TOKEN'] as const) {
     if (merged[key]) process.env[key] = merged[key]
   }
   return keysFromEnv(merged)

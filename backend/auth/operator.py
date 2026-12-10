@@ -115,6 +115,9 @@ def needs_operator(scope: Scope) -> bool:
     # Season invite links are public. GET shows a confirmation page; POST records it.
     if path == "/api/season-invites/respond":
         return False
+    # Sugar Dress checks DRESS_API_TOKEN itself. Local hosts need no token.
+    if path == "/api/dress-api" or path.startswith("/api/dress-api/"):
+        return False
     # MJ Promoter hits these with X-Internal-Token (route checks it).
     if method == "POST" and path in (
         "/api/promoter/pre-influencers/default-landing-page",
