@@ -1,6 +1,8 @@
 import { readMainPictureRequest } from '../../shared/currentModel'
 import { dressFetch } from '../lib/dressApi'
 import { GalleryPanel } from './GalleryPanel'
+import { FlowPanel } from './FlowPanel'
+import type { DressFlow } from '../lib/dressFlow'
 import {
   notifyGalleryChanged,
   saveGalleryImage,
@@ -256,6 +258,7 @@ export function InfiniteCanvas({
   const [isDragOver, setIsDragOver] = useState(false)
   const [items, setItems] = useState<CanvasItem[]>([])
   const [galleryOpen, setGalleryOpen] = useState(false)
+  const [flowOpen, setFlowOpen] = useState(false)
   const [galleryNote, setGalleryNote] = useState('')
   const modelIdRef = useRef(model.id)
   modelIdRef.current = model.id
@@ -1556,6 +1559,16 @@ export function InfiniteCanvas({
       ? items.find((item) => item.id === selectedIds[0] && item.kind !== 'video') ?? null
       : null
 
+  const flowSource = selectedStill?.src || model.mainPictureUrl?.trim() || ''
+
+  const runFlow = (flow: DressFlow) => {
+    if (!flowSource) return
+    for (const step of flow.steps) {
+      // runAutoBikini already reports the error on the canvas.
+      void runAutoBikini(flowSource, step.count, step.kind, step.color).catch(() => {})
+    }
+  }
+
   const saveSelectedStill = () => {
     if (!selectedStill) return
     const prompt =
@@ -2628,8 +2641,25 @@ export function InfiniteCanvas({
         modelAvatar={model.avatar}
         onSwitchModel={onSwitchModel}
         galleryOpen={galleryOpen}
-        onToggleGallery={() => setGalleryOpen((open) => !open)}
+        onToggleGallery={() => {
+          setFlowOpen(false)
+          setGalleryOpen((open) => !open)
+        }}
+        flowOpen={flowOpen}
+        onToggleFlow={() => {
+          setGalleryOpen(false)
+          setFlowOpen((open) => !open)
+        }}
       />
+
+      {flowOpen ? (
+        <FlowPanel
+          modelLabel={modelLabel}
+          sourceLabel={flowSource ? (selectedStill ? 'the selected photo' : 'her main picture') : ''}
+          onRun={runFlow}
+          onClose={() => setFlowOpen(false)}
+        />
+      ) : null}
 
       {galleryOpen ? (
         <GalleryPanel

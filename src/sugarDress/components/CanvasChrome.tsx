@@ -71,6 +71,8 @@ type Props = {
   onSwitchModel: () => void
   galleryOpen: boolean
   onToggleGallery: () => void
+  flowOpen: boolean
+  onToggleFlow: () => void
 }
 
 export function CanvasChrome({
@@ -101,6 +103,8 @@ export function CanvasChrome({
   onSwitchModel,
   galleryOpen,
   onToggleGallery,
+  flowOpen,
+  onToggleFlow,
 }: Props) {
   const pct = Math.round(scale * 100)
   const [currentMs, setCurrentMs] = useState<number | null>(null)
@@ -369,6 +373,15 @@ export function CanvasChrome({
             aria-pressed={galleryOpen}
           >
             <span className="gallery-tool-label">Gallery</span>
+          </button>
+          <button
+            type="button"
+            className={flowOpen ? 'tool-btn active' : 'tool-btn'}
+            onClick={onToggleFlow}
+            title="Run a JSON flow"
+            aria-pressed={flowOpen}
+          >
+            <span className="gallery-tool-label">Flow</span>
           </button>
         </div>
       </header>

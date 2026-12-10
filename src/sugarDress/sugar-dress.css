@@ -5069,6 +5069,49 @@
   box-shadow: var(--shadow);
 }
 
+.flow-panel {
+  width: min(360px, calc(100vw - 36px));
+}
+
+.flow-panel code {
+  font-family: 'JetBrains Mono Variable', ui-monospace, monospace;
+  font-size: 0.82em;
+}
+
+.flow-panel-json {
+  min-height: 180px;
+  resize: vertical;
+  padding: 10px;
+  border: 1px solid var(--chrome-border);
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.25);
+  color: var(--ink);
+  font-family: 'JetBrains Mono Variable', ui-monospace, monospace;
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+
+.flow-panel-json[aria-invalid='true'] {
+  border-color: #f07178;
+}
+
+.flow-panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.gallery-save.flow-panel-file,
+.gallery-save.flow-panel-reset {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.flow-panel-file input {
+  display: none;
+}
+
 .gallery-panel-head {
   display: flex;
   align-items: flex-start;
