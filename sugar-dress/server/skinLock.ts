@@ -38,15 +38,23 @@ async function writeDataUri(file: string, src: string): Promise<void> {
   await writeFile(file, Buffer.from(m[2], 'base64'))
 }
 
+export type SkinLockMode = {
+  pose?: boolean
+  gray?: boolean
+  dress?: boolean
+  wear?: boolean
+}
+
 /** Match skin brightness in the result to the source person. Clothes are left alone. */
 export async function lockReferenceSkin(
   generated: string,
   reference: string,
-  pose = false,
-  gray = false,
-  dress = false,
-  wear = false,
+  mode: SkinLockMode = {},
 ): Promise<string> {
+  const pose = mode.pose === true
+  const gray = mode.gray === true
+  const dress = mode.dress === true
+  const wear = mode.wear === true
   const python = pythonBin()
   if (!existsSync(python) || !existsSync(SCRIPT)) {
     throw new Error('本機 skin lock 還沒裝好')

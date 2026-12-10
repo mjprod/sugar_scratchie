@@ -12,15 +12,35 @@ function pythonBin(): string {
   return process.env.FLUX3_KLEIN_PYTHON?.trim() || PYTHON
 }
 
+const COLOR_MATCH_TIMEOUT_MS = 120_000
+
+function childEnv(): NodeJS.ProcessEnv {
+  const keep = ['PATH', 'HOME', 'TMPDIR', 'TEMP', 'TMP', 'FLUX3_KLEIN_PYTHON', 'PYTHONPATH']
+  const env: NodeJS.ProcessEnv = {}
+  for (const key of keep) {
+    const value = process.env[key]
+    if (value) env[key] = value
+  }
+  return env
+}
+
 function run(bin: string, args: string[], cwd: string): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, args, { cwd, env: process.env, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(bin, args, { cwd, env: childEnv(), stdio: ['ignore', 'pipe', 'pipe'] })
+    const timer = setTimeout(() => {
+      child.kill('SIGTERM')
+      reject(new Error('color-matcher timed out'))
+    }, COLOR_MATCH_TIMEOUT_MS)
     let errTail = ''
     child.stderr.on('data', (buf: Buffer) => {
       errTail = (errTail + buf.toString()).slice(-2000)
     })
-    child.on('error', (err) => reject(err instanceof Error ? err : new Error(String(err))))
+    child.on('error', (err) => {
+      clearTimeout(timer)
+      reject(err instanceof Error ? err : new Error(String(err)))
+    })
     child.on('exit', (code) => {
+      clearTimeout(timer)
       if (code === 0) resolve()
       else reject(new Error(`color-matcher 結束（${code ?? 'signal'}）${errTail ? `\n${errTail.trim()}` : ''}`))
     })
