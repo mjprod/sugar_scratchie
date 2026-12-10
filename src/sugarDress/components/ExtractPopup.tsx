@@ -414,7 +414,17 @@ export function ExtractPopup({ src, busy, error, purpose = 'extract', onCancel, 
                         const themeId = pool.id
                         setPoolBusy(true)
                         setPoolError(null)
-                        void clothingWithoutWearer(src)
+                        const box = frame
+                        void (box
+                          ? cropImage(src, {
+                              x: box.x,
+                              y: box.y,
+                              w: box.width,
+                              h: box.height,
+                            })
+                          : Promise.resolve(src)
+                        )
+                          .then((cropped) => clothingWithoutWearer(cropped))
                           .then((clothes) => addOutfit(themeId, clothes))
                           .then(() => {
                             setPool(null)
