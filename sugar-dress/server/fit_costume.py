@@ -21,8 +21,10 @@ def _enclosed(mask: np.ndarray) -> np.ndarray:
     flood = mask.astype(np.uint8)
     h, w = flood.shape
     pad = np.zeros((h + 2, w + 2), np.uint8)
-    for x, y in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)):
-        if flood[y, x]:
+    border = [(x, 0) for x in range(w)] + [(x, h - 1) for x in range(w)]
+    border += [(0, y) for y in range(h)] + [(w - 1, y) for y in range(h)]
+    for x, y in border:
+        if flood[y, x] == 1:
             cv2.floodFill(flood, pad, (int(x), int(y)), 2)
     return flood == 1
 
