@@ -121,12 +121,19 @@ export async function falQueuedVideo(
     throw new Error(falMessage(started, start.status, label))
   }
   const deadline = Date.now() + MAX_WAIT_MS
+  let pollFailures = 0
   while (Date.now() < deadline) {
     const poll = await fetch(started.status_url, {
       headers: { Authorization: `Key ${key}` },
     })
     const row = (await readJson(poll)) as { status?: string }
-    if (!poll.ok) throw new Error(falMessage(row, poll.status, label))
+    if (!poll.ok) {
+      pollFailures += 1
+      if (pollFailures >= 5) throw new Error(falMessage(row, poll.status, label))
+      await sleep(POLL_MS)
+      continue
+    }
+    pollFailures = 0
     const phase = falQueuePhase(row.status)
     if (phase === 'fail') throw new Error(falMessage(row, 502, label))
     if (phase === 'done') {
