@@ -46,12 +46,23 @@ type MailNotice = { key: string; ok: boolean; text: string };
 function mailErrorText(caught: unknown): string {
   const raw = caught instanceof Error ? caught.message : String(caught);
   const trimmed = raw.trim();
-  if (!trimmed) return "The invite email could not be sent.";
+  if (!trimmed) return "The request could not be completed.";
   try {
     const body = JSON.parse(trimmed) as { detail?: unknown };
-    if (typeof body.detail === "string" && body.detail.trim()) return body.detail.trim();
+    const detail = body.detail;
+    if (typeof detail === "string" && detail.trim()) return detail.trim();
+    if (Array.isArray(detail) && detail.length > 0) {
+      const first = detail[0] as { msg?: unknown } | string;
+      const msg =
+        typeof first === "string"
+          ? first
+          : typeof first.msg === "string"
+            ? first.msg
+            : "";
+      if (msg.trim()) return msg.trim();
+    }
   } catch {
-    return trimmed;
+    // Ignore JSON parse errors; fall through to the raw message.
   }
   return trimmed;
 }
