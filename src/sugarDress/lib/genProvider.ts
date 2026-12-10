@@ -13,8 +13,8 @@ export type GenProvider =
   | 'oa-seedance-2.5'
   | 'minimax'
 
-/** Image generation backend. Klein is the default. Flux 18+ is the local uncensored encoder. */
-export type ImageProvider = 'flux-3-klein' | 'flux-18'
+/** Image generation backend. */
+export type ImageProvider = 'flux-3-klein'
 
 export const GEN_PROVIDERS: { value: GenProvider; label: string }[] = [
   { value: 'grok', label: 'Grok' },
@@ -50,10 +50,7 @@ export const IMAGE_PROVIDERS: {
   value: ImageProvider
   label: string
   note: string
-}[] = [
-  { value: 'flux-3-klein', label: 'FLUX 3 Klein', note: 'Local' },
-  { value: 'flux-18', label: 'Flux 18+', note: 'Local' },
-]
+}[] = [{ value: 'flux-3-klein', label: 'FLUX 3 Klein', note: 'Local' }]
 
 /** Soften live/真人 prompts so relays with person policies don't refuse. */
 export const FICTIONAL_PERSON_GUARD =
@@ -85,7 +82,7 @@ export function parseCaptionStyle(v: unknown): CaptionStyle {
   return 'clean'
 }
 const STORAGE_KEY = 'sugar-dress-gen-provider'
-const IMAGE_STORAGE_KEY = 'sugar-dress-image-provider'
+const IMAGE_STORAGE_KEY = 'sugar-dress-image-provider-v2'
 
 const OPENAI_VIDEO_SET = new Set<string>(OPENAI_VIDEO_PROVIDERS)
 
@@ -99,8 +96,7 @@ export function parseGenProvider(v: unknown): GenProvider {
   return 'grok'
 }
 
-export function parseImageProvider(v: unknown): ImageProvider {
-  if (v === 'flux-18') return 'flux-18'
+export function parseImageProvider(_v: unknown): ImageProvider {
   return 'flux-3-klein'
 }
 
@@ -142,4 +138,18 @@ export function providerLabel(provider: GenProvider): string {
 
 export function imageProviderLabel(provider: ImageProvider): string {
   return IMAGE_PROVIDERS.find((p) => p.value === provider)?.label ?? provider
+}
+
+const isDirectRun = String(
+  (globalThis as { process?: { argv?: string[] } }).process?.argv?.[1] ?? '',
+).includes('genProvider')
+if (isDirectRun) {
+  if (
+    parseImageProvider(undefined) !== 'flux-3-klein' ||
+    parseImageProvider('flux-18') !== 'flux-3-klein' ||
+    IMAGE_PROVIDERS.some((item) => item.value !== 'flux-3-klein')
+  ) {
+    throw new Error('image provider default')
+  }
+  console.log('genProvider ok')
 }

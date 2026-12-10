@@ -39,7 +39,14 @@ async function writeDataUri(file: string, src: string): Promise<void> {
 }
 
 /** Match skin brightness in the result to the source person. Clothes are left alone. */
-export async function lockReferenceSkin(generated: string, reference: string): Promise<string> {
+export async function lockReferenceSkin(
+  generated: string,
+  reference: string,
+  pose = false,
+  gray = false,
+  dress = false,
+  wear = false,
+): Promise<string> {
   const python = pythonBin()
   if (!existsSync(python) || !existsSync(SCRIPT)) {
     throw new Error('本機 skin lock 還沒裝好')
@@ -51,7 +58,7 @@ export async function lockReferenceSkin(generated: string, reference: string): P
   try {
     await writeDataUri(srcFile, generated)
     await writeDataUri(refFile, reference)
-    await run(python, [SCRIPT, srcFile, refFile, outFile], dir)
+    await run(python, [SCRIPT, srcFile, refFile, outFile, ...(pose ? ['--pose'] : []), ...(gray ? ['--gray'] : []), ...(dress ? ['--dress'] : []), ...(wear ? ['--wear'] : [])], dir)
     if (!existsSync(outFile)) throw new Error('膚色對應沒寫出圖片')
     const buf = await readFile(outFile)
     return `data:image/png;base64,${buf.toString('base64')}`

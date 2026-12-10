@@ -140,6 +140,11 @@ async function writeBlobToDirectory(
   await writable.close()
 }
 
+/** Save one canvas image as a PNG download. */
+export async function downloadImagePng(src: string, fileName: string) {
+  downloadBlob(fileName, await rasterizeToPng(src, false))
+}
+
 function downloadBlob(fileName: string, blob: Blob) {
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')

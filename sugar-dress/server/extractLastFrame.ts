@@ -92,9 +92,98 @@ export async function trimHoldTail(video: Buffer): Promise<Buffer | null> {
   }
 }
 
+function parseRate(rate: string): number {
+  const [num, den] = rate.split('/').map(Number)
+  if (!Number.isFinite(num) || num <= 0) return 0
+  if (!den) return num
+  return num / den
+}
+
+/** Keep the head of a Grok clip so a requested 6s is 6.000s, not 6.04s. */
+export async function trimToWholeSeconds(video: Buffer, seconds: number): Promise<Buffer> {
+  const whole = Math.round(seconds)
+  if (!(whole > 0)) return video
+  const dir = await mkdtemp(path.join(tmpdir(), 'mxj-whole-'))
+  try {
+    const inPath = path.join(dir, 'in.mp4')
+    const outPath = path.join(dir, 'out.mp4')
+    await writeFile(inPath, video)
+    const { stdout } = await execFileAsync('ffprobe', [
+      '-v',
+      'error',
+      '-select_streams',
+      'v:0',
+      '-show_entries',
+      'stream=avg_frame_rate,nb_frames,duration',
+      '-of',
+      'json',
+      inPath,
+    ])
+    const stream = (
+      JSON.parse(stdout) as { streams?: { avg_frame_rate?: string; nb_frames?: string; duration?: string }[] }
+    ).streams?.[0]
+    const fps = parseRate(stream?.avg_frame_rate || '')
+    if (!(fps > 0)) return video
+    const frames = Math.round(whole * fps)
+    const have = Number(stream?.nb_frames)
+    const duration = Number(stream?.duration)
+    if (have === frames && Math.abs(duration - whole) < 0.001) return video
+    const encode = async (codec: string[]) => {
+      const args = [
+        '-y',
+        '-i',
+        inPath,
+        '-frames:v',
+        String(frames),
+        '-map',
+        '0:v:0',
+        ...codec,
+        '-pix_fmt',
+        'yuv420p',
+        '-movflags',
+        '+faststart',
+      ]
+      try {
+        await execFileAsync('ffmpeg', [...args, '-map', '0:a?', '-c:a', 'aac', outPath], {
+          maxBuffer: 512 * 1024 * 1024,
+        })
+      } catch {
+        await execFileAsync('ffmpeg', [...args, '-an', outPath], {
+          maxBuffer: 512 * 1024 * 1024,
+        })
+      }
+    }
+    try {
+      await encode(['-c:v', 'h264_videotoolbox', '-b:v', '8M'])
+    } catch {
+      await encode(['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18'])
+    }
+    return await readFile(outPath)
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+  }
+}
+
 /**
  * Grab the final frame of a video (Buffer or remote URL) as a PNG buffer.
  */
+export async function extractFirstFrame(video: Buffer): Promise<Buffer> {
+  const dir = await mkdtemp(path.join(tmpdir(), 'mxj-first-'))
+  try {
+    const inPath = path.join(dir, 'in.mp4')
+    const outPath = path.join(dir, 'first.png')
+    await writeFile(inPath, video)
+    await execFileAsync(
+      'ffmpeg',
+      ['-y', '-i', inPath, '-frames:v', '1', '-q:v', '2', outPath],
+      { maxBuffer: 32 * 1024 * 1024 },
+    )
+    return await readFile(outPath)
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+  }
+}
+
 export async function extractLastFrame(
   video: Buffer | string,
 ): Promise<Buffer> {
@@ -159,6 +248,55 @@ export async function extractReviewFrames(
       frames.push(`data:image/png;base64,${last.toString('base64')}`)
     }
     return frames
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+  }
+}
+
+const isDirectRun = String(
+  (globalThis as { process?: { argv?: string[] } }).process?.argv?.[1] ?? '',
+).includes('extractLastFrame')
+if (isDirectRun) {
+  const dir = await mkdtemp(path.join(tmpdir(), 'mxj-whole-check-'))
+  try {
+    const src = path.join(dir, 'long.mp4')
+    await execFileAsync('ffmpeg', [
+      '-y',
+      '-f',
+      'lavfi',
+      '-i',
+      'color=c=gray:s=64x64:r=24:d=1.041667',
+      '-frames:v',
+      '25',
+      '-c:v',
+      'libx264',
+      '-pix_fmt',
+      'yuv420p',
+      src,
+    ])
+    const cut = await trimToWholeSeconds(await readFile(src), 1)
+    const out = path.join(dir, 'cut.mp4')
+    await writeFile(out, cut)
+    const { stdout } = await execFileAsync('ffprobe', [
+      '-v',
+      'error',
+      '-select_streams',
+      'v:0',
+      '-show_entries',
+      'stream=nb_frames,duration,avg_frame_rate',
+      '-of',
+      'json',
+      out,
+    ])
+    const stream = (
+      JSON.parse(stdout) as { streams?: { nb_frames?: string; duration?: string; avg_frame_rate?: string }[] }
+    ).streams?.[0]
+    const frames = Number(stream?.nb_frames)
+    const duration = Number(stream?.duration)
+    if (frames !== 24 || Math.abs(duration - 1) > 0.001) {
+      throw new Error(`whole ${frames} frames at ${duration}s (${stream?.avg_frame_rate})`)
+    }
+    console.log('trimToWholeSeconds ok')
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => undefined)
   }

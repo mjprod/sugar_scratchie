@@ -7,6 +7,26 @@ import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises'
 
 const SCRIPT = path.join(import.meta.dirname, 'flux3_klein.py')
 const DEFAULT_PY = path.join(homedir(), '.local/share/mxj-flux3-klein/venv/bin/python')
+const MFLUX_PY = path.join(homedir(), '.local/share/sugar-dress-mflux/venv/bin/python')
+
+/** Live image backend. `FLUX_IMAGE_BACKEND=diffusers` keeps the PyTorch Klein worker. */
+function imageBackend(): string {
+  return process.env.FLUX_IMAGE_BACKEND?.trim() || 'mflux'
+}
+
+function mfluxModelDir(): string {
+  return process.env.MFLUX_MODEL_PATH?.trim() || path.join(homedir(), 'models/mflux/flux-3-image-klein-mflux-q8')
+}
+
+const SIZES: Record<string, [number, number]> = {
+  '1:1': [1024, 1024],
+  '16:9': [1280, 720],
+  '9:16': [720, 1280],
+  '4:3': [1152, 864],
+  '3:4': [864, 1152],
+  '3:2': [1216, 832],
+  '2:3': [832, 1216],
+}
 
 /** Same table as sugar_scratchie backend/services/bfl.py for the Flux Klein sidecar. */
 const SIDECAR_ASPECT_SIZES: Record<string, [number, number]> = {
@@ -23,16 +43,6 @@ const SIDECAR_USER_AGENT = 'flux-client/1.0'
 const SIDECAR_POLL_MS = 2000
 const SIDECAR_TIMEOUT_MS = 600_000
 const SIDECAR_MAX_SIDE = 2048
-
-const SIZES: Record<string, [number, number]> = {
-  '1:1': [1024, 1024],
-  '16:9': [1280, 720],
-  '9:16': [720, 1280],
-  '4:3': [1152, 864],
-  '3:4': [864, 1152],
-  '3:2': [1216, 832],
-  '2:3': [832, 1216],
-}
 
 export function sidecarUrl(): string {
   return (process.env.FLUX_KLEIN_URL || '').trim().replace(/\/+$/, '')
@@ -340,15 +350,19 @@ function shrinkRefs(paths: string[], width: number, height: number) {
 }
 
 function pythonBin(): string {
-  return process.env.FLUX3_KLEIN_PYTHON?.trim() || DEFAULT_PY
+  if (process.env.FLUX3_KLEIN_PYTHON?.trim()) return process.env.FLUX3_KLEIN_PYTHON.trim()
+  if (imageBackend() === 'mflux') return MFLUX_PY
+  return DEFAULT_PY
 }
 
 export function kleinInstallError(): string | null {
-  if (sidecarUrl()) return null
+  if (imageBackend() === 'mflux') {
+    if (existsSync(pythonBin()) && existsSync(path.join(mfluxModelDir(), 'transformer'))) return null
+    return '本機 mflux FLUX 3 Klein 還沒裝好。'
+  }
   if (existsSync(pythonBin()) && existsSync(SCRIPT)) return null
   return (
-    '本機 FLUX 3 Klein 還沒裝好。設定 FLUX_KLEIN_URL（公開 tunnel 還要 FLUX_KLEIN_TOKEN），' +
-    '或用 python3.13 建 venv 到 ~/.local/share/mxj-flux3-klein，' +
+    '本機 FLUX 3 Klein 還沒裝好。用 python3.13 建 venv 到 ~/.local/share/mxj-flux3-klein，' +
     '裝 torch、diffusers（git）、transformers、accelerate、pillow。'
   )
 }
@@ -360,6 +374,16 @@ type Job = {
   height: number
   /** Quality only. Speed skips the Qwen3.5 prompt upsampler. */
   upsample: boolean
+  /** Take Dress. Skip the upsampler and keep the garment reference small. */
+  flat_lay?: boolean
+  /** Auto Bikini and Lingerie. Four steps. The person photo stays full size. */
+  eight?: boolean
+  /** Image Clothes On. Eight steps. */
+  clothes?: boolean
+  /** Image Cosplay. Seven steps. */
+  cosplay?: boolean
+  /** Image Regenerate. Eight steps. */
+  regen?: boolean
 }
 
 type Reply = { ok: true; path: string } | { ok: false; error: string }
@@ -416,15 +440,23 @@ function startWorker(hfToken: string): Promise<void> {
   if (boot) return boot
   boot = new Promise((resolve, reject) => {
     reclaimKleinWorkers()
+    const backend = imageBackend()
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      PYTHONUNBUFFERED: '1',
+      TRANSFORMERS_VERBOSITY: 'error',
+      FLUX_IMAGE_BACKEND: backend,
+      MFLUX_MODEL_PATH: mfluxModelDir(),
+      ...(hfToken ? { HF_TOKEN: hfToken, HUGGING_FACE_HUB_TOKEN: hfToken } : {}),
+    }
+    if (backend === 'diffusers') {
+      env.PYTORCH_MPS_HIGH_WATERMARK_RATIO = '0.0'
+      env.PYTORCH_ENABLE_MPS_FALLBACK = '1'
+    } else {
+      delete env.PYTORCH_MPS_HIGH_WATERMARK_RATIO
+    }
     const child = spawn(pythonBin(), [SCRIPT, '--serve'], {
-      env: {
-        ...process.env,
-        PYTHONUNBUFFERED: '1',
-        TRANSFORMERS_VERBOSITY: 'error',
-        PYTORCH_MPS_HIGH_WATERMARK_RATIO: '0.0',
-        PYTORCH_ENABLE_MPS_FALLBACK: '1',
-        ...(hfToken ? { HF_TOKEN: hfToken, HUGGING_FACE_HUB_TOKEN: hfToken } : {}),
-      },
+      env,
       stdio: ['pipe', 'pipe', 'pipe'],
     })
     let ready = false
@@ -517,13 +549,15 @@ export async function generateFlux3Klein(input: {
   image?: string
   image_mode?: 'speed' | 'quality' | '720'
   hfToken?: string
+  flat_lay?: boolean
+  eight?: boolean
+  clothes?: boolean
+  cosplay?: boolean
+  regen?: boolean
 }): Promise<{ src: string; mode: string; model: string; image_mode: string }> {
+  if (sidecarUrl()) return generateViaSidecar(input)
   const missing = kleinInstallError()
   if (missing) throw new Error(missing)
-
-  if (sidecarUrl()) {
-    return generateViaSidecar(input)
-  }
 
   const refs = [...(input.images ?? []), input.image ?? ''].filter(Boolean)
   const mode = input.image_mode ?? 'speed'
@@ -544,8 +578,17 @@ export async function generateFlux3Klein(input: {
         images: paths,
         width,
         height,
-        // Edits were trained on the upsampler's caption. A raw "stay identical" prompt makes Klein redraw the photo.
-        upsample: paths.length > 0 || mode === 'quality',
+        // A chest line is sent as written. The upsampler replaces the request
+        // with its own caption and drops that line.
+        flat_lay: input.flat_lay === true,
+        eight: input.eight === true,
+        clothes: input.clothes === true,
+        cosplay: input.cosplay === true,
+        regen: input.regen === true,
+        upsample:
+          input.flat_lay !== true &&
+          !/chest|bust|breast/i.test(input.prompt) &&
+          (paths.length > 0 || mode === 'quality'),
       }),
     ))) as Reply
     if (!reply.ok) throw new Error(reply.error)

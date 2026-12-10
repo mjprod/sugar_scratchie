@@ -1,5 +1,12 @@
 import { readMainPictureRequest } from '../../shared/currentModel'
 import { dressFetch } from '../lib/dressApi'
+import { GalleryPanel } from './GalleryPanel'
+import {
+  notifyGalleryChanged,
+  saveGalleryImage,
+  type DressModel,
+  type GalleryImage,
+} from '../lib/modelGallery'
 import {
   useCallback,
   useEffect,
@@ -10,6 +17,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type WheelEvent as ReactWheelEvent,
 } from 'react'
+import { createPortal } from 'react-dom'
 import {
   DEFAULT_CAMERA,
   cameraTransform,
@@ -23,8 +31,20 @@ import {
   type Point,
 } from '../lib/camera'
 import type { CanvasItem, GenMeta, InteractionMode } from '../types'
+
+function revokeItemBlobs(item: CanvasItem, kept: CanvasItem[]) {
+  const live = new Set<string>()
+  for (const other of kept) {
+    live.add(other.src)
+    for (const src of other.prior ?? []) live.add(src)
+  }
+  for (const src of [item.src, ...(item.prior ?? [])]) {
+    if (src.startsWith('blob:') && !live.has(src)) URL.revokeObjectURL(src)
+  }
+}
+import { GenQueue, type GenTicket } from '../lib/genQueue'
 import { toDataUri } from '../lib/imageData'
-import type { ImageMode } from '../lib/promptRefs'
+import type { ImageMode, PromptSubmitPayload } from '../lib/promptRefs'
 import {
   clearOutgoing,
   computeChainOrder,
@@ -46,10 +66,11 @@ import {
 } from '../lib/exportImages'
 import { LIBRARY_ADD_EVENT, noteLibraryLanded, readLibraryDrag } from './AssetPanel'
 import { CanvasChrome } from './CanvasChrome'
-import { GalleryPanel } from './GalleryPanel'
 import { CanvasImage } from './CanvasImage'
 import { ChainOverlay } from './ChainOverlay'
-import { COSPLAY_THEMES, autoBikiniPrompt, cosplayPrompt, dressEditPrompt, pickBikinis, pickCosplay, wornClothingPhoto } from '../lib/dressEdit'
+import { Liquify } from './Liquify'
+import { autoBikiniPrompt, COSPLAY_PACKAGE, COSPLAY_THEMES, cosplayPrompt, dressEditPrompt, flatLayPrompt, lookInColor, pickCosplay, pickNeonColors, promptDressPrompt, videoClothesOnPrompt, videoClothesReferencePrompt, videoCosplayPrompt, videoGrokClothesPrompt, wornClothingPhoto } from '../lib/dressEdit'
+import { addOutfit, outfitsFor, pickBikiniLooks, pickThemeLooks } from '../lib/cosplayPool'
 import { flattenOnWhite, isOpaque, loadImage } from '../lib/extractFrame'
 import { useCrop916 } from './ExtractPopup'
 import { RegenerateDialog } from './RegenerateDialog'
@@ -59,13 +80,8 @@ import {
   saveAssets,
   type Asset,
 } from '../lib/assets'
-import { buildRegenPrompt, promptFromCaption } from '../lib/regenPrompt'
-import {
-  notifyGalleryChanged,
-  saveGalleryImage,
-  type DressModel,
-  type GalleryImage,
-} from '../lib/modelGallery'
+import { pushImageEdit, resetImageEdit, undoImageEdit } from '../lib/imageHistory'
+import { buildRegenPrompt, promptFromCaption, rememberVideoPrompt } from '../lib/regenPrompt'
 import {
   NO_ONSCREEN_TEXT,
   VIDEO_AUDIO_DEFAULT,
@@ -78,11 +94,6 @@ import {
   type GenProvider,
   type ImageProvider,
 } from '../lib/genProvider'
-
-function savedGalleryGroup(item: Pick<CanvasItem, 'galleryKind' | 'galleryTheme'>) {
-  if (item.galleryKind !== 'bikini' && item.galleryKind !== 'cosplay') return undefined
-  return { kind: item.galleryKind, theme: item.galleryTheme || '' }
-}
 
 function useGenProviderState(): [GenProvider, (provider: GenProvider) => void] {
   const [provider, setProvider] = useState<GenProvider>(() => loadGenProvider())
@@ -125,6 +136,46 @@ function loadImageSize(src: string): Promise<{ width: number; height: number }> 
   })
 }
 
+function isVideoFile(file: File): boolean {
+  return file.type.startsWith('video/') || /\.(mp4|mov|webm|m4v)$/i.test(file.name)
+}
+
+function seekToZero(video: HTMLVideoElement): Promise<void> {
+  if (video.readyState >= 1 && video.currentTime < 0.001) return Promise.resolve()
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = () => {
+      if (settled) return
+      settled = true
+      window.clearTimeout(timer)
+      video.removeEventListener('seeked', finish)
+      video.removeEventListener('loadedmetadata', arm)
+      resolve()
+    }
+    const arm = () => {
+      try {
+        video.currentTime = 0
+      } catch {
+        finish()
+      }
+    }
+    const timer = window.setTimeout(finish, 500)
+    video.addEventListener('seeked', finish)
+    if (video.readyState >= 1) arm()
+    else video.addEventListener('loadedmetadata', arm)
+  })
+}
+
+function playStackedVideosFromStart(fromId: string, toId: string) {
+  const videos = [fromId, toId]
+    .map((id) => document.querySelector(`[data-item-id="${CSS.escape(id)}"] video`))
+    .filter((video): video is HTMLVideoElement => video instanceof HTMLVideoElement)
+  for (const video of videos) video.pause()
+  void Promise.all(videos.map(seekToZero)).then(() => {
+    for (const video of videos) void video.play()
+  })
+}
+
 function loadVideoSize(src: string): Promise<{ width: number; height: number }> {
   return new Promise((resolve, reject) => {
     const video = document.createElement('video')
@@ -141,8 +192,23 @@ function loadVideoSize(src: string): Promise<{ width: number; height: number }> 
   })
 }
 
+let activeJobSignal: AbortSignal | null = null
+
+function genFetch(input: RequestInfo | URL, init?: RequestInit) {
+  const signal = init?.signal ?? activeJobSignal ?? undefined
+  const next = signal ? { ...init, signal } : init
+  if (typeof input === 'string' && input.startsWith('/api/')) {
+    return dressFetch(input.slice('/api'.length), next)
+  }
+  return fetch(input, next)
+}
+
+function jobStopped(err?: unknown) {
+  return activeJobSignal?.aborted === true || (err instanceof Error && err.name === 'AbortError')
+}
+
 /** Drop a wearer from a worn photo. A product shot is kept whole, so the collar and badges stay. */
-async function clothingWithoutWearer(src: string): Promise<string> {
+async function clothingWithoutWearer(src: string, headwear = false): Promise<string> {
   const img = await loadImage(src)
   const sample = document.createElement('canvas')
   sample.width = 48
@@ -155,7 +221,7 @@ async function clothingWithoutWearer(src: string): Promise<string> {
     const res = await dressFetch('/extract-clothes', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ src }),
+      body: JSON.stringify(headwear ? { src, headwear: true } : { src }),
     })
     if (!res.ok) return src
     const data = (await res.json()) as { src?: string }
@@ -165,7 +231,10 @@ async function clothingWithoutWearer(src: string): Promise<string> {
   }
 }
 
-type SelectedEdge = { fromId: string; toId: string }
+function savedGalleryGroup(item: Pick<CanvasItem, 'galleryKind' | 'galleryTheme'>) {
+  if (item.galleryKind !== 'bikini' && item.galleryKind !== 'cosplay') return undefined
+  return { kind: item.galleryKind, theme: item.galleryTheme || '' }
+}
 
 export function InfiniteCanvas({
   model,
@@ -192,15 +261,11 @@ export function InfiniteCanvas({
   const [galleryNote, setGalleryNote] = useState('')
   const modelIdRef = useRef(model.id)
   modelIdRef.current = model.id
-
-  useEffect(() => {
-    if (!galleryNote) return
-    const timer = window.setTimeout(() => setGalleryNote(''), 4000)
-    return () => window.clearTimeout(timer)
-  }, [galleryNote])
   const [assets, setAssets] = useState<Asset[]>([])
   const [selectedIds, setSelectedIds] = useState<string[]>([])
-  const [selectedEdge, setSelectedEdge] = useState<SelectedEdge | null>(null)
+  const [selectedEdgeFromId, setSelectedEdgeFromId] = useState<string | null>(
+    null,
+  )
   const [marquee, setMarquee] = useState<{
     x1: number
     y1: number
@@ -208,6 +273,8 @@ export function InfiniteCanvas({
     y2: number
   } | null>(null)
   const [chainMap, setChainMap] = useState<ChainMap>({})
+  const [frameLocks, setFrameLocks] = useState<Record<string, string>>({})
+  const [liquifyPair, setLiquifyPair] = useState<{ fromId: string; toId: string } | null>(null)
   const [chainPreview, setChainPreview] = useState<{
     x1: number
     y1: number
@@ -217,22 +284,46 @@ export function InfiniteCanvas({
   } | null>(null)
   const [chainHoverId, setChainHoverId] = useState<string | null>(null)
   const [generating, setGenerating] = useState(false)
-  const [generatingKind, setGeneratingKind] = useState<'image' | 'video' | null>(null)
-  /** Refcount so overlapping dress/pose/gen jobs don't clear the busy overlay early. */
-  const genJobsRef = useRef(0)
-  const beginGen = useCallback((kind?: 'image' | 'video') => {
-    genJobsRef.current += 1
-    if (kind) setGeneratingKind(kind)
-    setGenerating(true)
-  }, [])
-  const endGen = useCallback(() => {
-    genJobsRef.current = Math.max(0, genJobsRef.current - 1)
-    if (genJobsRef.current === 0) {
-      setGenerating(false)
-      setGeneratingKind(null)
-    }
-  }, [])
+  const [generatingKind, setGeneratingKind] = useState<
+    'image' | 'video' | 'make' | 'fps' | 'vcosplay' | 'prompt' | 'seedance' | 'background' | null
+  >(null)
+  const [backgroundNote, setBackgroundNote] = useState('Generating background…')
+  const [makeNote, setMakeNote] = useState('Making motion with Grok Imagine 1.5…')
+  const [cosplayNote, setCosplayNote] = useState('Dressing the video with Grok at 720p…')
+  const [promptNote, setPromptNote] = useState('Editing this video with Grok at 720p…')
   const [generateError, setGenerateError] = useState<string | null>(null)
+  const genQueue = useRef<GenQueue | null>(null)
+  if (!genQueue.current) genQueue.current = new GenQueue()
+  const [queue, setQueue] = useState<GenTicket[]>([])
+  const [stopAt, setStopAt] = useState<{ id: string; top: number; left: number } | null>(null)
+  genQueue.current.onChange = () => setQueue(genQueue.current?.tickets() ?? [])
+  const enqueue = (label: string, run: () => Promise<void>) =>
+    genQueue.current!.push(label, (signal) => {
+      const prev = activeJobSignal
+      activeJobSignal = signal
+      return run().finally(() => {
+        if (activeJobSignal === signal) activeJobSignal = prev
+      })
+    })
+  useEffect(() => {
+    if (!stopAt) return
+    if (!queue.some((job) => job.id === stopAt.id)) {
+      setStopAt(null)
+      return
+    }
+    const close = (event: PointerEvent) => {
+      const target = event.target
+      if (target instanceof Element && target.closest('.gen-queue, .gen-cube-pop')) return
+      setStopAt(null)
+    }
+    window.addEventListener('pointerdown', close, true)
+    return () => window.removeEventListener('pointerdown', close, true)
+  }, [stopAt, queue])
+  useEffect(() => {
+    if (!generateError) return
+    const timer = window.setTimeout(() => setGenerateError(null), 8000)
+    return () => window.clearTimeout(timer)
+  }, [generateError])
   const [exportBusy, setExportBusy] = useState(false)
   const [exportMessage, setExportMessage] = useState<string | null>(null)
   /** Item id whose regenerate dialog is open */
@@ -262,8 +353,8 @@ export function InfiniteCanvas({
   marqueeRef.current = marquee
   const selectedIdsRef = useRef(selectedIds)
   selectedIdsRef.current = selectedIds
-  const selectedEdgeRef = useRef(selectedEdge)
-  selectedEdgeRef.current = selectedEdge
+  const selectedEdgeRef = useRef(selectedEdgeFromId)
+  selectedEdgeRef.current = selectedEdgeFromId
   const itemsRef = useRef(items)
   itemsRef.current = items
 
@@ -331,14 +422,31 @@ export function InfiniteCanvas({
 
   const getViewportPoint = useCallback(
     (clientX: number, clientY: number): Point => {
-      const rect = viewportRef.current!.getBoundingClientRect()
+      const el = viewportRef.current!
+      const rect = el.getBoundingClientRect()
       return {
-        x: clientX - rect.left,
-        y: clientY - rect.top,
+        x: clientX - rect.left + el.scrollLeft,
+        y: clientY - rect.top + el.scrollTop,
       }
     },
     [],
   )
+
+  useEffect(() => {
+    const el = viewportRef.current
+    if (!el) return
+    const absorb = () => {
+      const x = el.scrollLeft
+      const y = el.scrollTop
+      if (!x && !y) return
+      el.scrollLeft = 0
+      el.scrollTop = 0
+      applyCamera(panBy(cameraRef.current, { x: -x, y: -y }))
+    }
+    absorb()
+    el.addEventListener('scroll', absorb)
+    return () => el.removeEventListener('scroll', absorb)
+  }, [applyCamera])
 
   const getViewportCenter = useCallback((): Point => {
     const el = viewportRef.current
@@ -359,7 +467,8 @@ export function InfiniteCanvas({
     applyCamera({ ...DEFAULT_CAMERA })
   }, [applyCamera])
 
-  const { ask: askCrop, popup: cropPopup } = useCrop916()
+  const flatLayRef = useRef<(src: string) => Promise<void>>(async () => {})
+  const { ask: askCrop, popup: cropPopup } = useCrop916((src) => flatLayRef.current(src))
 
   const rememberStill = useCallback((
     src: string,
@@ -396,7 +505,7 @@ export function InfiniteCanvas({
         | { kind: 'screen'; screen: Point }
         | { kind: 'world'; x: number; y: number },
       mediaKind: 'image' | 'video' = 'image',
-      extra?: Partial<Pick<CanvasItem, 'caption' | 'genMeta' | 'opacity'>>,
+      extra?: Partial<Pick<CanvasItem, 'caption' | 'genMeta' | 'opacity' | 'cutout' | 'galleryKind' | 'galleryTheme'>>,
       save?: { prompt?: string; kind?: 'bikini' | 'cosplay'; theme?: string },
     ): Promise<CanvasItem> => {
       const size =
@@ -428,45 +537,45 @@ export function InfiniteCanvas({
       }
       setItems((prev) => [...prev, item])
       setSelectedIds([item.id])
-      setSelectedEdge(null)
-      if (mediaKind === 'image' && save) rememberStill(src, save.prompt, save)
+      setSelectedEdgeFromId(null)
+      if (mediaKind === 'image' && (save || extra?.genMeta?.mediaKind === 'image')) {
+        rememberStill(
+          src,
+          save?.prompt ?? (extra?.genMeta?.mediaKind === 'image' ? extra.genMeta.prompt : undefined),
+          save?.kind ? { kind: save.kind, theme: save.theme } : savedGalleryGroup(item),
+        )
+      }
       return item
     },
     [rememberStill],
   )
 
-  const sentMainPictureFor = useRef('')
-  useEffect(() => {
-    if (!readMainPictureRequest()) return
-    const src = model.mainPictureUrl?.trim()
-    if (!src) return
-    const key = `${model.id}:${src}`
-    if (sentMainPictureFor.current === key) return
-    if (itemsRef.current.some((item) => item.src === src)) {
-      sentMainPictureFor.current = key
-      return
-    }
-    sentMainPictureFor.current = key
-    void addMediaFromSrc(src, { kind: 'screen', screen: getViewportCenter() }).catch(() => {
-      if (sentMainPictureFor.current === key) sentMainPictureFor.current = ''
-    })
-  }, [model.id, model.mainPictureUrl, addMediaFromSrc, getViewportCenter])
-
   const addImagesAtScreen = useCallback(
     async (files: FileList | File[], screen: Point) => {
-      const list = Array.from(files).filter((f) => f.type.startsWith('image/'))
+      const list = Array.from(files).filter(
+        (f) => f.type.startsWith('image/') || isVideoFile(f),
+      )
       if (!list.length) return
-      for (let i = 0; i < list.length; i++) {
-        const file = list[i]
+      let placed = 0
+      for (const file of list) {
+        const at = { x: screen.x + placed * 28, y: screen.y + placed * 28 }
+        if (isVideoFile(file)) {
+          const src = URL.createObjectURL(file)
+          try {
+            await addMediaFromSrc(src, { kind: 'screen', screen: at }, 'video')
+            placed += 1
+          } catch {
+            URL.revokeObjectURL(src)
+          }
+          continue
+        }
         const blob = URL.createObjectURL(file)
         try {
           const raw = await toDataUri(blob)
           const cropped = await askCrop(raw)
           if (!cropped) continue
-          await addMediaFromSrc(cropped, {
-            kind: 'screen',
-            screen: { x: screen.x + i * 28, y: screen.y + i * 28 },
-          })
+          await addMediaFromSrc(cropped, { kind: 'screen', screen: at })
+          placed += 1
         } catch {
           /* unreadable file */
         } finally {
@@ -477,16 +586,183 @@ export function InfiniteCanvas({
     [addMediaFromSrc, askCrop],
   )
 
-  /** Mark a generated item as Made-from its source on the chain. */
-  const linkMade = useCallback((fromId: string | null | undefined, toId: string) => {
-    if (!fromId || fromId === toId) return
-    setChainMap((prev) => linkChain(prev, fromId, toId, 'right', 'left', 'made'))
-  }, [])
+  const generateFromPrompt = useCallback(
+    (payload: PromptSubmitPayload) => enqueue('Generate', async () => {
+      setGenerating(true)
+      setGeneratingKind(payload.mediaKind === 'video' ? 'video' : 'image')
+      setGenerateError(null)
+      try {
+        const selectedSingle =
+          selectedIds.length === 1
+            ? items.find((item) => item.id === selectedIds[0]) ?? null
+            : null
+        const selectedImage =
+          selectedSingle?.kind === 'video' ? null : selectedSingle
 
-  const findIdBySrc = useCallback((src: string | null | undefined) => {
-    if (!src) return null
-    return itemsRef.current.find((it) => it.src === src)?.id ?? null
-  }, [])
+        let images = payload.images
+        let prompt = payload.prompt
+
+        if (images.length) {
+          images = await Promise.all(images.map((src) => toDataUri(src)))
+        } else if (selectedImage && payload.mediaKind === 'image') {
+          images = [await toDataUri(selectedImage.src)]
+        } else if (selectedImage && payload.mediaKind === 'video') {
+          images = [await toDataUri(selectedImage.src)]
+        }
+
+        if (payload.mediaKind === 'video') {
+          const startFrame = payload.startFrame
+            ? await toDataUri(payload.startFrame)
+            : images[0] ?? null
+
+          const res = await genFetch('/api/generate-video', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              prompt,
+              aspect_ratio: payload.aspectRatio,
+              duration: payload.duration ?? 5,
+              resolution: payload.resolution ?? '720p',
+              provider: videoProviderRef.current,
+              ...(startFrame ? { start_image: startFrame } : {}),
+            }),
+          })
+          const data = (await res.json()) as {
+            src?: string
+            lastFrame?: string | null
+            error?: string
+            prompt?: string
+          }
+          if (!res.ok || !data.src) {
+            throw new Error(data.error || 'Video generation failed')
+          }
+          const keptPrompt = data.prompt?.trim() || prompt
+          rememberVideoPrompt(data.src, keptPrompt)
+          const videoItem = await addMediaFromSrc(
+            data.src,
+            {
+              kind: 'screen',
+              screen: getViewportCenter(),
+            },
+            'video',
+            {
+              caption: `Video | ${keptPrompt}`,
+              genMeta: {
+                mediaKind: 'video',
+                prompt: keptPrompt,
+                startSrc: startFrame ?? undefined,
+                aspect: payload.aspectRatio,
+                duration: payload.duration ?? 5,
+                resolution: payload.resolution ?? '720p',
+              },
+            },
+          )
+          // Place last-frame still to the right of the video
+          if (data.lastFrame) {
+            await addMediaFromSrc(
+              data.lastFrame,
+              {
+                kind: 'world',
+                x: videoItem.x + videoItem.width + 48,
+                y: videoItem.y,
+              },
+              'image',
+            )
+          }
+          return
+        }
+
+        const imageMode = imageModeRef.current
+        const colorMatch = payload.colorMatch
+          ? await toDataUri(payload.colorMatch)
+          : undefined
+        const bodyMatch = payload.bodyMatch
+          ? await toDataUri(payload.bodyMatch)
+          : undefined
+        const clothAt = payload.clothingIndex
+        if (clothAt != null && images[clothAt]) {
+          images = images.slice()
+          images[clothAt] = await clothingWithoutWearer(images[clothAt])
+        }
+        const sourceRefs = images.slice()
+        const res = await genFetch('/api/generate-image', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(
+            images.length
+              ? {
+                  prompt,
+                  images,
+                  aspect_ratio: payload.aspectRatio,
+                  image_mode: imageMode,
+                  provider: imageProviderRef.current,
+                  ...(colorMatch ? { color_match: colorMatch } : {}),
+                  ...(bodyMatch ? { body_match: bodyMatch } : {}),
+                  ...(payload.clothingIndex != null
+                    ? { clothing_index: payload.clothingIndex, clothes: payload.poseIndex == null }
+                    : {}),
+                  ...(payload.poseIndex != null ? { pose_index: payload.poseIndex } : {}),
+                }
+              : {
+                  prompt,
+                  aspect_ratio: payload.aspectRatio,
+                  image_mode: imageMode,
+                  provider: imageProviderRef.current,
+                  ...(colorMatch ? { color_match: colorMatch } : {}),
+                  ...(bodyMatch ? { body_match: bodyMatch } : {}),
+                  ...(payload.clothingIndex != null
+                    ? { clothing_index: payload.clothingIndex, clothes: payload.poseIndex == null }
+                    : {}),
+                  ...(payload.poseIndex != null ? { pose_index: payload.poseIndex } : {}),
+                },
+          ),
+        })
+        const data = (await res.json()) as { src?: string; error?: string }
+        if (!res.ok || !data.src) {
+          throw new Error(data.error || 'Generation failed')
+        }
+        const placed = data.src
+
+        const imageGenMeta = {
+          genMeta: {
+            mediaKind: 'image' as const,
+            prompt,
+            refs: sourceRefs.length ? sourceRefs : undefined,
+            aspect: payload.aspectRatio,
+            imageMode,
+          },
+        }
+        if (selectedImage && payload.images.length === 0) {
+          await addMediaFromSrc(
+            placed,
+            {
+              kind: 'world',
+              x: selectedImage.x + 36,
+              y: selectedImage.y + 36,
+            },
+            'image',
+            imageGenMeta,
+          )
+        } else {
+          await addMediaFromSrc(
+            placed,
+            {
+              kind: 'screen',
+              screen: getViewportCenter(),
+            },
+            'image',
+            imageGenMeta,
+          )
+        }
+      } catch (err) {
+        if (jobStopped(err)) return
+        setGenerateError(err instanceof Error ? err.message : 'Generation failed')
+      } finally {
+        setGenerating(false)
+      }
+    }),
+    [addMediaFromSrc, getViewportCenter, items, selectedIds],
+  )
 
   const handleWheel = useCallback(
     (e: ReactWheelEvent<HTMLDivElement>) => {
@@ -527,7 +803,7 @@ export function InfiniteCanvas({
 
   const clearSelection = useCallback(() => {
     setSelectedIds([])
-    setSelectedEdge(null)
+    setSelectedEdgeFromId(null)
   }, [])
 
   const beginMarquee = (
@@ -543,7 +819,7 @@ export function InfiniteCanvas({
       additive,
     }
     setMarquee({ x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y })
-    setSelectedEdge(null)
+    setSelectedEdgeFromId(null)
     if (!additive) setSelectedIds([])
   }
 
@@ -672,7 +948,7 @@ export function InfiniteCanvas({
       )
       .map((item) => item.id)
 
-    setSelectedEdge(null)
+    setSelectedEdgeFromId(null)
     setSelectedIds((prev) => {
       if (!session.additive) return hit
       const set = new Set(prev)
@@ -749,6 +1025,10 @@ export function InfiniteCanvas({
     )
   }, [])
 
+  const onItemDragEnd = useCallback(() => {
+    dragOrigins.current = {}
+  }, [])
+
   const onItemDragStart = useCallback((id: string) => {
     const selected = selectedIdsRef.current
     const moving = selected.includes(id) ? selected : [id]
@@ -763,7 +1043,7 @@ export function InfiniteCanvas({
 
   const onItemSelect = useCallback(
     (id: string, opts?: { additive?: boolean }) => {
-      setSelectedEdge(null)
+      setSelectedEdgeFromId(null)
       setSelectedIds((prev) => {
         let next: string[]
         if (opts?.additive) {
@@ -799,21 +1079,17 @@ export function InfiniteCanvas({
   const onItemDelete = useCallback((id: string) => {
     setItems((prev) => {
       const target = prev.find((item) => item.id === id)
-      if (target?.src.startsWith('blob:')) {
-        URL.revokeObjectURL(target.src)
-      }
+      if (target) revokeItemBlobs(target, prev.filter((item) => item.id !== id))
       return prev.filter((item) => item.id !== id)
     })
     setChainMap((prev) => removeFromChain(prev, id))
     setSelectedIds((current) => current.filter((x) => x !== id))
-    setSelectedEdge((edge) =>
-      edge && (edge.fromId === id || edge.toId === id) ? null : edge,
-    )
+    setSelectedEdgeFromId((edge) => (edge === id ? null : edge))
   }, [])
 
-  const onSelectEdge = useCallback((fromId: string, toId: string) => {
+  const onSelectEdge = useCallback((fromId: string) => {
     setSelectedIds([])
-    setSelectedEdge({ fromId, toId })
+    setSelectedEdgeFromId(fromId)
   }, [])
 
   const hitTestItem = useCallback(
@@ -912,7 +1188,7 @@ export function InfiniteCanvas({
         )
         setSelectedIds([hit.id])
         selectedIdsRef.current = [hit.id]
-        setSelectedEdge(null)
+        setSelectedEdgeFromId(null)
       }
 
       chainListeners.current = { move: onMove, up: onUp }
@@ -927,14 +1203,14 @@ export function InfiniteCanvas({
 
   const onItemDisconnect = useCallback((id: string) => {
     setChainMap((prev) => disconnectNodes(prev, [id]))
-    setSelectedEdge(null)
+    setSelectedEdgeFromId(null)
   }, [])
 
   const onDisconnectSelection = useCallback(() => {
     const ids = selectedIdsRef.current
     if (!ids.length) return
     setChainMap((prev) => disconnectNodes(prev, ids))
-    setSelectedEdge(null)
+    setSelectedEdgeFromId(null)
   }, [])
 
   const chainOrder = computeChainOrder(
@@ -1007,7 +1283,7 @@ export function InfiniteCanvas({
    * new prompt/script (and optional change note), replacing src + caption.
    */
   const regenerateItem = useCallback(
-    async (
+    (
       id: string,
       edits: {
         prompt: string
@@ -1032,7 +1308,8 @@ export function InfiniteCanvas({
         })()
       if (!meta) throw new Error('This item has no generation settings and cannot be regenerated')
 
-      beginGen(meta.mediaKind === 'video' ? 'video' : 'image')
+      return enqueue('Regenerate', async () => {
+      setGenerating(true)
       setGenerateError(null)
       try {
         const basePrompt = edits.prompt.trim() || meta.prompt
@@ -1050,13 +1327,13 @@ export function InfiniteCanvas({
             NO_ONSCREEN_TEXT,
             VIDEO_AUDIO_DEFAULT,
           ].join('\n\n')
-          const res = await dressFetch('/generate-video', {
+          const res = await genFetch('/api/generate-video', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               prompt,
               aspect_ratio: meta.aspect ?? '16:9',
-              duration: meta.duration ?? 6,
+              duration: meta.duration ?? 5,
               resolution: meta.resolution ?? '720p',
               provider: edits.provider ?? videoProviderRef.current,
               ...(meta.startSrc
@@ -1073,17 +1350,16 @@ export function InfiniteCanvas({
           const sourceRefs = meta.refs ?? []
           const prompt = withNote
           const images = sourceRefs
-          const res = await dressFetch('/generate-image', {
+          const res = await genFetch('/api/generate-image', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               prompt,
               ...(images.length ? { images } : {}),
-              aspect_ratio: meta.aspect ?? '9:16',
-              image_mode: meta.imageMode ?? imageModeRef.current,
-              provider:
-                (edits.provider as ImageProvider | undefined) ??
-                imageProviderRef.current,
+              aspect_ratio: '9:16',
+              image_mode: imageModeRef.current,
+              provider: imageProviderRef.current,
+              regen: true,
             }),
           })
           const data = (await res.json()) as { src?: string; error?: string }
@@ -1120,10 +1396,7 @@ export function InfiniteCanvas({
                     prompt: basePrompt,
                     script: edits.script || undefined,
                     ...(meta.mediaKind === 'image'
-                      ? {
-                          aspect: meta.aspect ?? '9:16',
-                          imageMode: meta.imageMode ?? imageModeRef.current,
-                        }
+                      ? { imageMode: imageModeRef.current }
                       : {}),
                   },
                 }
@@ -1132,15 +1405,17 @@ export function InfiniteCanvas({
         )
         setSelectedIds([id])
       } catch (err) {
+        if (jobStopped(err)) return
         setGenerateError(
           err instanceof Error ? err.message : 'Regeneration failed',
         )
         throw err
       } finally {
-        endGen()
+        setGenerating(false)
       }
+      })
     },
-    [rememberStill],
+    [],
   )
 
   useEffect(() => {
@@ -1158,11 +1433,11 @@ export function InfiniteCanvas({
       if (typing) return
 
       if (e.key === 'Delete' || e.key === 'Backspace') {
-        const edge = selectedEdgeRef.current
-        if (edge) {
+        const edgeId = selectedEdgeRef.current
+        if (edgeId) {
           e.preventDefault()
-          setChainMap((prev) => clearOutgoing(prev, edge.fromId, edge.toId))
-          setSelectedEdge(null)
+          setChainMap((prev) => clearOutgoing(prev, edgeId))
+          setSelectedEdgeFromId(null)
           return
         }
         const ids = selectedIdsRef.current
@@ -1170,12 +1445,10 @@ export function InfiniteCanvas({
           e.preventDefault()
           const idSet = new Set(ids)
           setItems((prev) => {
-            for (const item of prev) {
-              if (idSet.has(item.id) && item.src.startsWith('blob:')) {
-                URL.revokeObjectURL(item.src)
-              }
-            }
-            return prev.filter((item) => !idSet.has(item.id))
+            const gone = prev.filter((item) => idSet.has(item.id))
+            const kept = prev.filter((item) => !idSet.has(item.id))
+            for (const item of gone) revokeItemBlobs(item, kept)
+            return kept
           })
           setChainMap((prev) => {
             let next = prev
@@ -1215,6 +1488,25 @@ export function InfiniteCanvas({
       window.removeEventListener('keyup', onKeyUp)
     }
   }, [clearSelection, getViewportCenter, resetView, zoomToward])
+
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA' || target?.isContentEditable) return
+      const files: File[] = []
+      for (const item of e.clipboardData?.items ?? []) {
+        if (item.kind !== 'file') continue
+        const file = item.getAsFile()
+        if (!file) continue
+        if (file.type.startsWith('image/') || file.type.startsWith('video/') || isVideoFile(file)) files.push(file)
+      }
+      if (!files.length) return
+      e.preventDefault()
+      void addImagesAtScreen(files, getViewportCenter())
+    }
+    window.addEventListener('paste', onPaste)
+    return () => window.removeEventListener('paste', onPaste)
+  }, [addImagesAtScreen, getViewportCenter])
 
   useEffect(() => {
     const prevent = (e: WheelEvent) => {
@@ -1269,6 +1561,19 @@ export function InfiniteCanvas({
     rememberStill(selectedStill.src, prompt, savedGalleryGroup(selectedStill))
   }
 
+  const placeGalleryStill = async (image: GalleryImage) => {
+    const placed = await addMediaFromSrc(image.url, { kind: 'screen', screen: getViewportCenter() })
+    if (image.kind === 'bikini' || image.kind === 'cosplay') {
+      setItems((prev) =>
+        prev.map((item) =>
+          item.id === placed.id
+            ? { ...item, galleryKind: image.kind, galleryTheme: image.theme }
+            : item,
+        ),
+      )
+    }
+  }
+
   const generatedItems = items
     .filter((i) => i.genMeta || promptFromCaption(i.caption))
     .map((i) => ({ id: i.id, src: i.src, kind: i.kind ?? ('image' as const) }))
@@ -1277,43 +1582,127 @@ export function InfiniteCanvas({
     const item = itemsRef.current.find((i) => i.id === id)
     if (!item) return
     setSelectedIds([id])
-    setSelectedEdge(null)
+    setSelectedEdgeFromId(null)
   }, [])
 
-  const placeGalleryStill = async (image: GalleryImage) => {
-    const created = await addMediaFromSrc(image.url, { kind: 'screen', screen: getViewportCenter() })
-    if (!image.kind) return
-    setItems((prev) =>
-      prev.map((item) =>
-        item.id === created.id
-          ? { ...item, galleryKind: image.kind, galleryTheme: image.theme }
-          : item,
-      ),
+  const placeLiquifyCopy = (sourceId: string, src: string) => {
+    const id = crypto.randomUUID()
+    setItems((prev) => {
+      const source = prev.find((item) => item.id === sourceId)
+      if (!source) return prev
+      zCounter.current += 1
+      return [
+        ...prev,
+        {
+          id,
+          ...pushImageEdit(
+            { src: source.src, prior: source.prior, width: source.width, height: source.height },
+            src,
+          ),
+          kind: 'image' as const,
+          x: source.x + source.width + 28,
+          y: source.y,
+          width: source.width,
+          height: source.height,
+          zIndex: zCounter.current,
+        },
+      ]
+    })
+    setSelectedIds([id])
+    setSelectedEdgeFromId(null)
+  }
+
+  const placeAtCenter = async (
+    src: string,
+    save?: { prompt?: string; kind?: 'bikini' | 'cosplay'; theme?: string },
+  ) => {
+    return addMediaFromSrc(
+      src,
+      { kind: 'screen', screen: getViewportCenter() },
+      'image',
+      undefined,
+      save ?? { prompt: 'Generated' },
     )
   }
 
-  const runAutoBikini = async (personSrc: string, count: 1 | 3) => {
-    const looks = pickBikinis(count)
+  const sentMainPictureFor = useRef('')
+  useEffect(() => {
+    if (!readMainPictureRequest()) return
+    const src = model.mainPictureUrl?.trim()
+    if (!src) return
+    const key = `${model.id}:${src}`
+    if (sentMainPictureFor.current === key) return
+    if (itemsRef.current.some((item) => item.src === src)) {
+      sentMainPictureFor.current = key
+      return
+    }
+    sentMainPictureFor.current = key
+    void addMediaFromSrc(src, { kind: 'screen', screen: getViewportCenter() }).catch(() => {
+      if (sentMainPictureFor.current === key) sentMainPictureFor.current = ''
+    })
+  }, [model.id, model.mainPictureUrl, addMediaFromSrc, getViewportCenter])
+
+  const runBackground = (prompt: string, seed?: number) => {
+    if (!prompt.trim()) return
+    void enqueue('Background', async () => {
+      setGenerating(true)
+      setGeneratingKind('background')
+      setBackgroundNote('Generating background with FLUX…')
+      setGenerateError(null)
+      try {
+        const res = await genFetch('/api/generate-image', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt,
+            aspect_ratio: '9:16',
+            image_mode: imageModeRef.current,
+            provider: imageProviderRef.current,
+            ...(seed != null ? { seed } : {}),
+          }),
+        })
+        const generated = (await res.json()) as { src?: string; error?: string }
+        if (!res.ok || !generated.src) throw new Error(generated.error || 'Background failed')
+        await placeAtCenter(generated.src)
+      } catch (err) {
+        if (jobStopped(err)) return
+        const message = err instanceof Error ? err.message : 'Background failed'
+        setGenerateError(message)
+        throw err
+      } finally {
+        setGenerating(false)
+        setGeneratingKind(null)
+      }
+    })
+  }
+
+  const runAutoBikini = async (personSrc: string, count: 1 | 3 | 5, kind: 'bikini' | 'lingerie' = 'bikini', color?: string) =>
+    enqueue(kind === 'lingerie' ? `Lingerie ${count}` : `Bikini ${count}`, async () => {
+    const picked = pickBikiniLooks(kind, count, await outfitsFor(kind))
+    const looks = picked.map((item) =>
+      count === 1 && color && !item.reference ? { ...item, costume: lookInColor(item.costume, color) } : item,
+    )
     if (!looks[0]) return
-    beginGen('image')
+    setGenerating(true)
     setGenerateError(null)
     try {
       const src = await toDataUri(personSrc)
       const flat = await flattenOnWhite(src)
-      const scene = await isOpaque(personSrc)
-      const ground = scene
-        ? 'Keep the background exactly as in the first image. Do not replace the room.'
-        : 'The white around the person is empty. Do not add a background.'
       for (let i = 0; i < looks.length; i++) {
-        const res = await dressFetch('/generate-image', {
+        const look = looks[i]
+        const images = [flat]
+        if (look.reference) images.push(await toDataUri(look.reference))
+        const res = await genFetch('/api/generate-image', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            prompt: `${autoBikiniPrompt(looks[i])}\n${ground}`,
-            images: [flat],
+            prompt: autoBikiniPrompt(look.costume, kind),
+            images,
             aspect_ratio: '9:16',
             image_mode: imageModeRef.current,
             provider: imageProviderRef.current,
+            gray: true,
+            eight: true,
           }),
         })
         const generated = (await res.json()) as { src?: string; error?: string }
@@ -1327,22 +1716,39 @@ export function InfiniteCanvas({
           },
           'image',
           undefined,
-          { prompt: `Bikini · ${looks[i]}`, kind: 'bikini' },
+          {
+            prompt: kind === 'lingerie' ? 'Lingerie' : 'Bikini',
+            ...(kind === 'bikini' ? { kind: 'bikini' as const } : {}),
+          },
         )
       }
     } catch (err) {
+      if (jobStopped(err)) return
       const message = err instanceof Error ? err.message : 'Auto bikini failed'
       setGenerateError(message)
       throw err
     } finally {
-      endGen()
+      setGenerating(false)
     }
-  }
+    })
 
-  const runCosplay = async (personSrc: string, themeId: string, count: 1 | 2 | 3) => {
-    const costumes = pickCosplay(themeId, count)
-    if (!costumes[0]) return
-    beginGen('image')
+  const runCosplay = async (personSrc: string, themeId: string, count: 1 | 2 | 3, neon = false) =>
+    enqueue(themeId === 'package' ? 'Package' : (COSPLAY_THEMES.find((theme) => theme.id === themeId)?.label ?? 'Cosplay'), async () => {
+    const looks =
+      themeId === 'package'
+        ? (
+            await Promise.all(
+              COSPLAY_PACKAGE.map(async (id) => {
+                const [look] = pickThemeLooks(id, 1, await outfitsFor(id))
+                return look
+              }),
+            )
+          ).filter((look) => look != null)
+        : pickThemeLooks(themeId, count, await outfitsFor(themeId))
+    if (!looks[0]) return
+    const neonColors = neon ? pickNeonColors(looks.length) : []
+    setGenerating(true)
+    setGeneratingKind('image')
     setGenerateError(null)
     try {
       const src = await toDataUri(personSrc)
@@ -1351,21 +1757,26 @@ export function InfiniteCanvas({
       const ground = scene
         ? 'Keep the background exactly as in the first image. Do not replace the room.'
         : 'The white around the person is empty. Do not add a background.'
-      for (let i = 0; i < costumes.length; i++) {
-        const res = await dressFetch('/generate-image', {
+      for (let i = 0; i < looks.length; i++) {
+        const look = looks[i]
+        const images = [flat]
+        if (look.reference) images.push(await toDataUri(look.reference))
+        const res = await genFetch('/api/generate-image', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            prompt: `${cosplayPrompt(costumes[i])}\n${ground}`,
-            images: [flat],
+            prompt: `${cosplayPrompt(look.costume, neonColors[i])}\n${ground}`,
+            images,
             aspect_ratio: '9:16',
             image_mode: imageModeRef.current,
             provider: imageProviderRef.current,
+            cosplay: true,
           }),
         })
         const generated = (await res.json()) as { src?: string; error?: string }
         if (!res.ok || !generated.src) throw new Error(generated.error || 'Cosplay failed')
         const center = getViewportCenter()
+        const themeLabel = COSPLAY_THEMES.find((theme) => theme.id === themeId)?.label ?? themeId
         await addMediaFromSrc(
           generated.src,
           {
@@ -1375,23 +1786,59 @@ export function InfiniteCanvas({
           'image',
           undefined,
           {
-            prompt: `Cosplay · ${COSPLAY_THEMES.find((theme) => theme.id === themeId)?.label ?? themeId}`,
+            prompt: `Cosplay · ${themeLabel}`,
             kind: 'cosplay',
-            theme: themeId,
+            theme: themeId === 'package' ? '' : themeId,
           },
         )
       }
     } catch (err) {
+      if (jobStopped(err)) return
       const message = err instanceof Error ? err.message : 'Cosplay failed'
       setGenerateError(message)
       throw err
     } finally {
-      endGen()
+      setGenerating(false)
     }
-  }
+    })
 
-  const runDress = async (cutout: string, clothing: string | null, text: string, bare = false) => {
-    beginGen('image')
+  const runFlatLay = async (src: string, outfit?: string) =>
+    enqueue('Flat lay', async () => {
+      setGenerating(true)
+      setGenerateError(null)
+      try {
+        const garment = await clothingWithoutWearer(await toDataUri(src), true)
+        const written = outfit?.trim()
+        const res = await genFetch('/api/generate-image', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt: written ? `${flatLayPrompt()}\n\nOutfit details: ${written}` : flatLayPrompt(),
+            images: [garment],
+            aspect_ratio: '9:16',
+            image_mode: imageModeRef.current,
+            provider: imageProviderRef.current,
+            flat_lay: true,
+          }),
+        })
+        const generated = (await res.json()) as { src?: string; error?: string }
+        if (!res.ok || !generated.src) throw new Error(generated.error || 'Flat lay failed')
+        await placeAtCenter(generated.src)
+      } catch (err) {
+        if (jobStopped(err)) return
+        const message = err instanceof Error ? err.message : 'Flat lay failed'
+        setGenerateError(message)
+        throw err
+      } finally {
+        setGenerating(false)
+      }
+    })
+
+  flatLayRef.current = runFlatLay
+
+  const runDress = async (cutout: string, clothing: string | null, text: string, bare = false) =>
+    enqueue(clothing ? 'Clothes' : 'Prompt Dress', async () => {
+    setGenerating(true)
     setGenerateError(null)
     try {
       const flat = await flattenOnWhite(cutout)
@@ -1400,14 +1847,18 @@ export function InfiniteCanvas({
       const ground = scene
         ? 'Keep the background exactly as in the first image. Do not replace the room.'
         : 'The white around the person is empty. Do not add a background.'
-      const prompt = `${dressEditPrompt({
-        userPrompt: text,
-        apiPrompt: text,
-        clothingIndex: clothingUri ? 1 : null,
-        poseIndex: null,
-        undress: bare,
-      })}\n${ground}`
-      const res = await dressFetch('/generate-image', {
+      const prompt = `${
+        clothingUri
+          ? dressEditPrompt({
+              userPrompt: text,
+              apiPrompt: text,
+              clothingIndex: 1,
+              poseIndex: null,
+              undress: bare,
+            })
+          : promptDressPrompt(text)
+      }\n${ground}`
+      const res = await genFetch('/api/generate-image', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1415,37 +1866,25 @@ export function InfiniteCanvas({
           images: clothingUri ? [flat, clothingUri] : [flat],
           aspect_ratio: '9:16',
           image_mode: imageModeRef.current,
-          provider: bare ? 'flux-3-klein' : imageProviderRef.current,
-          ...(clothingUri ? { clothing_index: 1 } : {}),
+          provider: imageProviderRef.current,
+          ...(clothingUri ? { clothing_index: 1, clothes: true } : {}),
         }),
       })
       const generated = (await res.json()) as { src?: string; error?: string }
-      if (!res.ok || !generated.src) throw new Error(generated.error || (bare ? 'Undress failed' : 'Clothes on failed'))
-      const sourceId = findIdBySrc(cutout)
-      const source = sourceId
-        ? itemsRef.current.find((it) => it.id === sourceId)
-        : null
-      const created = await addMediaFromSrc(
-        generated.src,
-        source
-          ? { kind: 'world', x: source.x + source.width + 36, y: source.y }
-          : { kind: 'screen', screen: getViewportCenter() },
-        'image',
-        undefined,
-        { prompt: text.trim() || (bare ? 'Undress' : 'Clothes on') },
-      )
-      linkMade(sourceId, created.id)
+      if (!res.ok || !generated.src) throw new Error(generated.error || (bare ? 'Undress failed' : clothingUri ? 'Clothes on failed' : 'Prompt Dress failed'))
+      await placeAtCenter(generated.src)
     } catch (err) {
+      if (jobStopped(err)) return
       const message = err instanceof Error ? err.message : bare ? 'Undress failed' : 'Clothes on failed'
       setGenerateError(message)
       throw err
     } finally {
-      endGen()
+      setGenerating(false)
     }
-  }
+    })
 
-  const runPose = async (personSrc: string) => {
-    beginGen('image')
+  const runPose = async (personSrc: string) => enqueue('Posing', async () => {
+    setGenerating(true)
     setGenerateError(null)
     try {
       const pose = await toDataUri('/pose-default.png')
@@ -1460,7 +1899,7 @@ export function InfiniteCanvas({
         poseIndex: 1,
         lockFace: true,
       })}\n${ground}`
-      const res = await dressFetch('/generate-image', {
+      const res = await genFetch('/api/generate-image', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1474,41 +1913,16 @@ export function InfiniteCanvas({
       })
       const generated = (await res.json()) as { src?: string; error?: string }
       if (!res.ok || !generated.src) throw new Error(generated.error || 'Pose failed')
-      const sourceId = findIdBySrc(personSrc)
-      const source = sourceId
-        ? itemsRef.current.find((it) => it.id === sourceId)
-        : null
-      const sourcePrompt = source?.genMeta?.prompt ?? source?.caption ?? ''
-      const inherited =
-        source?.galleryKind === 'bikini' || source?.galleryKind === 'cosplay'
-          ? source.galleryKind
-          : sourcePrompt.startsWith('Cosplay')
-            ? 'cosplay'
-            : sourcePrompt.startsWith('Bikini')
-              ? 'bikini'
-              : ''
-      const created = await addMediaFromSrc(
-        generated.src,
-        source
-          ? { kind: 'world', x: source.x + source.width + 36, y: source.y }
-          : { kind: 'screen', screen: getViewportCenter() },
-        'image',
-        undefined,
-        inherited === 'cosplay'
-          ? { prompt: 'Pose', kind: 'cosplay', theme: source?.galleryTheme || '' }
-          : inherited === 'bikini'
-            ? { prompt: 'Bikini', kind: 'bikini' }
-            : { prompt: 'Pose' },
-      )
-      linkMade(sourceId, created.id)
+      await placeAtCenter(generated.src)
     } catch (err) {
+      if (jobStopped(err)) return
       const message = err instanceof Error ? err.message : 'Pose failed'
       setGenerateError(message)
       throw err
     } finally {
-      endGen()
+      setGenerating(false)
     }
-  }
+    })
 
   const cursorClass = isPanning
     ? 'cursor-grabbing'
@@ -1549,7 +1963,7 @@ export function InfiniteCanvas({
                 item={item}
                 selected={selected}
                 showHandles={
-                  selectedIds.length === 1 && selectedIds[0] === item.id
+                  (selectedIds.length === 1 && selectedIds[0] === item.id) || linked
                 }
                 showDisconnect={selected && linked}
                 showRegenerate={
@@ -1561,6 +1975,7 @@ export function InfiniteCanvas({
                 chainTarget={chainHoverId === item.id}
                 onSelect={onItemSelect}
                 onDragStart={onItemDragStart}
+                onDragEnd={onItemDragEnd}
                 onMove={onItemMove}
                 onResize={(id, box) => {
                   setItems((prev) =>
@@ -1568,13 +1983,20 @@ export function InfiniteCanvas({
                   )
                 }}
                 onDelete={onItemDelete}
+                onRestore={(id, mode) => {
+                  setItems((prev) =>
+                    prev.map((item) =>
+                      item.id === id ? (mode === 'reset' ? resetImageEdit(item) : undoImageEdit(item)) : item,
+                    ),
+                  )
+                }}
                 onOpacity={onItemOpacity}
                 onPlaceCutout={async (src, opacity) => {
                   await addMediaFromSrc(
                     src,
                     { kind: 'screen', screen: getViewportCenter() },
                     'image',
-                    opacity == null ? undefined : { opacity },
+                    { cutout: true, ...(opacity == null ? {} : { opacity }) },
                   )
                 }}
                 onMatchColour={async (id, reference) => {
@@ -1591,17 +2013,216 @@ export function InfiniteCanvas({
                   if (!res.ok || !data.src) throw new Error(data.error || 'Colour match failed')
                   const graded = data.src
                   setItems((prev) =>
-                    prev.map((item) => (item.id === id ? { ...item, src: graded } : item)),
+                    prev.map((item) => (item.id === id ? pushImageEdit(item, graded) : item)),
                   )
                 }}
                 srcFor={(id) => items.find((item) => item.id === id)?.src ?? null}
                 onDisconnect={onItemDisconnect}
                 onRegenerate={setRegenId}
+                framePartnerId={frameLocks[item.id] ?? null}
+                onUnlockFrame={(id) => {
+                  setFrameLocks((prev) => {
+                    const other = prev[id]
+                    if (!other) return prev
+                    const next = { ...prev }
+                    delete next[id]
+                    if (next[other] === id) delete next[other]
+                    return next
+                  })
+                }}
+                onReplaceVideo={(id, src) => {
+                  setItems((prev) => prev.map((item) => (item.id === id ? { ...item, src } : item)))
+                }}
                 onChainDragStart={onChainDragStart}
                 onDressImage={runDress}
                 onPoseImage={runPose}
                 onAutoBikini={runAutoBikini}
                 onCosplay={runCosplay}
+                onFlatLay={runFlatLay}
+                onAddOutfit={async (src, themeId) => {
+                  const data = await toDataUri(src)
+                  const clothes = await clothingWithoutWearer(data)
+                  await addOutfit(themeId, clothes)
+                }}
+                onVideoCosplay={(src, themeId, count, neon = false, model = 'grok-imagine-video') => enqueue(`Video ${COSPLAY_THEMES.find((theme) => theme.id === themeId)?.label ?? 'Cosplay'}`, async () => {
+                  const video = items.find((item) => item.src === src && item.kind === 'video')
+                  const costumes = pickCosplay(themeId, count)
+                  if (!video || !costumes[0]) return
+                  const neonColors = neon ? pickNeonColors(count) : []
+                  const spicy = model === 'seedance'
+                  setGenerating(true)
+                  setGeneratingKind('vcosplay')
+                  setCosplayNote(
+                    model === 'seedance'
+                      ? 'Dressing the video with Seedance 2.5 Spicy…'
+                      : model === 'grok-imagine-video-1.5'
+                        ? 'Making a new clip with Grok 1.5…'
+                        : model === 'grok-imagine-video-1.5-lite'
+                          ? 'Making a new clip with Grok 1.5 Lite…'
+                          : 'Dressing the person in the original video…',
+                  )
+                  setGenerateError(null)
+                  try {
+                    const clip = await toDataUri(src)
+                    const aspect = video.height >= video.width ? '9:16' : '16:9'
+                    for (let i = 0; i < costumes.length; i++) {
+                      const prompt = videoCosplayPrompt(costumes[i], neonColors[i])
+                      const res = await genFetch(spicy ? '/api/flux-edit' : '/api/video-cosplay', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(
+                          spicy
+                            ? { video: clip, prompt, engine: model, aspect_ratio: aspect }
+                            : {
+                                video: clip,
+                                prompt,
+                                model,
+                                aspect_ratio: aspect,
+                              },
+                        ),
+                      })
+                      const data = (await res.json()) as { src?: string; error?: string; prompt?: string }
+                      if (!res.ok || !data.src) throw new Error(data.error || 'Video cosplay failed')
+                      const keptPrompt = data.prompt?.trim() || prompt
+                      rememberVideoPrompt(data.src, keptPrompt)
+                      const themeLabel = COSPLAY_THEMES.find((item) => item.id === themeId)?.label ?? 'Cosplay'
+                      const placed = await addMediaFromSrc(
+                        data.src,
+                        { kind: 'world', x: video.x + (video.width + 48) * (i + 1), y: video.y },
+                        'video',
+                        {
+                          caption: `Video | ${themeLabel}`,
+                          genMeta: {
+                            mediaKind: 'video',
+                            prompt: keptPrompt,
+                            aspect: video.height >= video.width ? '9:16' : '16:9',
+                            resolution: '720p',
+                          },
+                        },
+                      )
+                      setItems((prev) =>
+                        prev.map((item) =>
+                          item.id === placed.id ? { ...item, width: video.width, height: video.height } : item,
+                        ),
+                      )
+                    }
+                  } catch (err) {
+                    if (jobStopped(err)) return
+                    const message = err instanceof Error ? err.message : 'Video cosplay failed'
+                    setGenerateError(message)
+                    throw err instanceof Error ? err : new Error(message)
+                  } finally {
+                    setGenerating(false)
+                  }
+                })}
+                onVideoPrompt={(src, prompt, engine) => enqueue('Video prompt', async () => {
+                  const video = items.find((item) => item.src === src && item.kind === 'video')
+                  const text = prompt.trim()
+                  if (!video || !text) return
+                  setPromptNote(
+                    engine === 'flux'
+                      ? 'Editing this video with Flux 3…'
+                      : 'Editing this video with Grok at 720p…',
+                  )
+                  setGenerating(true)
+                  setGeneratingKind('prompt')
+                  setGenerateError(null)
+                  try {
+                    const res = await genFetch(engine === 'flux' ? '/api/flux-edit' : '/api/video-cosplay', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ video: await toDataUri(src), prompt: text }),
+                    })
+                    const data = (await res.json()) as { src?: string; error?: string; prompt?: string }
+                    if (!res.ok || !data.src) throw new Error(data.error || 'Prompt failed')
+                    const keptPrompt = data.prompt?.trim() || text
+                    rememberVideoPrompt(data.src, keptPrompt)
+                    const placed = await addMediaFromSrc(
+                      data.src,
+                      { kind: 'world', x: video.x + video.width + 48, y: video.y },
+                      'video',
+                      {
+                        caption: `Video | ${keptPrompt}`,
+                        genMeta: {
+                          mediaKind: 'video',
+                          prompt: keptPrompt,
+                          aspect: video.height >= video.width ? '9:16' : '16:9',
+                          resolution: '720p',
+                        },
+                      },
+                    )
+                    setItems((prev) =>
+                      prev.map((item) =>
+                        item.id === placed.id ? { ...item, width: video.width, height: video.height } : item,
+                      ),
+                    )
+                  } catch (err) {
+                    if (jobStopped(err)) return
+                    const message = err instanceof Error ? err.message : 'Prompt failed'
+                    setGenerateError(message)
+                    throw err instanceof Error ? err : new Error(message)
+                  } finally {
+                    setGenerating(false)
+                  }
+                })}
+                onMakeMotion={(id, prompt, duration, engine) => enqueue('Motion', async () => {
+                  const photo = items.find((item) => item.id === id)
+                  if (!photo || photo.kind === 'video') return
+                  setMakeNote(
+                    engine === 'seedance'
+                      ? 'Making motion with Seedance 2.0 Fast…'
+                      : 'Making motion with Grok Imagine 1.5…',
+                  )
+                  setGenerating(true)
+                  setGeneratingKind('make')
+                  setGenerateError(null)
+                  try {
+                    const frame = await toDataUri(photo.src)
+                    const aspect = photo.height >= photo.width ? '9:16' : '16:9'
+                    const res = await genFetch('/api/generate-video', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        prompt,
+                        aspect_ratio: aspect,
+                        duration,
+                        resolution: '720p',
+                        provider: engine === 'seedance' ? 'seedance-fast' : 'grok',
+                        start_image: frame,
+                      }),
+                    })
+                    const data = (await res.json()) as { src?: string; error?: string; prompt?: string }
+                    if (!res.ok || !data.src) throw new Error(data.error || 'Motion failed')
+                    const keptPrompt = data.prompt?.trim() || prompt
+                    rememberVideoPrompt(data.src, keptPrompt)
+                    await addMediaFromSrc(
+                      data.src,
+                      { kind: 'world', x: photo.x + photo.width + 48, y: photo.y },
+                      'video',
+                      {
+                        caption: `Video | ${keptPrompt}`,
+                        genMeta: {
+                          mediaKind: 'video',
+                          prompt: keptPrompt,
+                          aspect,
+                          duration,
+                          resolution: '720p',
+                        },
+                      },
+                    )
+                  } catch (err) {
+                    if (jobStopped(err)) return
+                    const message = err instanceof Error ? err.message : 'Motion failed'
+                    setGenerateError(message)
+                    throw err instanceof Error ? err : new Error(message)
+                  } finally {
+                    setGenerating(false)
+                  }
+                })}
+                onReplaceImage={placeLiquifyCopy}
+                onEditImage={(id, src, size) => {
+                  setItems((prev) => prev.map((item) => (item.id === id ? pushImageEdit(item, src, size) : item)))
+                }}
                 getScale={getScale}
               />
             )
@@ -1610,24 +2231,166 @@ export function InfiniteCanvas({
             items={items}
             edges={chainEdges}
             scale={scaleUi}
-            selectedEdge={selectedEdge}
+            selectedEdgeFromId={selectedEdgeFromId}
             preview={chainPreview}
             onSelectEdge={onSelectEdge}
-            clothesBusy={generating}
+            clothesBusy={false}
+            colourBusy={generating}
+            onMatchColour={(fromId, toId) => {
+              const from = items.find((item) => item.id === fromId)
+              const to = items.find((item) => item.id === toId)
+              if (!from || !to || from.kind === 'video' || to.kind === 'video') return
+              void enqueue('Match colour', async () => {
+                setGenerating(true)
+                setGenerateError(null)
+                try {
+                  const res = await genFetch('/api/match-colour', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      src: await toDataUri(to.src),
+                      reference: await toDataUri(from.src),
+                      engine: 'color-matcher',
+                    }),
+                  })
+                  const data = (await res.json()) as { src?: string; error?: string }
+                  if (!res.ok || !data.src) throw new Error(data.error || 'Colour match failed')
+                  setItems((prev) =>
+                    prev.map((item) => (item.id === toId && data.src ? pushImageEdit(item, data.src) : item)),
+                  )
+                } catch (err) {
+                  if (jobStopped(err)) return
+                  setGenerateError(err instanceof Error ? err.message : 'Colour match failed')
+                  throw err
+                } finally {
+                  setGenerating(false)
+                }
+              })
+            }}
+            onVideoClothesOn={(fromId, toId, note) => {
+              const clothes = items.find((item) => item.id === fromId)
+              const video = items.find((item) => item.id === toId)
+              const typed = note?.trim() ?? ''
+              if (!clothes || !video || clothes.kind === 'video' || video.kind !== 'video') return
+              if (note !== null && !typed) return
+              void enqueue('Clothes on', async () => {
+              setGenerating(true)
+              setGeneratingKind('vcosplay')
+              setGenerateError(null)
+                const prompt =
+                  note === null
+                    ? videoClothesReferencePrompt()
+                    : `${typed}\n\nThe instruction above is the main one. Follow it first.\n${videoClothesOnPrompt()}`
+                const clothing = await clothingWithoutWearer(await toDataUri(clothes.src))
+                const res = await genFetch('/api/video-cosplay', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    video: await toDataUri(video.src),
+                    image: clothing,
+                    prompt,
+                  }),
+                })
+                const data = (await res.json()) as { src?: string; error?: string; prompt?: string }
+                if (!res.ok || !data.src) throw new Error(data.error || 'Clothes on failed')
+                const keptPrompt = data.prompt?.trim() || prompt
+                rememberVideoPrompt(data.src, keptPrompt)
+                const placed = await addMediaFromSrc(
+                  data.src,
+                  { kind: 'world', x: video.x + video.width + 48, y: video.y },
+                  'video',
+                  {
+                    caption: `Video | ${keptPrompt}`,
+                    genMeta: {
+                      mediaKind: 'video',
+                      prompt: keptPrompt,
+                      aspect: video.height >= video.width ? '9:16' : '16:9',
+                      resolution: '720p',
+                    },
+                  },
+                )
+                setItems((prev) =>
+                  prev.map((item) =>
+                    item.id === placed.id ? { ...item, width: video.width, height: video.height } : item,
+                  ),
+                )
+              })
+                .catch((err: unknown) => {
+                  if (jobStopped(err)) return
+                  setGenerateError(err instanceof Error ? err.message : 'Clothes on failed')
+                })
+                .finally(() => setGenerating(false))
+            }}
             onClothesOn={(fromId, toId) => {
               const from = items.find((item) => item.id === fromId)
               const to = items.find((item) => item.id === toId)
               if (!from || !to || from.kind === 'video' || to.kind === 'video') return
               void runDress(to.src, from.src, '')
                 .then(() => {
-                  setChainMap((prev) => clearOutgoing(prev, fromId, toId))
-                  setSelectedEdge((cur) =>
-                    cur?.fromId === fromId && cur.toId === toId ? null : cur,
-                  )
+                  setChainMap((prev) => clearOutgoing(prev, fromId))
+                  setSelectedEdgeFromId((cur) => (cur === fromId ? null : cur))
                 })
                 .catch(() => {})
             }}
+            onSeedanceMotion={(fromId, toId) => {
+              const clothes = items.find((item) => item.id === fromId)
+              const video = items.find((item) => item.id === toId)
+              if (!clothes || !video || clothes.kind === 'video' || video.kind !== 'video') return
+              void enqueue('Grok', async () => {
+              setGenerating(true)
+              setGeneratingKind('seedance')
+              setGenerateError(null)
+                const clothing = await clothingWithoutWearer(await toDataUri(clothes.src))
+                const prompt = videoGrokClothesPrompt()
+                const res = await genFetch('/api/video-cosplay', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    image: clothing,
+                    video: await toDataUri(video.src),
+                    prompt,
+                  }),
+                })
+                const data = (await res.json()) as { src?: string; error?: string; prompt?: string }
+                if (!res.ok || !data.src) throw new Error(data.error || 'Grok motion failed')
+                const keptPrompt = data.prompt?.trim() || prompt
+                rememberVideoPrompt(data.src, keptPrompt)
+                const placed = await addMediaFromSrc(
+                  data.src,
+                  { kind: 'world', x: video.x + video.width + 48, y: video.y },
+                  'video',
+                  {
+                    caption: 'Video | Grok Motion',
+                    genMeta: {
+                      mediaKind: 'video',
+                      prompt: keptPrompt,
+                      aspect: video.height >= video.width ? '9:16' : '16:9',
+                      resolution: '720p',
+                    },
+                  },
+                )
+                setItems((prev) =>
+                  prev.map((item) =>
+                    item.id === placed.id ? { ...item, width: video.width, height: video.height } : item,
+                  ),
+                )
+              })
+                .catch((err: unknown) => {
+                  if (jobStopped(err)) return
+                  setGenerateError(err instanceof Error ? err.message : 'Grok motion failed')
+                })
+                .finally(() => setGenerating(false))
+            }}
+            onLiquify={(fromId, toId) => {
+              const from = items.find((item) => item.id === fromId)
+              const to = items.find((item) => item.id === toId)
+              if (!from || !to || from.kind === 'video' || to.kind === 'video') return
+              setLiquifyPair({ fromId, toId })
+            }}
             onMergeIn={(fromId, toId) => {
+              const fromNow = items.find((item) => item.id === fromId)
+              const toNow = items.find((item) => item.id === toId)
+              const syncVideos = fromNow?.kind === 'video' && toNow?.kind === 'video'
               setItems((prev) => {
                 const from = prev.find((item) => item.id === fromId)
                 const to = prev.find((item) => item.id === toId)
@@ -1647,43 +2410,128 @@ export function InfiniteCanvas({
                     : item,
                 )
               })
-              setChainMap((prev) => clearOutgoing(prev, fromId, toId))
-              setSelectedEdge((cur) =>
-                cur?.fromId === fromId && cur.toId === toId ? null : cur,
-              )
+              if (syncVideos) playStackedVideosFromStart(fromId, toId)
+              setChainMap((prev) => clearOutgoing(prev, fromId))
+              setSelectedEdgeFromId((cur) => (cur === fromId ? null : cur))
+            }}
+            onFrameLock={(fromId, toId) => {
+              const fromNow = items.find((item) => item.id === fromId)
+              const toNow = items.find((item) => item.id === toId)
+              if (!fromNow || !toNow || fromNow.kind !== 'video' || toNow.kind !== 'video') return
+              setItems((prev) => {
+                const from = prev.find((item) => item.id === fromId)
+                const to = prev.find((item) => item.id === toId)
+                if (!from || !to) return prev
+                zCounter.current = Math.max(zCounter.current, to.zIndex) + 1
+                const z = zCounter.current
+                return prev.map((item) =>
+                  item.id === fromId
+                    ? { ...item, width: to.width, height: to.height, x: to.x, y: to.y, zIndex: z }
+                    : item,
+                )
+              })
+              setFrameLocks((prev) => {
+                const next = { ...prev }
+                const drop = (id: string) => {
+                  const other = next[id]
+                  if (!other) return
+                  delete next[id]
+                  if (next[other] === id) delete next[other]
+                }
+                drop(fromId)
+                drop(toId)
+                next[fromId] = toId
+                next[toId] = fromId
+                return next
+              })
+              playStackedVideosFromStart(fromId, toId)
+              setChainMap((prev) => clearOutgoing(prev, fromId))
+              setSelectedEdgeFromId((cur) => (cur === fromId ? null : cur))
             }}
           />
         </div>
 
-        {items.length === 0 && !generating && (
-          <div className="empty-state">
-            <p className="empty-title">Infinite canvas</p>
-            <p className="empty-body">
-              Drop a person photo here. Use the menu on the image to change the clothes.
-            </p>
+        {queue.length > 0 && (
+          <div
+            className="gen-queue"
+            aria-label={`${queue.filter((job) => job.status === 'processing').length} processing, ${queue.filter((job) => job.status === 'pending').length} pending`}
+          >
+            {queue.map((job) => {
+              const status = job.status === 'processing' ? 'Processing' : 'Pending'
+              return (
+                <button
+                  key={job.id}
+                  type="button"
+                  className={job.status === 'processing' ? 'gen-cube is-processing' : 'gen-cube is-pending'}
+                  title={`${job.label} · ${status}`}
+                  aria-label={`${job.label}, ${status}`}
+                  aria-haspopup="menu"
+                  aria-expanded={stopAt?.id === job.id}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    const rect = e.currentTarget.getBoundingClientRect()
+                    setStopAt((cur) =>
+                      cur?.id === job.id
+                        ? null
+                        : { id: job.id, top: rect.bottom + 6, left: rect.left + rect.width / 2 },
+                    )
+                  }}
+                />
+              )
+            })}
           </div>
+        )}
+
+        {stopAt &&
+          queue.some((job) => job.id === stopAt.id) &&
+          createPortal(
+            <div
+              className="gen-cube-pop"
+              role="menu"
+              aria-label="Stop generation"
+              style={{ top: stopAt.top, left: stopAt.left }}
+              onPointerDown={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  genQueue.current?.cancel(stopAt.id)
+                  setStopAt(null)
+                }}
+              >
+                Stop
+              </button>
+            </div>,
+            document.getElementById('sugar-dress-root') ?? document.body,
+          )}
+
+        {generateError && (
+          <button type="button" className="gen-overlay is-error" role="alert" onClick={() => setGenerateError(null)}>
+            {generateError}
+          </button>
         )}
 
         {generating && (
           <div className="gen-overlay" aria-live="polite">
             <span className="gen-pulse" />
-            {generatingKind === 'video'
-              ? `Generating video with ${providerLabel(videoProvider)}…`
-              : `Generating with ${imageProviderLabel(imageProvider)} · ${imageMode === '720' ? '720' : 'Speed'}…`}
-          </div>
-        )}
-
-        {generateError && !generating && (
-          <div className="gen-error" role="alert">
-            <p>{generateError}</p>
-            <button
-              type="button"
-              className="gen-error-dismiss"
-              aria-label="Dismiss error"
-              onClick={() => setGenerateError(null)}
-            >
-              Dismiss
-            </button>
+            {generatingKind === 'make'
+              ? makeNote
+              : generatingKind === 'fps'
+                ? 'Matching frame rate…'
+              : generatingKind === 'seedance'
+                ? 'Putting the photo’s clothes on the person with Grok…'
+              : generatingKind === 'vcosplay'
+                ? cosplayNote
+              : generatingKind === 'prompt'
+                ? promptNote
+              : generatingKind === 'video'
+                ? `Generating video with ${providerLabel(videoProvider)}…`
+              : generatingKind === 'background'
+                ? backgroundNote
+                : `Generating with ${imageProviderLabel(imageProvider)} · ${imageMode === '720' ? '720' : 'Speed'}…`}
           </div>
         )}
 
@@ -1737,6 +2585,7 @@ export function InfiniteCanvas({
         imageProvider={imageProvider}
         onImageProviderChange={setImageProvider}
         genBusy={generating}
+        onBackground={runBackground}
         modelId={model.id}
         modelLabel={modelLabel}
         modelAvatar={model.avatar}
@@ -1756,6 +2605,25 @@ export function InfiniteCanvas({
           onClose={() => setGalleryOpen(false)}
         />
       ) : null}
+
+      {liquifyPair &&
+        (() => {
+          const from = items.find((item) => item.id === liquifyPair.fromId)
+          const to = items.find((item) => item.id === liquifyPair.toId)
+          if (!from || !to) return null
+          return createPortal(
+            <Liquify
+              src={from.src}
+              under={to.src}
+              onCancel={() => setLiquifyPair(null)}
+              onApply={(next) => {
+                placeLiquifyCopy(from.id, next)
+                setLiquifyPair(null)
+              }}
+            />,
+            document.getElementById('sugar-dress-root') ?? document.body,
+          )
+        })()}
 
       {regenTarget && (
         <RegenerateDialog
@@ -1778,7 +2646,7 @@ export function InfiniteCanvas({
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/*"
+        accept="image/*,video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm,.m4v"
         multiple
         className="sr-only"
         onChange={async (e) => {

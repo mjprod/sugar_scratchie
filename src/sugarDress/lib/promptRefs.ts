@@ -14,7 +14,7 @@ export type MediaKind = 'image' | 'video'
 export type ImageMode = 'speed' | '720'
 
 export type VideoResolution = '480p' | '720p' | '1080p'
-export type VideoDuration = 6 | 10 | 15
+export type VideoDuration = 5 | 6 | 10 | 15
 
 export const IMAGE_MODES: { value: ImageMode; label: string }[] = [
   { value: 'speed', label: 'Speed' },
@@ -33,7 +33,7 @@ export const ASPECT_RATIOS: { value: AspectRatio; label: string }[] = [
 ]
 
 export const VIDEO_RESOLUTIONS: VideoResolution[] = ['480p', '720p', '1080p']
-export const VIDEO_DURATIONS: VideoDuration[] = [6, 10, 15]
+export const VIDEO_DURATIONS: VideoDuration[] = [5, 6, 10, 15]
 
 /** How many refs can sit in the @ pool (canvas select / upload). */
 export const MAX_REFS = 9
