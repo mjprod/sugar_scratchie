@@ -192,19 +192,15 @@ function loadVideoSize(src: string): Promise<{ width: number; height: number }> 
   })
 }
 
-let activeJobSignal: AbortSignal | null = null
-
 function genFetch(input: RequestInfo | URL, init?: RequestInit) {
-  const signal = init?.signal ?? activeJobSignal ?? undefined
-  const next = signal ? { ...init, signal } : init
   if (typeof input === 'string' && input.startsWith('/api/')) {
-    return dressFetch(input.slice('/api'.length), next)
+    return dressFetch(input.slice('/api'.length), init)
   }
-  return fetch(input, next)
+  return fetch(input, init)
 }
 
-function jobStopped(err?: unknown) {
-  return activeJobSignal?.aborted === true || (err instanceof Error && err.name === 'AbortError')
+function jobStopped(err?: unknown, signal?: AbortSignal) {
+  return signal?.aborted === true || (err instanceof Error && err.name === 'AbortError')
 }
 
 /** Drop a wearer from a worn photo. A product shot is kept whole, so the collar and badges stay. */
@@ -297,14 +293,8 @@ export function InfiniteCanvas({
   const [queue, setQueue] = useState<GenTicket[]>([])
   const [stopAt, setStopAt] = useState<{ id: string; top: number; left: number } | null>(null)
   genQueue.current.onChange = () => setQueue(genQueue.current?.tickets() ?? [])
-  const enqueue = (label: string, run: () => Promise<void>) =>
-    genQueue.current!.push(label, (signal) => {
-      const prev = activeJobSignal
-      activeJobSignal = signal
-      return run().finally(() => {
-        if (activeJobSignal === signal) activeJobSignal = prev
-      })
-    })
+  const enqueue = (label: string, run: (signal: AbortSignal) => Promise<void>) =>
+    genQueue.current!.push(label, run)
   useEffect(() => {
     if (!stopAt) return
     if (!queue.some((job) => job.id === stopAt.id)) {
@@ -587,7 +577,7 @@ export function InfiniteCanvas({
   )
 
   const generateFromPrompt = useCallback(
-    (payload: PromptSubmitPayload) => enqueue('Generate', async () => {
+    (payload: PromptSubmitPayload) => enqueue('Generate', async (signal) => {
       setGenerating(true)
       setGeneratingKind(payload.mediaKind === 'video' ? 'video' : 'image')
       setGenerateError(null)
@@ -617,6 +607,7 @@ export function InfiniteCanvas({
 
           const res = await genFetch('/api/generate-video', {
             method: 'POST',
+            signal,
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               prompt,
@@ -687,6 +678,7 @@ export function InfiniteCanvas({
         const sourceRefs = images.slice()
         const res = await genFetch('/api/generate-image', {
           method: 'POST',
+          signal,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(
             images.length
@@ -755,7 +747,7 @@ export function InfiniteCanvas({
           )
         }
       } catch (err) {
-        if (jobStopped(err)) return
+        if (jobStopped(err, signal)) return
         setGenerateError(err instanceof Error ? err.message : 'Generation failed')
       } finally {
         setGenerating(false)
@@ -1308,7 +1300,7 @@ export function InfiniteCanvas({
         })()
       if (!meta) throw new Error('This item has no generation settings and cannot be regenerated')
 
-      return enqueue('Regenerate', async () => {
+      return enqueue('Regenerate', async (signal) => {
       setGenerating(true)
       setGenerateError(null)
       try {
@@ -1329,6 +1321,7 @@ export function InfiniteCanvas({
           ].join('\n\n')
           const res = await genFetch('/api/generate-video', {
             method: 'POST',
+            signal,
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               prompt,
@@ -1352,6 +1345,7 @@ export function InfiniteCanvas({
           const images = sourceRefs
           const res = await genFetch('/api/generate-image', {
             method: 'POST',
+            signal,
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               prompt,
@@ -1405,7 +1399,7 @@ export function InfiniteCanvas({
         )
         setSelectedIds([id])
       } catch (err) {
-        if (jobStopped(err)) return
+        if (jobStopped(err, signal)) return
         setGenerateError(
           err instanceof Error ? err.message : 'Regeneration failed',
         )
@@ -1644,7 +1638,7 @@ export function InfiniteCanvas({
 
   const runBackground = (prompt: string, seed?: number) => {
     if (!prompt.trim()) return
-    void enqueue('Background', async () => {
+    void enqueue('Background', async (signal) => {
       setGenerating(true)
       setGeneratingKind('background')
       setBackgroundNote('Generating background with FLUX…')
@@ -1652,6 +1646,7 @@ export function InfiniteCanvas({
       try {
         const res = await genFetch('/api/generate-image', {
           method: 'POST',
+          signal,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             prompt,
@@ -1665,7 +1660,7 @@ export function InfiniteCanvas({
         if (!res.ok || !generated.src) throw new Error(generated.error || 'Background failed')
         await placeAtCenter(generated.src)
       } catch (err) {
-        if (jobStopped(err)) return
+        if (jobStopped(err, signal)) return
         const message = err instanceof Error ? err.message : 'Background failed'
         setGenerateError(message)
         throw err
@@ -1677,7 +1672,7 @@ export function InfiniteCanvas({
   }
 
   const runAutoBikini = async (personSrc: string, count: 1 | 3 | 5, kind: 'bikini' | 'lingerie' = 'bikini', color?: string) =>
-    enqueue(kind === 'lingerie' ? `Lingerie ${count}` : `Bikini ${count}`, async () => {
+    enqueue(kind === 'lingerie' ? `Lingerie ${count}` : `Bikini ${count}`, async (signal) => {
     const picked = pickBikiniLooks(kind, count, await outfitsFor(kind))
     const looks = picked.map((item) =>
       count === 1 && color && !item.reference ? { ...item, costume: lookInColor(item.costume, color) } : item,
@@ -1694,6 +1689,7 @@ export function InfiniteCanvas({
         if (look.reference) images.push(await toDataUri(look.reference))
         const res = await genFetch('/api/generate-image', {
           method: 'POST',
+          signal,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             prompt: autoBikiniPrompt(look.costume, kind),
@@ -1723,7 +1719,7 @@ export function InfiniteCanvas({
         )
       }
     } catch (err) {
-      if (jobStopped(err)) return
+      if (jobStopped(err, signal)) return
       const message = err instanceof Error ? err.message : 'Auto bikini failed'
       setGenerateError(message)
       throw err
@@ -1733,7 +1729,7 @@ export function InfiniteCanvas({
     })
 
   const runCosplay = async (personSrc: string, themeId: string, count: 1 | 2 | 3, neon = false) =>
-    enqueue(themeId === 'package' ? 'Package' : (COSPLAY_THEMES.find((theme) => theme.id === themeId)?.label ?? 'Cosplay'), async () => {
+    enqueue(themeId === 'package' ? 'Package' : (COSPLAY_THEMES.find((theme) => theme.id === themeId)?.label ?? 'Cosplay'), async (signal) => {
     const looks =
       themeId === 'package'
         ? (
@@ -1763,6 +1759,7 @@ export function InfiniteCanvas({
         if (look.reference) images.push(await toDataUri(look.reference))
         const res = await genFetch('/api/generate-image', {
           method: 'POST',
+          signal,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             prompt: `${cosplayPrompt(look.costume, neonColors[i])}\n${ground}`,
@@ -1793,7 +1790,7 @@ export function InfiniteCanvas({
         )
       }
     } catch (err) {
-      if (jobStopped(err)) return
+      if (jobStopped(err, signal)) return
       const message = err instanceof Error ? err.message : 'Cosplay failed'
       setGenerateError(message)
       throw err
@@ -1803,7 +1800,7 @@ export function InfiniteCanvas({
     })
 
   const runFlatLay = async (src: string, outfit?: string) =>
-    enqueue('Flat lay', async () => {
+    enqueue('Flat lay', async (signal) => {
       setGenerating(true)
       setGenerateError(null)
       try {
@@ -1811,6 +1808,7 @@ export function InfiniteCanvas({
         const written = outfit?.trim()
         const res = await genFetch('/api/generate-image', {
           method: 'POST',
+          signal,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             prompt: written ? `${flatLayPrompt()}\n\nOutfit details: ${written}` : flatLayPrompt(),
@@ -1825,7 +1823,7 @@ export function InfiniteCanvas({
         if (!res.ok || !generated.src) throw new Error(generated.error || 'Flat lay failed')
         await placeAtCenter(generated.src)
       } catch (err) {
-        if (jobStopped(err)) return
+        if (jobStopped(err, signal)) return
         const message = err instanceof Error ? err.message : 'Flat lay failed'
         setGenerateError(message)
         throw err
@@ -1837,7 +1835,7 @@ export function InfiniteCanvas({
   flatLayRef.current = runFlatLay
 
   const runDress = async (cutout: string, clothing: string | null, text: string, bare = false) =>
-    enqueue(clothing ? 'Clothes' : 'Prompt Dress', async () => {
+    enqueue(clothing ? 'Clothes' : 'Prompt Dress', async (signal) => {
     setGenerating(true)
     setGenerateError(null)
     try {
@@ -1860,6 +1858,7 @@ export function InfiniteCanvas({
       }\n${ground}`
       const res = await genFetch('/api/generate-image', {
         method: 'POST',
+        signal,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           prompt,
@@ -1867,14 +1866,14 @@ export function InfiniteCanvas({
           aspect_ratio: '9:16',
           image_mode: imageModeRef.current,
           provider: imageProviderRef.current,
-          ...(clothingUri ? { clothing_index: 1, clothes: true } : {}),
+          ...(clothingUri ? { clothing_index: 1, clothes: true } : { dress: true }),
         }),
       })
       const generated = (await res.json()) as { src?: string; error?: string }
       if (!res.ok || !generated.src) throw new Error(generated.error || (bare ? 'Undress failed' : clothingUri ? 'Clothes on failed' : 'Prompt Dress failed'))
       await placeAtCenter(generated.src)
     } catch (err) {
-      if (jobStopped(err)) return
+      if (jobStopped(err, signal)) return
       const message = err instanceof Error ? err.message : bare ? 'Undress failed' : 'Clothes on failed'
       setGenerateError(message)
       throw err
@@ -1883,7 +1882,7 @@ export function InfiniteCanvas({
     }
     })
 
-  const runPose = async (personSrc: string) => enqueue('Posing', async () => {
+  const runPose = async (personSrc: string) => enqueue('Posing', async (signal) => {
     setGenerating(true)
     setGenerateError(null)
     try {
@@ -1901,6 +1900,7 @@ export function InfiniteCanvas({
       })}\n${ground}`
       const res = await genFetch('/api/generate-image', {
         method: 'POST',
+        signal,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           prompt,
@@ -1915,7 +1915,7 @@ export function InfiniteCanvas({
       if (!res.ok || !generated.src) throw new Error(generated.error || 'Pose failed')
       await placeAtCenter(generated.src)
     } catch (err) {
-      if (jobStopped(err)) return
+      if (jobStopped(err, signal)) return
       const message = err instanceof Error ? err.message : 'Pose failed'
       setGenerateError(message)
       throw err
@@ -2044,7 +2044,7 @@ export function InfiniteCanvas({
                   const clothes = await clothingWithoutWearer(data)
                   await addOutfit(themeId, clothes)
                 }}
-                onVideoCosplay={(src, themeId, count, neon = false, model = 'grok-imagine-video') => enqueue(`Video ${COSPLAY_THEMES.find((theme) => theme.id === themeId)?.label ?? 'Cosplay'}`, async () => {
+                onVideoCosplay={(src, themeId, count, neon = false, model = 'grok-imagine-video') => enqueue(`Video ${COSPLAY_THEMES.find((theme) => theme.id === themeId)?.label ?? 'Cosplay'}`, async (signal) => {
                   const video = items.find((item) => item.src === src && item.kind === 'video')
                   const costumes = pickCosplay(themeId, count)
                   if (!video || !costumes[0]) return
@@ -2069,6 +2069,7 @@ export function InfiniteCanvas({
                       const prompt = videoCosplayPrompt(costumes[i], neonColors[i])
                       const res = await genFetch(spicy ? '/api/flux-edit' : '/api/video-cosplay', {
                         method: 'POST',
+                        signal,
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify(
                           spicy
@@ -2107,7 +2108,7 @@ export function InfiniteCanvas({
                       )
                     }
                   } catch (err) {
-                    if (jobStopped(err)) return
+                    if (jobStopped(err, signal)) return
                     const message = err instanceof Error ? err.message : 'Video cosplay failed'
                     setGenerateError(message)
                     throw err instanceof Error ? err : new Error(message)
@@ -2115,7 +2116,7 @@ export function InfiniteCanvas({
                     setGenerating(false)
                   }
                 })}
-                onVideoPrompt={(src, prompt, engine) => enqueue('Video prompt', async () => {
+                onVideoPrompt={(src, prompt, engine) => enqueue('Video prompt', async (signal) => {
                   const video = items.find((item) => item.src === src && item.kind === 'video')
                   const text = prompt.trim()
                   if (!video || !text) return
@@ -2130,6 +2131,7 @@ export function InfiniteCanvas({
                   try {
                     const res = await genFetch(engine === 'flux' ? '/api/flux-edit' : '/api/video-cosplay', {
                       method: 'POST',
+                      signal,
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({ video: await toDataUri(src), prompt: text }),
                     })
@@ -2157,7 +2159,7 @@ export function InfiniteCanvas({
                       ),
                     )
                   } catch (err) {
-                    if (jobStopped(err)) return
+                    if (jobStopped(err, signal)) return
                     const message = err instanceof Error ? err.message : 'Prompt failed'
                     setGenerateError(message)
                     throw err instanceof Error ? err : new Error(message)
@@ -2165,7 +2167,7 @@ export function InfiniteCanvas({
                     setGenerating(false)
                   }
                 })}
-                onMakeMotion={(id, prompt, duration, engine) => enqueue('Motion', async () => {
+                onMakeMotion={(id, prompt, duration, engine) => enqueue('Motion', async (signal) => {
                   const photo = items.find((item) => item.id === id)
                   if (!photo || photo.kind === 'video') return
                   setMakeNote(
@@ -2181,6 +2183,7 @@ export function InfiniteCanvas({
                     const aspect = photo.height >= photo.width ? '9:16' : '16:9'
                     const res = await genFetch('/api/generate-video', {
                       method: 'POST',
+                      signal,
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({
                         prompt,
@@ -2211,7 +2214,7 @@ export function InfiniteCanvas({
                       },
                     )
                   } catch (err) {
-                    if (jobStopped(err)) return
+                    if (jobStopped(err, signal)) return
                     const message = err instanceof Error ? err.message : 'Motion failed'
                     setGenerateError(message)
                     throw err instanceof Error ? err : new Error(message)
@@ -2240,12 +2243,13 @@ export function InfiniteCanvas({
               const from = items.find((item) => item.id === fromId)
               const to = items.find((item) => item.id === toId)
               if (!from || !to || from.kind === 'video' || to.kind === 'video') return
-              void enqueue('Match colour', async () => {
+              void enqueue('Match colour', async (signal) => {
                 setGenerating(true)
                 setGenerateError(null)
                 try {
                   const res = await genFetch('/api/match-colour', {
                     method: 'POST',
+                    signal,
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                       src: await toDataUri(to.src),
@@ -2259,7 +2263,7 @@ export function InfiniteCanvas({
                     prev.map((item) => (item.id === toId && data.src ? pushImageEdit(item, data.src) : item)),
                   )
                 } catch (err) {
-                  if (jobStopped(err)) return
+                  if (jobStopped(err, signal)) return
                   setGenerateError(err instanceof Error ? err.message : 'Colour match failed')
                   throw err
                 } finally {
@@ -2273,10 +2277,11 @@ export function InfiniteCanvas({
               const typed = note?.trim() ?? ''
               if (!clothes || !video || clothes.kind === 'video' || video.kind !== 'video') return
               if (note !== null && !typed) return
-              void enqueue('Clothes on', async () => {
-              setGenerating(true)
-              setGeneratingKind('vcosplay')
-              setGenerateError(null)
+              void enqueue('Clothes on', async (signal) => {
+                setGenerating(true)
+                setGeneratingKind('vcosplay')
+                setGenerateError(null)
+                try {
                 const prompt =
                   note === null
                     ? videoClothesReferencePrompt()
@@ -2284,6 +2289,7 @@ export function InfiniteCanvas({
                 const clothing = await clothingWithoutWearer(await toDataUri(clothes.src))
                 const res = await genFetch('/api/video-cosplay', {
                   method: 'POST',
+                  signal,
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({
                     video: await toDataUri(video.src),
@@ -2314,12 +2320,14 @@ export function InfiniteCanvas({
                     item.id === placed.id ? { ...item, width: video.width, height: video.height } : item,
                   ),
                 )
-              })
-                .catch((err: unknown) => {
-                  if (jobStopped(err)) return
+                } catch (err) {
+                  if (jobStopped(err, signal)) return
                   setGenerateError(err instanceof Error ? err.message : 'Clothes on failed')
-                })
-                .finally(() => setGenerating(false))
+                  throw err
+                } finally {
+                  setGenerating(false)
+                }
+              })
             }}
             onClothesOn={(fromId, toId) => {
               const from = items.find((item) => item.id === fromId)
@@ -2336,14 +2344,16 @@ export function InfiniteCanvas({
               const clothes = items.find((item) => item.id === fromId)
               const video = items.find((item) => item.id === toId)
               if (!clothes || !video || clothes.kind === 'video' || video.kind !== 'video') return
-              void enqueue('Grok', async () => {
-              setGenerating(true)
-              setGeneratingKind('seedance')
-              setGenerateError(null)
+              void enqueue('Grok', async (signal) => {
+                setGenerating(true)
+                setGeneratingKind('seedance')
+                setGenerateError(null)
+                try {
                 const clothing = await clothingWithoutWearer(await toDataUri(clothes.src))
                 const prompt = videoGrokClothesPrompt()
                 const res = await genFetch('/api/video-cosplay', {
                   method: 'POST',
+                  signal,
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({
                     image: clothing,
@@ -2374,12 +2384,14 @@ export function InfiniteCanvas({
                     item.id === placed.id ? { ...item, width: video.width, height: video.height } : item,
                   ),
                 )
-              })
-                .catch((err: unknown) => {
-                  if (jobStopped(err)) return
+                } catch (err) {
+                  if (jobStopped(err, signal)) return
                   setGenerateError(err instanceof Error ? err.message : 'Grok motion failed')
-                })
-                .finally(() => setGenerating(false))
+                  throw err
+                } finally {
+                  setGenerating(false)
+                }
+              })
             }}
             onLiquify={(fromId, toId) => {
               const from = items.find((item) => item.id === fromId)

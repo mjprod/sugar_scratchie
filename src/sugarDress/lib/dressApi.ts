@@ -6,9 +6,21 @@ export function dressUrl(path: string): string {
   return `${DRESS_API}${suffix}`;
 }
 
+function dressApiHeaders(init?: RequestInit): Headers {
+  const headers = new Headers(init?.headers)
+  const token = import.meta.env.VITE_DRESS_API_TOKEN?.trim()
+  if (token && !headers.has('X-Dress-Api-Token')) {
+    headers.set('X-Dress-Api-Token', token)
+  }
+  return headers
+}
+
 export async function dressFetch(path: string, init?: RequestInit): Promise<Response> {
   try {
-    return await fetch(dressUrl(path), init);
+    return await fetch(dressUrl(path), {
+      ...init,
+      headers: dressApiHeaders(init),
+    });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     if (/failed to fetch|networkerror|load failed/i.test(message)) {

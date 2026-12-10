@@ -1,4 +1,4 @@
-import type { IncomingMessage, ServerResponse } from 'node:http'
+import { request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { Plugin, PreviewServer, ViteDevServer } from 'vite'
 import { loadEnv } from 'vite'
 import { seedanceGenerateImage } from './seedanceApi.ts'
@@ -65,6 +65,8 @@ type Body = {
   cosplay?: boolean
   /** Image Regenerate: eight Klein steps. */
   regen?: boolean
+  /** Prompt Dress flow: skin lock uses dress mode, not body/wear heuristics. */
+  dress?: boolean
   /** Cosplay theme id for Save Dress. */
   theme?: string
   /** Standalone colour grade. Not a generation. */
@@ -104,10 +106,32 @@ type XaiImageResponse = {
   data?: Array<{ b64_json?: string; url?: string }>
 }
 
+const MAX_DRESS_BODY_BYTES = 48 * 1024 * 1024
+
+function isLoopbackAddress(req: IncomingMessage): boolean {
+  const addr = req.socket?.remoteAddress ?? ''
+  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1'
+}
+
+/** Paid /dress-api routes: loopback always allowed; remote needs DRESS_API_TOKEN. */
+export function dressApiAuthorized(req: IncomingMessage): boolean {
+  if (isLoopbackAddress(req)) return true
+  const expected = process.env.DRESS_API_TOKEN?.trim()
+  if (!expected) return false
+  const header = req.headers['x-dress-api-token']
+  return (typeof header === 'string' && header === expected) || false
+}
+
 async function readJson(req: IncomingMessage): Promise<Body> {
   const chunks: Buffer[] = []
+  let size = 0
   for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    size += buf.length
+    if (size > MAX_DRESS_BODY_BYTES) {
+      throw Object.assign(new Error('Request body too large'), { status: 413 })
+    }
+    chunks.push(buf)
   }
   if (!chunks.length) return {}
   return JSON.parse(Buffer.concat(chunks).toString('utf8')) as Body
@@ -387,7 +411,7 @@ async function handleGenerate(
       })
       return
     } else {
-      result = await handleGrokImage(body, keys.xai)
+      result = await handleGrokImage({ ...body, prompt, images: multi }, keys.xai)
     }
 
     const bodyMatch = body.body_match?.trim()
@@ -415,9 +439,14 @@ async function handleGenerate(
     const poseOnly = body.clothing_index == null && typeof body.pose_index === 'number'
     if (person && body.flat_lay !== true) {
       try {
-        const dressBody = prompt.includes('The clothes written below are:')
+        const dressBody = body.dress === true
         const wearBody = !dressBody && (body.clothes === true || body.cosplay === true)
-        result.src = await lockReferenceSkin(result.src, person, poseOnly, body.gray === true, dressBody, wearBody)
+        result.src = await lockReferenceSkin(result.src, person, {
+          pose: poseOnly,
+          gray: body.gray === true,
+          dress: dressBody,
+          wear: wearBody,
+        })
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err)
         process.stderr.write(`[skin] lock failed, keeping generated: ${message}\n`)
@@ -670,9 +699,60 @@ async function handleSaveDress(req: IncomingMessage, res: ServerResponse) {
   }
 }
 
+function proxyClothingPrompt(req: IncomingMessage, res: ServerResponse) {
+  const upstream = httpRequest(
+    {
+      hostname: '127.0.0.1',
+      port: 5191,
+      path: '/api/clothing-to-prompt',
+      method: 'POST',
+      headers: {
+        ...req.headers,
+        host: '127.0.0.1:5191',
+      },
+    },
+    (upRes) => {
+      res.writeHead(upRes.statusCode ?? 502, upRes.headers)
+      upRes.pipe(res)
+    },
+  )
+  upstream.on('error', () => {
+    if (!res.headersSent) {
+      res.statusCode = 503
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ error: 'Clothing prompt engine is not running on 127.0.0.1:5191' }))
+    }
+  })
+  req.pipe(upstream)
+}
+
 function attach(server: ViteDevServer | PreviewServer, keys: ProviderKeys) {
   // /dress-api/* stays on Vite. Do not use /api/* — that proxies to FastAPI.
   void ensureDressFolders()
+  server.middlewares.use((req, res, next) => {
+    const url = req.url?.split('?')[0] ?? ''
+    if (!url.startsWith('/dress-api')) return next()
+    if (req.method === 'OPTIONS') return next()
+    if (!dressApiAuthorized(req)) {
+      res.statusCode = 401
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+      res.end('Unauthorized')
+      return
+    }
+    next()
+  })
+  server.middlewares.use('/dress-api/clothing-prompt', (req, res) => {
+    if (req.method === 'OPTIONS') {
+      res.statusCode = 204
+      res.end()
+      return
+    }
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { error: 'Method not allowed' })
+      return
+    }
+    proxyClothingPrompt(req, res)
+  })
   server.middlewares.use('/dress-api/save-dress', (req, res) => {
     void handleSaveDress(req, res)
   })
