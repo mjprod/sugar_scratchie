@@ -1,4 +1,4 @@
-import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
@@ -19,17 +19,30 @@ let buffer = ''
 let stderr = ''
 let current: { resolve: (result: Result) => void; reject: (err: Error) => void } | null = null
 const queue: Array<Job & { resolve: (result: Result) => void; reject: (err: Error) => void }> = []
+const JOB_TIMEOUT_MS = 5 * 60 * 1000
+let jobTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearJobTimer() {
+  if (jobTimer) {
+    clearTimeout(jobTimer)
+    jobTimer = null
+  }
+}
 
 function failAll(err: Error) {
+  clearJobTimer()
   const pending = current
   current = null
+  const dead = child
   child = null
   pending?.reject(err)
   for (const job of queue.splice(0)) job.reject(err)
+  if (dead && dead.exitCode == null && !dead.killed) dead.kill('SIGTERM')
 }
 
 function takeLine(line: string) {
   if (!line.startsWith('LUCIDA ')) return
+  clearJobTimer()
   const pending = current
   current = null
   try {
@@ -46,16 +59,13 @@ function pump() {
   if (!ready || current || queue.length === 0 || !child) return
   const { resolve, reject, ...job } = queue.shift()!
   current = { resolve, reject }
+  clearJobTimer()
+  jobTimer = setTimeout(() => failAll(new Error('Lucida timed out')), JOB_TIMEOUT_MS)
   child.stdin.write(`${JSON.stringify(job)}\n`)
 }
 
 function ensure() {
   if (child && child.exitCode == null && !child.killed) return
-  try {
-    execFileSync('pkill', ['-f', 'lucida_matte.py --serve'], { stdio: 'ignore' })
-  } catch {
-    // no previous worker
-  }
   ready = false
   child = spawn(PYTHON, [SCRIPT, '--serve'], {
     cwd: path.dirname(SCRIPT),
@@ -80,6 +90,9 @@ function ensure() {
   })
   child.stderr.on('data', (buf: Buffer) => {
     stderr = (stderr + buf.toString()).slice(-1500)
+  })
+  child.stdin.on('error', (err) => {
+    failAll(err instanceof Error ? err : new Error(String(err)))
   })
   child.on('error', (err) => failAll(err instanceof Error ? err : new Error(String(err))))
   child.on('exit', (code) => {
