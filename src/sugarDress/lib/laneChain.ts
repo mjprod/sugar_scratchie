@@ -147,6 +147,16 @@ export function removeFromChain(map: ChainMap, id: string): ChainMap {
   return next
 }
 
+export function edgeKey(fromId: string, toId: string): string {
+  return `${fromId}>${toId}`
+}
+
+export function parseEdgeKey(key: string): { fromId: string; toId: string } | null {
+  const split = key.indexOf('>')
+  if (split <= 0) return null
+  return { fromId: key.slice(0, split), toId: key.slice(split + 1) }
+}
+
 /** Remove one outgoing edge. With no `toId`, remove every edge leaving `fromId`. */
 export function clearOutgoing(map: ChainMap, fromId: string, toId?: string): ChainMap {
   const links = map[fromId]

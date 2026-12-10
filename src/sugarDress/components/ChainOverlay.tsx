@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { CanvasItem } from '../types'
 import {
   CHAIN_PORT_GAP_PX,
+  edgeKey,
   portPoint,
   type ChainEdge,
   type Side,
@@ -19,7 +20,7 @@ type Props = {
     y2: number
     fromSide: Side
   } | null
-  onSelectEdge: (fromId: string) => void
+  onSelectEdge: (fromId: string, toId: string) => void
   onClothesOn: (fromId: string, toId: string) => void
   onVideoClothesOn: (fromId: string, toId: string, prompt: string | null) => void
   onMergeIn: (fromId: string, toId: string) => void
@@ -147,7 +148,7 @@ export function ChainOverlay({
         const a = portPoint(from, fromSide, gap)
         const b = portPoint(to, toSide, gap)
         const d = curvePath(a.x, a.y, b.x, b.y, fromSide, toSide, ui)
-        const selected = selectedEdgeFromId === fromId
+        const selected = selectedEdgeFromId === edgeKey(fromId, toId)
         return (
           <g key={`${fromId}-${toId}`}>
             <path
@@ -157,7 +158,7 @@ export function ChainOverlay({
               onPointerDown={(e) => {
                 e.stopPropagation()
                 e.preventDefault()
-                onSelectEdge(fromId)
+                onSelectEdge(fromId, toId)
               }}
             />
             <path

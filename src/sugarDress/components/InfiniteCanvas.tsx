@@ -47,6 +47,8 @@ import { toDataUri } from '../lib/imageData'
 import type { ImageMode, PromptSubmitPayload } from '../lib/promptRefs'
 import {
   clearOutgoing,
+  edgeKey,
+  parseEdgeKey,
   computeChainOrder,
   disconnectNodes,
   isLinked,
@@ -1076,12 +1078,17 @@ export function InfiniteCanvas({
     })
     setChainMap((prev) => removeFromChain(prev, id))
     setSelectedIds((current) => current.filter((x) => x !== id))
-    setSelectedEdgeFromId((edge) => (edge === id ? null : edge))
+    setSelectedEdgeFromId((edge) => {
+      if (!edge) return edge
+      const parsed = parseEdgeKey(edge)
+      if (!parsed) return edge === id ? null : edge
+      return parsed.fromId === id || parsed.toId === id ? null : edge
+    })
   }, [])
 
-  const onSelectEdge = useCallback((fromId: string) => {
+  const onSelectEdge = useCallback((fromId: string, toId: string) => {
     setSelectedIds([])
-    setSelectedEdgeFromId(fromId)
+    setSelectedEdgeFromId(edgeKey(fromId, toId))
   }, [])
 
   const hitTestItem = useCallback(
@@ -1430,7 +1437,10 @@ export function InfiniteCanvas({
         const edgeId = selectedEdgeRef.current
         if (edgeId) {
           e.preventDefault()
-          setChainMap((prev) => clearOutgoing(prev, edgeId))
+          const parsed = parseEdgeKey(edgeId)
+          if (parsed) {
+            setChainMap((prev) => clearOutgoing(prev, parsed.fromId, parsed.toId))
+          }
           setSelectedEdgeFromId(null)
           return
         }
@@ -2336,7 +2346,12 @@ export function InfiniteCanvas({
               void runDress(to.src, from.src, '')
                 .then(() => {
                   setChainMap((prev) => clearOutgoing(prev, fromId))
-                  setSelectedEdgeFromId((cur) => (cur === fromId ? null : cur))
+                  setSelectedEdgeFromId((cur) => {
+                    if (!cur) return cur
+                    const parsed = parseEdgeKey(cur)
+                    if (!parsed) return cur === fromId ? null : cur
+                    return parsed.fromId === fromId || parsed.toId === fromId ? null : cur
+                  })
                 })
                 .catch(() => {})
             }}
@@ -2424,7 +2439,12 @@ export function InfiniteCanvas({
               })
               if (syncVideos) playStackedVideosFromStart(fromId, toId)
               setChainMap((prev) => clearOutgoing(prev, fromId))
-              setSelectedEdgeFromId((cur) => (cur === fromId ? null : cur))
+              setSelectedEdgeFromId((cur) => {
+                    if (!cur) return cur
+                    const parsed = parseEdgeKey(cur)
+                    if (!parsed) return cur === fromId ? null : cur
+                    return parsed.fromId === fromId || parsed.toId === fromId ? null : cur
+                  })
             }}
             onFrameLock={(fromId, toId) => {
               const fromNow = items.find((item) => item.id === fromId)
@@ -2458,7 +2478,12 @@ export function InfiniteCanvas({
               })
               playStackedVideosFromStart(fromId, toId)
               setChainMap((prev) => clearOutgoing(prev, fromId))
-              setSelectedEdgeFromId((cur) => (cur === fromId ? null : cur))
+              setSelectedEdgeFromId((cur) => {
+                    if (!cur) return cur
+                    const parsed = parseEdgeKey(cur)
+                    if (!parsed) return cur === fromId ? null : cur
+                    return parsed.fromId === fromId || parsed.toId === fromId ? null : cur
+                  })
             }}
           />
         </div>
