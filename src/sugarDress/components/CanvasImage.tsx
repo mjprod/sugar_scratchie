@@ -952,7 +952,11 @@ export function CanvasImage({
             }
           } else void video.play().catch(() => {})
         }
-        dragEndRef.current?.(new PointerEvent('pointercancel', { pointerId }))
+        const prevEnd = dragEndRef.current
+        const prevDrag = dragRef.current
+        if (prevEnd && prevDrag) {
+          prevEnd(new PointerEvent('pointercancel', { pointerId: prevDrag.pointerId }))
+        }
         dragEndRef.current = end
         window.addEventListener('pointerup', end, true)
         window.addEventListener('pointercancel', end, true)
