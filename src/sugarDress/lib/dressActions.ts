@@ -119,6 +119,8 @@ export function pickVariants(step: DressFlowStep, count: number, pool: OutfitPoo
       return [poseVariant()]
     case 'prompt_dress':
       return [promptDressVariant(step.text)]
+    case 'save_couple':
+      return []
   }
 }
 

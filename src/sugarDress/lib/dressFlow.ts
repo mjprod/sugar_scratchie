@@ -11,13 +11,14 @@ export const FLOW_COLORS = ['red', 'dark blue', 'green', 'white', 'leopard-print
 export const BIKINI_COUNTS = [1, 3, 5] as const
 export const COSPLAY_COUNTS = [1, 2, 3] as const
 
-export type FlowAction = 'auto_bikini' | 'cosplay' | 'pose' | 'prompt_dress'
+export type FlowAction = 'auto_bikini' | 'cosplay' | 'pose' | 'prompt_dress' | 'save_couple'
 
 export const FLOW_ACTIONS: { id: FlowAction; label: string }[] = [
   { id: 'auto_bikini', label: 'Auto Bikini' },
   { id: 'cosplay', label: 'Cosplay' },
   { id: 'pose', label: 'POSING' },
   { id: 'prompt_dress', label: 'Prompt Dress' },
+  { id: 'save_couple', label: 'Save couple' },
 ]
 
 type StepBase = {
@@ -32,8 +33,15 @@ export type BikiniStep = StepBase & { action: 'auto_bikini'; kind: BikiniKind; c
 export type CosplayStep = StepBase & { action: 'cosplay'; theme: string; count: 1 | 2 | 3; neon?: boolean }
 export type PoseStep = StepBase & { action: 'pose' }
 export type PromptDressStep = StepBase & { action: 'prompt_dress'; text: string }
+/** Makes no image. Saves each result of `from` with the image it was made from, as one gallery couple. */
+export type SaveCoupleStep = StepBase & { action: 'save_couple' }
 
-export type DressFlowStep = BikiniStep | CosplayStep | PoseStep | PromptDressStep
+export type DressFlowStep = BikiniStep | CosplayStep | PoseStep | PromptDressStep | SaveCoupleStep
+
+/** Steps that make new images, so a later step can use their results. */
+export function makesImages(step: DressFlowStep): boolean {
+  return step.action !== 'save_couple'
+}
 
 /** Shared by the Dress Flow panel and scripts/dress-flow.py. `extra` keeps CLI-only keys (models, image, image_mode, api). */
 export type DressFlow = { steps: DressFlowStep[]; extra?: Record<string, unknown> }
@@ -67,7 +75,7 @@ export function planCounts(steps: DressFlowStep[], photos = 1): FlowCounts {
     const inputs = step.from === FLOW_PHOTO ? photos : (out.steps[step.from]?.total ?? 0)
     const perInput = perInputCount(step)
     out.steps[step.id] = { inputs, perInput, total: inputs * perInput }
-    out.total += inputs * perInput
+    if (makesImages(step)) out.total += inputs * perInput
   }
   return out
 }
@@ -87,6 +95,8 @@ export function stepLabel(step: DressFlowStep): string {
       return 'POSING'
     case 'prompt_dress':
       return `Prompt Dress: ${step.text.length > 28 ? `${step.text.slice(0, 28)}…` : step.text}`
+    case 'save_couple':
+      return 'Save couple'
   }
 }
 
@@ -100,12 +110,14 @@ export function defaultStep(action: FlowAction, id: string, from: string): Dress
       return { id, from, action }
     case 'prompt_dress':
       return { id, from, action, text: '' }
+    case 'save_couple':
+      return { id, from, action }
   }
 }
 
 type Parsed = { ok: true; flow: DressFlow } | { ok: false; error: string }
 
-function parseStep(raw: unknown, index: number, seen: Set<string>): DressFlowStep | string {
+function parseStep(raw: unknown, index: number, seen: Set<string>, couples: Set<string>): DressFlowStep | string {
   const where = `step ${index + 1}`
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return `${where} must be an object`
   const step = raw as Record<string, unknown>
@@ -118,6 +130,7 @@ function parseStep(raw: unknown, index: number, seen: Set<string>): DressFlowSte
   if (typeof from !== 'string' || (from !== FLOW_PHOTO && !seen.has(from))) {
     return `${where}: from must be "${FLOW_PHOTO}" or the id of an earlier step`
   }
+  if (couples.has(from)) return `${where}: a Save couple step makes no images, so nothing can use it as input`
   if (step.delete_inputs != null && typeof step.delete_inputs !== 'boolean') {
     return `${where}: delete_inputs must be true or false`
   }
@@ -154,6 +167,9 @@ function parseStep(raw: unknown, index: number, seen: Set<string>): DressFlowSte
       if (!text) return `${where}: Prompt Dress needs text`
       return { ...base, action: 'prompt_dress', text }
     }
+    case 'save_couple':
+      if (from === FLOW_PHOTO) return `${where}: Save couple needs the results of an earlier step`
+      return { ...base, action: 'save_couple' }
     default:
       return `${where}: action must be one of ${FLOW_ACTIONS.map((item) => item.id).join(', ')}`
   }
@@ -165,10 +181,12 @@ export function parseDressFlow(data: unknown): Parsed {
   if (!Array.isArray(raw) || raw.length === 0) return { ok: false, error: '"steps" must be a non-empty list' }
   const steps: DressFlowStep[] = []
   const seen = new Set<string>()
+  const couples = new Set<string>()
   for (const [i, item] of raw.entries()) {
-    const step = parseStep(item, i, seen)
+    const step = parseStep(item, i, seen, couples)
     if (typeof step === 'string') return { ok: false, error: step }
     seen.add(step.id)
+    if (!makesImages(step)) couples.add(step.id)
     steps.push(step)
   }
   const total = planCounts(steps).total
@@ -199,10 +217,15 @@ export function serializeFlow(flow: DressFlow): string {
 /** After a move or a removal, point any broken `from` at the step above it (or the photo). */
 export function repairFrom(steps: DressFlowStep[]): DressFlowStep[] {
   const seen = new Set<string>()
-  return steps.map((step, i) => {
-    const ok = step.from === FLOW_PHOTO || seen.has(step.from)
-    seen.add(step.id)
-    return ok ? step : { ...step, from: i > 0 ? steps[i - 1].id : FLOW_PHOTO }
+  let lastMaker = ''
+  return steps.map((step) => {
+    const ok = step.from === FLOW_PHOTO ? step.action !== 'save_couple' : seen.has(step.from)
+    const fixed = ok ? step : { ...step, from: lastMaker || FLOW_PHOTO }
+    if (makesImages(step)) {
+      seen.add(step.id)
+      lastMaker = step.id
+    }
+    return fixed
   })
 }
 
@@ -233,7 +256,29 @@ if (isDirectRun) {
     { id: 'b', from: 'a', action: 'pose' },
     { id: 'a', from: FLOW_PHOTO, action: 'pose' },
   ])
+  const couple = parseDressFlow({
+    steps: [
+      { id: 'a', action: 'auto_bikini', count: 3 },
+      { id: 'c', action: 'save_couple', from: 'a' },
+    ],
+  })
   if (
+    !couple.ok ||
+    planCounts(couple.flow.steps).total !== 3 ||
+    planCounts(couple.flow.steps).steps.c?.total !== 3 ||
+    bad({ steps: [{ action: 'save_couple' }] }) === false ||
+    bad({
+      steps: [
+        { id: 'a', action: 'pose' },
+        { id: 'c', action: 'save_couple', from: 'a' },
+        { id: 'd', action: 'pose', from: 'c' },
+      ],
+    }) === false ||
+    repairFrom([
+      { id: 'a', from: FLOW_PHOTO, action: 'pose' },
+      { id: 'c', from: 'a', action: 'save_couple' },
+      { id: 'd', from: 'c', action: 'pose' },
+    ])[2].from !== 'a' ||
     !example.ok ||
     counts?.total !== 15 ||
     counts.steps.pose?.inputs !== 5 ||

@@ -140,7 +140,8 @@ const FLOW_ROW_GAP = 40
 /** A run goes back for missing images (failures, short look picks) until a pass makes nothing new. */
 const FLOW_MAX_PASSES = 4
 
-type FlowResult = { src: string; itemId: string | null }
+/** `parent` is the input this image was made from, the "before" of a Save couple step. */
+type FlowResult = { src: string; itemId: string | null; parent?: { src: string; itemId: string | null } }
 
 /** What a Flow run has made so far, so Resume only makes the missing images. */
 type FlowRun = {
@@ -623,24 +624,34 @@ export function InfiniteCanvas({
     })()
   }, [])
 
+  /** Save two stills as one couple. `item` (when still on the canvas) supplies prompt and gallery group. */
+  const saveCoupleStills = useCallback(
+    async (first: { src: string; item?: CanvasItem }, second: { src: string; item?: CanvasItem }) => {
+      const id = modelIdRef.current
+      if (!id) throw new Error('No girl selected')
+      const still = async ({ src, item }: { src: string; item?: CanvasItem }) => ({
+        src: src.startsWith('data:') ? src : await toDataUri(src),
+        prompt: item ? (item.genMeta?.mediaKind === 'image' ? item.genMeta.prompt : item.caption || '') : '',
+        ...(item ? savedGalleryGroup(item) : undefined),
+      })
+      const saved = await saveGalleryCouple(id, await still(first), await still(second))
+      notifyGalleryChanged(id)
+      return saved
+    },
+    [],
+  )
+
   const saveCouple = useCallback((first: CanvasItem, second: CanvasItem) => {
-    const id = modelIdRef.current
-    if (!id || first.kind === 'video' || second.kind === 'video') return
-    const still = async (item: CanvasItem) => ({
-      src: item.src.startsWith('data:') ? item.src : await toDataUri(item.src),
-      prompt: item.genMeta?.mediaKind === 'image' ? item.genMeta.prompt : item.caption || '',
-      ...savedGalleryGroup(item),
-    })
+    if (first.kind === 'video' || second.kind === 'video') return
     void (async () => {
       try {
-        const saved = await saveGalleryCouple(id, await still(first), await still(second))
-        notifyGalleryChanged(id)
+        const saved = await saveCoupleStills({ src: first.src, item: first }, { src: second.src, item: second })
         setGalleryNote(saved.created ? 'Saved the couple to her gallery' : 'That couple is already in her gallery')
       } catch (err) {
         setGalleryNote(`Could not save the couple: ${err instanceof Error ? err.message : err}`)
       }
     })()
-  }, [])
+  }, [saveCoupleStills])
 
   const addMediaFromSrc = useCallback(
     async (
@@ -1784,7 +1795,7 @@ export function InfiniteCanvas({
 
   const finishedFlowInputs = (flow: DressFlow, step: DressFlowStep): string[] => {
     const run = flowRunRef.current
-    if (!run || run.modelId !== model.id) return []
+    if (!run || run.modelId !== model.id || step.action === 'save_couple') return []
     if (!run.discarded) run.discarded = new Set()
     const index = flow.steps.findIndex((item) => item.id === step.id)
     if (index < 0) return []
@@ -1803,7 +1814,9 @@ export function InfiniteCanvas({
       if (!itemsRef.current.some((item) => item.id === id)) continue
       const stillNeeded = flow.steps.slice(index + 1).some((later) => {
         if (stepDone(later)) return false
-        return flowInputs(later).some((row) => row.itemId === id)
+        return flowInputs(later).some(
+          (row) => row.itemId === id || (later.action === 'save_couple' && row.parent?.itemId === id),
+        )
       })
       if (stillNeeded) continue
       seen.add(id)
@@ -1865,23 +1878,58 @@ export function InfiniteCanvas({
     void enqueue('Flow', async (signal) => {
       let done = 0
       let failed = 0
+      let couples = 0
       setGenerating(true)
       setGenerateError(null)
       try {
         for (let pass = 0; pass < FLOW_MAX_PASSES; pass++) {
-          const before = done
+          const before = done + couples
           const passTotal = flowLeft(flow) ?? 0
           if (!passTotal) break
           let passCount = 0
           for (const [index, step] of flow.steps.entries()) {
             const made = state.results.get(step.id) ?? []
             state.results.set(step.id, made)
+            const inputs = (step.from === FLOW_PHOTO ? state.photos : (state.results.get(step.from) ?? [])).filter(flowAlive)
+            if (step.action === 'save_couple') {
+              for (const [row, input] of inputs.entries()) {
+                const key = `${step.id}|${input.itemId ?? FLOW_PHOTO}`
+                if ((state.made.get(key) ?? 0) > 0) continue
+                if (signal.aborted) return
+                setFlowProgress(`Step ${index + 1}/${flow.steps.length} Save couple, ${row + 1} of ${inputs.length}`)
+                try {
+                  const find = (id: string | null) => (id ? itemsRef.current.find((item) => item.id === id) : undefined)
+                  const linkedFrom = Object.entries(chainRef.current).find(([, links]) =>
+                    links.some((link) => link.toId === input.itemId && link.kind === 'made'),
+                  )?.[0]
+                  const linkedItem = find(linkedFrom ?? null)
+                  const parent =
+                    input.parent ?? (linkedItem ? { src: linkedItem.src, itemId: linkedItem.id } : undefined)
+                  if (!parent) throw new Error('This image has no "before" picture to pair with')
+                  await saveCoupleStills(
+                    { src: parent.src, item: find(parent.itemId) },
+                    { src: input.src, item: find(input.itemId) },
+                  )
+                  made.push({ src: input.src, itemId: input.itemId })
+                  state.made.set(key, 1)
+                  couples += 1
+                  setFlowTick((tick) => tick + 1)
+                } catch (err) {
+                  if (jobStopped(err, signal)) return
+                  failed += 1
+                  state.failed.set(step.id, (state.failed.get(step.id) ?? 0) + 1)
+                  setFlowTick((tick) => tick + 1)
+                  setGenerateError(`Save couple failed: ${err instanceof Error ? err.message : err}`)
+                }
+              }
+              autoDeleteFlowInputs(flow)
+              continue
+            }
             let column = state.columns.get(step.id)
             if (!column) {
               column = { x: state.nextColumnX, width: 0, rowHeight: 0 }
               state.columns.set(step.id, column)
             }
-            const inputs = (step.from === FLOW_PHOTO ? state.photos : (state.results.get(step.from) ?? [])).filter(flowAlive)
             const pool = await loadPool(step)
             for (const input of inputs) {
               const key = `${step.id}|${input.itemId ?? FLOW_PHOTO}`
@@ -1930,7 +1978,7 @@ export function InfiniteCanvas({
                   state.nextColumnX = Math.max(state.nextColumnX, column.x + column.width + FLOW_COLUMN_GAP)
                   const fromId = input.itemId
                   if (fromId) setChainMap((prev) => linkChain(prev, fromId, item.id, 'right', 'left', 'made'))
-                  made.push({ src, itemId: item.id })
+                  made.push({ src, itemId: item.id, parent: { src: input.src, itemId: input.itemId } })
                   state.made.set(key, (state.made.get(key) ?? 0) + 1)
                   done += 1
                   setFlowTick((tick) => tick + 1)
@@ -1945,7 +1993,7 @@ export function InfiniteCanvas({
             }
             autoDeleteFlowInputs(flow)
           }
-          if (done === before) break
+          if (done + couples === before) break
         }
       } finally {
         autoDeleteFlowInputs(flow)
@@ -1957,10 +2005,11 @@ export function InfiniteCanvas({
             ? ` ${left} left: press Resume to make only those.`
             : ` ${left} still missing after retrying (see the error above). Press Resume to try again.`
           : ''
+        const coupleNote = couples ? `, ${couples} couple${couples === 1 ? '' : 's'} saved` : ''
         setFlowProgress(
           signal.aborted
-            ? `Stopped after ${done} image${done === 1 ? '' : 's'}.${resumeNote}`
-            : `Done: ${done} made${failed ? `, ${failed} failed` : ''}.${resumeNote}`,
+            ? `Stopped after ${done} image${done === 1 ? '' : 's'}${coupleNote}.${resumeNote}`
+            : `Done: ${done} made${coupleNote}${failed ? `, ${failed} failed` : ''}.${resumeNote}`,
         )
       }
     }).catch((err) => {
@@ -2058,6 +2107,24 @@ export function InfiniteCanvas({
       if (sentMainPictureFor.current === key) sentMainPictureFor.current = ''
     })
   }, [model.id, model.mainPictureUrl, addMediaFromSrc, getViewportCenter])
+
+  /** Wipe the canvas and the flow run, then put her main picture back in the middle. */
+  const restartCanvas = () => {
+    if (flowRunning) return
+    deleteCanvasItems(itemsRef.current.map((item) => item.id))
+    itemsRef.current = []
+    flowRunRef.current = null
+    setFlowProgress('')
+    setGenerateError(null)
+    setFlowTick((tick) => tick + 1)
+    resetView()
+    const src = model.mainPictureUrl?.trim()
+    if (!src) return
+    sentMainPictureFor.current = `${model.id}:${src}`
+    void addMediaFromSrc(src, { kind: 'screen', screen: getViewportCenter() }).catch((err) => {
+      setGenerateError(`Could not bring back her main picture: ${err instanceof Error ? err.message : err}`)
+    })
+  }
 
   const runBackground = (prompt: string, seed?: number) => {
     if (!prompt.trim()) return
@@ -3003,6 +3070,9 @@ export function InfiniteCanvas({
           onDeleteInputs={deleteFlowInputs}
           onRun={(flow) => runChainFlow(flow)}
           onResume={(flow) => runChainFlow(flow, true)}
+          canRestart={items.length > 0 || Boolean(flowRunRef.current)}
+          hasMainPicture={Boolean(mainPicture)}
+          onRestart={restartCanvas}
           onClose={() => setFlowOpen(false)}
         />
       ) : null}

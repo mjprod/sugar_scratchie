@@ -2,11 +2,18 @@ import type { Camera } from './camera'
 import type { ChainMap } from './laneChain'
 import type { CanvasItem, GenMeta } from '../types'
 
+/** A flow image. `parent` is the input it was made from (the "before" of a couple). */
+export type SessionFlowRow = {
+  src: string
+  itemId: string | null
+  parent?: { src: string; itemId: string | null }
+}
+
 /** One flow run, in the shape the canvas keeps while you work. */
 export type SessionFlow = {
   modelId: string
-  photos: { src: string; itemId: string | null }[]
-  results: Map<string, { src: string; itemId: string | null }[]>
+  photos: SessionFlowRow[]
+  results: Map<string, SessionFlowRow[]>
   made: Map<string, number>
   failed: Map<string, number>
   discarded: Set<string>
@@ -32,10 +39,12 @@ type StoredItem = Omit<CanvasItem, 'src' | 'prior' | 'genMeta'> & {
   genMeta?: Omit<GenMeta, 'startSrc' | 'refs'> & { startSrc?: StoredSrc; refs?: StoredSrc[] }
 }
 
+type StoredRow = { src: StoredSrc; itemId: string | null; parent?: { src: StoredSrc; itemId: string | null } }
+
 type StoredFlow = {
   modelId: string
-  photos: { src: StoredSrc; itemId: string | null }[]
-  results: [string, { src: StoredSrc; itemId: string | null }[]][]
+  photos: StoredRow[]
+  results: [string, StoredRow[]][]
   made: [string, number][]
   failed: [string, number][]
   discarded: string[]
@@ -147,9 +156,12 @@ async function writeSession(modelId: string, session: CanvasSession): Promise<vo
   const items = await Promise.all(session.items.map((item) => packItem(item, media, seen)))
   let flow: StoredFlow | null = null
   if (session.flow && session.flow.modelId === modelId) {
-    const packRow = async (row: { src: string; itemId: string | null }) => ({
+    const packRow = async (row: SessionFlowRow): Promise<StoredRow> => ({
       src: await packSrc(row.src, media, seen),
       itemId: row.itemId,
+      ...(row.parent
+        ? { parent: { src: await packSrc(row.parent.src, media, seen), itemId: row.parent.itemId } }
+        : {}),
     })
     flow = {
       modelId,
@@ -199,17 +211,19 @@ export async function loadCanvasSession(modelId: string): Promise<CanvasSession 
   const chain = stored.chain && typeof stored.chain === 'object' ? stored.chain : {}
   const camera = stored.camera ?? { x: 0, y: 0, scale: 1 }
   const raw = stored.flow
+  const unpackRow = (row: StoredRow): SessionFlowRow => ({
+    src: unpackSrc(row.src, stored.media, urls),
+    itemId: row.itemId,
+    ...(row.parent
+      ? { parent: { src: unpackSrc(row.parent.src, stored.media, urls), itemId: row.parent.itemId } }
+      : {}),
+  })
   const flow: SessionFlow | null =
     raw && raw.modelId === id
       ? {
           modelId: id,
-          photos: (raw.photos ?? []).map((row) => ({ src: unpackSrc(row.src, stored.media, urls), itemId: row.itemId })),
-          results: new Map(
-            (raw.results ?? []).map(([stepId, rows]) => [
-              stepId,
-              rows.map((row) => ({ src: unpackSrc(row.src, stored.media, urls), itemId: row.itemId })),
-            ]),
-          ),
+          photos: (raw.photos ?? []).map(unpackRow),
+          results: new Map((raw.results ?? []).map(([stepId, rows]) => [stepId, rows.map(unpackRow)])),
           made: new Map(raw.made ?? []),
           failed: new Map(raw.failed ?? []),
           discarded: new Set(raw.discarded ?? []),

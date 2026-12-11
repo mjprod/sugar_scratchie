@@ -60,6 +60,11 @@ type Props = {
   onDeleteInputs: (flow: DressFlow, step: DressFlowStep) => void;
   onRun: (flow: DressFlow) => void;
   onResume: (flow: DressFlow) => void;
+  /** Anything on the canvas or a run to forget. */
+  canRestart: boolean;
+  hasMainPicture: boolean;
+  /** Clear the canvas and the run, then place her main picture again. */
+  onRestart: () => void;
   onClose: () => void;
 };
 
@@ -76,8 +81,13 @@ export function FlowPanel({
   onDeleteInputs,
   onRun,
   onResume,
+  canRestart,
+  hasMainPicture,
+  onRestart,
   onClose,
 }: Props) {
+  const restartRef = useRef<HTMLDialogElement>(null);
+  const restartTitleId = useId();
   const [text, setText] = useState(loadSaved);
   const [draft, setDraft] = useState<DressFlow>(() => initialFlow(text));
   const [tab, setTab] = useState<Tab>("builder");
@@ -297,6 +307,14 @@ export function FlowPanel({
         >
           {left ? `Start over (${total})` : runLabel}
         </button>
+        <button
+          type="button"
+          className="gallery-save flow-panel-secondary"
+          disabled={running || !canRestart}
+          onClick={() => restartRef.current?.showModal()}
+        >
+          Restart
+        </button>
         <label className="gallery-save flow-panel-secondary">
           Load file
           <input type="file" accept="application/json,.json" onChange={(event) => void loadFile(event)} />
@@ -327,6 +345,34 @@ export function FlowPanel({
         </button>
         <button type="submit" value="delete">
           Delete
+        </button>
+      </form>
+    </dialog>
+    <dialog
+      ref={restartRef}
+      className="dflow-dialog"
+      aria-labelledby={restartTitleId}
+      closedby="any"
+      onClose={() => {
+        const dialog = restartRef.current;
+        if (!dialog) return;
+        const choice = dialog.returnValue;
+        dialog.returnValue = "";
+        if (choice === "restart") onRestart();
+      }}
+    >
+      <h1 id={restartTitleId}>Clear the canvas and start again?</h1>
+      <p>
+        {hasMainPicture
+          ? "Every image on the canvas is removed and her main picture comes back. Saved gallery stills stay."
+          : "Every image on the canvas is removed. Saved gallery stills stay. She has no main picture to bring back."}
+      </p>
+      <form method="dialog" className="dflow-dialog-actions">
+        <button type="submit" value="cancel" autoFocus>
+          Cancel
+        </button>
+        <button type="submit" value="restart">
+          Restart
         </button>
       </form>
     </dialog>
@@ -382,7 +428,10 @@ function StepCard({
           aria-label={`Step ${index + 1} action`}
           value={step.action}
           onChange={(event) => {
-            const next = defaultStep(event.currentTarget.value as FlowAction, step.id, step.from);
+            const action = event.currentTarget.value as FlowAction;
+            const maker = [...earlier].reverse().find((item) => item.action !== "save_couple");
+            const from = action === "save_couple" && step.from === FLOW_PHOTO && maker ? maker.id : step.from;
+            const next = defaultStep(action, step.id, from);
             onChange(step.delete_inputs ? { ...next, delete_inputs: true } : next);
           }}
         >
@@ -406,23 +455,30 @@ function StepCard({
       <label className="dflow-field">
         <span>Input</span>
         <select value={step.from} onChange={(event) => onChange({ ...step, from: event.currentTarget.value })}>
-          <option value={FLOW_PHOTO}>Photo</option>
-          {earlier.map((item, i) => (
-            <option key={item.id} value={item.id}>
-              Step {i + 1} results ({stepLabel(item)})
-            </option>
-          ))}
+          {step.action === "save_couple" ? null : <option value={FLOW_PHOTO}>Photo</option>}
+          {earlier.map((item, i) =>
+            item.action === "save_couple" ? null : (
+              <option key={item.id} value={item.id}>
+                Step {i + 1} results ({stepLabel(item)})
+              </option>
+            ),
+          )}
         </select>
       </label>
 
       <StepFields step={step} onChange={onChange} />
 
-      {count ? (
+      {count && step.action === "save_couple" ? (
+        <p className="dflow-step-count">
+          {count.total} couple{count.total === 1 ? "" : "s"} saved to her gallery, no new images
+        </p>
+      ) : count ? (
         <p className="dflow-step-count">
           {count.inputs} input{count.inputs === 1 ? "" : "s"} x {count.perInput} = {count.total} image
           {count.total === 1 ? "" : "s"}
         </p>
       ) : null}
+      {step.action === "save_couple" ? null : (
       <label className="dflow-field dflow-check">
         <input
           type="checkbox"
@@ -434,6 +490,7 @@ function StepCard({
         />
         <span>Delete {step.from === FLOW_PHOTO ? "photo" : "inputs"} when done</span>
       </label>
+      )}
       {done && removable > 0 ? (
         <button type="button" className="dflow-delete" onClick={onDeleteInput}>
           Delete {removable === 1 ? "input" : `${removable} inputs`}
@@ -553,5 +610,11 @@ function StepFields({ step, onChange }: { step: DressFlowStep; onChange: (step: 
       );
     case "pose":
       return <p className="dflow-step-count">New pose, same clothes.</p>;
+    case "save_couple":
+      return (
+        <p className="dflow-step-count">
+          Each result is saved with the image it was made from: before and after, as one couple.
+        </p>
+      );
   }
 }
