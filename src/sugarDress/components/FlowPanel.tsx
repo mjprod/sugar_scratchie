@@ -1,8 +1,30 @@
-import { useState, type ChangeEvent } from "react";
-import { X } from "@phosphor-icons/react";
-import { EXAMPLE_FLOW, flowLookCount, parseDressFlow, type DressFlow } from "../lib/dressFlow";
+import { useEffect, useId, useRef, useState, type ChangeEvent } from "react";
+import { ArrowDown, ArrowUp, X } from "@phosphor-icons/react";
+import { COSPLAY_THEMES } from "../lib/dressEdit";
+import {
+  BIKINI_COUNTS,
+  COSPLAY_COUNTS,
+  defaultStep,
+  EXAMPLE_FLOW,
+  FLOW_ACTIONS,
+  FLOW_COLORS,
+  FLOW_PHOTO,
+  MAX_FLOW_IMAGES,
+  nextStepId,
+  parseDressFlow,
+  parseDressFlowText,
+  planCounts,
+  repairFrom,
+  serializeFlow,
+  stepLabel,
+  type DressFlow,
+  type DressFlowStep,
+  type FlowAction,
+} from "../lib/dressFlow";
 
 const STORAGE_KEY = "sugar-dress:flow";
+
+type Tab = "builder" | "json";
 
 function loadSaved(): string {
   try {
@@ -12,34 +34,70 @@ function loadSaved(): string {
   }
 }
 
-function check(text: string): { flow: DressFlow | null; error: string } {
-  let data: unknown;
-  try {
-    data = JSON.parse(text);
-  } catch (err) {
-    return { flow: null, error: err instanceof Error ? err.message : "Not valid JSON" };
-  }
-  const parsed = parseDressFlow(data);
-  return parsed.ok ? { flow: parsed.flow, error: "" } : { flow: null, error: parsed.error };
+function initialFlow(text: string): DressFlow {
+  const parsed = parseDressFlowText(text);
+  if (parsed.ok) return parsed.flow;
+  const example = parseDressFlowText(EXAMPLE_FLOW);
+  return example.ok ? example.flow : { steps: [] };
 }
+
+export type FlowStepStatus = { made: number; total: number; failed: number };
 
 type Props = {
   modelLabel: string;
-  /** Which photo the steps start from, or empty when there is none. */
+  /** Which photo the flow starts from, or empty when there is none. */
   sourceLabel: string;
+  /** How many images the flow starts from. */
+  photoCount: number;
+  progress: string;
+  running: boolean;
+  /** Images the last run did not make for this flow, or null when there is no run to resume. */
+  resumeLeft: (flow: DressFlow) => number | null;
+  /** Progress of the last run per step id, or null before any run. */
+  stepStatus: (flow: DressFlow) => Record<string, FlowStepStatus> | null;
+  /** Canvas images this finished step used and that can be removed. */
+  deletableInputs: (flow: DressFlow, step: DressFlowStep) => string[];
+  onDeleteInputs: (flow: DressFlow, step: DressFlowStep) => void;
   onRun: (flow: DressFlow) => void;
+  onResume: (flow: DressFlow) => void;
   onClose: () => void;
 };
 
-/** Visual side of scripts/dress-flow.py: the same "steps" JSON, run on the canvas photo. */
-export function FlowPanel({ modelLabel, sourceLabel, onRun, onClose }: Props) {
+/** Visual side of scripts/dress-flow.py: build a chain of steps, run it on the canvas photo. */
+export function FlowPanel({
+  modelLabel,
+  sourceLabel,
+  photoCount,
+  progress,
+  running,
+  resumeLeft,
+  stepStatus,
+  deletableInputs,
+  onDeleteInputs,
+  onRun,
+  onResume,
+  onClose,
+}: Props) {
   const [text, setText] = useState(loadSaved);
-  const [note, setNote] = useState("");
-  const { flow, error } = check(text);
+  const [draft, setDraft] = useState<DressFlow>(() => initialFlow(text));
+  const [tab, setTab] = useState<Tab>("builder");
+  const [pendingDelete, setPendingDelete] = useState<{ flow: DressFlow; step: DressFlowStep; count: number } | null>(
+    null,
+  );
+  const confirmRef = useRef<HTMLDialogElement>(null);
+  const confirmTitleId = useId();
 
-  const update = (next: string) => {
+  const checked = tab === "json" ? parseDressFlowText(text) : parseDressFlow(JSON.parse(serializeFlow(draft)));
+  const flow = checked.ok ? checked.flow : null;
+  const photos = Math.max(1, photoCount);
+  const counts = planCounts(draft.steps, photos);
+  const total = flow ? planCounts(flow.steps, photos).total : counts.total;
+  const tooMany = total > MAX_FLOW_IMAGES;
+  const left = flow && !running ? resumeLeft(flow) : null;
+  const statuses = flow ? stepStatus(flow) : null;
+
+  const saveText = (next: string) => {
     setText(next);
-    setNote("");
     try {
       localStorage.setItem(STORAGE_KEY, next);
     } catch {
@@ -47,20 +105,103 @@ export function FlowPanel({ modelLabel, sourceLabel, onRun, onClose }: Props) {
     }
   };
 
+  const updateSteps = (steps: DressFlowStep[]) => {
+    const next = { ...draft, steps: repairFrom(steps) };
+    setDraft(next);
+    saveText(serializeFlow(next));
+  };
+
+  const updateText = (next: string) => {
+    saveText(next);
+    const parsed = parseDressFlowText(next);
+    if (parsed.ok) setDraft(parsed.flow);
+  };
+
+  const replaceStep = (index: number, step: DressFlowStep) =>
+    updateSteps(draft.steps.map((item, i) => (i === index ? step : item)));
+
+  const moveStep = (index: number, by: -1 | 1) => {
+    const target = index + by;
+    if (target < 0 || target >= draft.steps.length) return;
+    const steps = [...draft.steps];
+    [steps[index], steps[target]] = [steps[target], steps[index]];
+    updateSteps(steps);
+  };
+
+  const removeStep = (index: number) => {
+    const removed = draft.steps[index];
+    updateSteps(
+      draft.steps
+        .filter((_, i) => i !== index)
+        .map((step) => (step.from === removed.id ? { ...step, from: removed.from } : step)),
+    );
+  };
+
+  const addStep = () => {
+    const last = draft.steps[draft.steps.length - 1];
+    updateSteps([...draft.steps, defaultStep("pose", nextStepId(draft.steps), last ? last.id : FLOW_PHOTO)]);
+  };
+
   const loadFile = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.currentTarget.files?.[0];
     event.currentTarget.value = "";
-    if (file) update(await file.text());
+    if (!file) return;
+    const loaded = await file.text();
+    updateText(loaded);
+    if (!parseDressFlowText(loaded).ok) setTab("json");
   };
 
-  const run = () => {
-    if (!flow || !sourceLabel) return;
-    onRun(flow);
-    const looks = flowLookCount(flow);
-    setNote(`Queued ${looks} look${looks === 1 ? "" : "s"}. They land on the canvas and in her gallery.`);
+  const saveFile = () => {
+    const blob = new Blob([`${tab === "json" ? text : serializeFlow(draft)}\n`], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "dress-flow.json";
+    link.click();
+    URL.revokeObjectURL(url);
   };
+
+  const switchTab = (next: Tab) => {
+    if (next === tab) return;
+    if (next === "json") {
+      saveText(serializeFlow(draft));
+    } else {
+      const parsed = parseDressFlowText(text);
+      if (!parsed.ok) return;
+      setDraft(parsed.flow);
+    }
+    setTab(next);
+  };
+
+  const runLabel = flow ? `Run ${total} image${total === 1 ? "" : "s"}` : "Run";
+
+  const askDeleteInputs = (step: DressFlowStep) => {
+    if (!flow || running) return;
+    const count = deletableInputs(flow, step).length;
+    if (!count) return;
+    setPendingDelete({ flow, step, count });
+  };
+
+  useEffect(() => {
+    if (!pendingDelete) return;
+    const dialog = confirmRef.current;
+    if (dialog && !dialog.open) dialog.showModal();
+  }, [pendingDelete]);
+
+  const onConfirmClose = () => {
+    const dialog = confirmRef.current;
+    if (!dialog) return;
+    const choice = dialog.returnValue;
+    dialog.returnValue = "";
+    const target = pendingDelete;
+    setPendingDelete(null);
+    if (choice === "delete" && target) onDeleteInputs(target.flow, target.step);
+  };
+
+  const deleteCount = pendingDelete?.count ?? 0;
 
   return (
+    <>
     <aside
       className="gallery-panel flow-panel"
       aria-label={`${modelLabel} flow`}
@@ -78,34 +219,339 @@ export function FlowPanel({ modelLabel, sourceLabel, onRun, onClose }: Props) {
         </button>
       </header>
       <p className="gallery-panel-copy">
-        Each step is Auto Bikini: kind bikini or lingerie, count 1, 3, or 5, and a color with count 1. The same file
-        runs from the terminal with <code>npm run dress-flow</code>.
+        Each step runs on the photo or on every result of an earlier step. Up to {MAX_FLOW_IMAGES} images per run. The
+        same file runs with <code>npm run dress-flow</code>.
       </p>
-      <textarea
-        className="flow-panel-json"
-        spellCheck={false}
-        value={text}
-        onChange={(event) => update(event.currentTarget.value)}
-        aria-label="Flow JSON"
-        aria-invalid={Boolean(error)}
-      />
-      {error ? <p className="gallery-panel-error">{error}</p> : null}
+
+      <div className="outfit-picks flow-tabs" role="tablist" aria-label="Flow editor">
+        {(["builder", "json"] as const).map((id) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={tab === id}
+            className={tab === id ? "seg-chip active" : "seg-chip"}
+            disabled={id === "builder" && tab === "json" && !parseDressFlowText(text).ok}
+            onClick={() => switchTab(id)}
+          >
+            {id === "builder" ? "Builder" : "JSON"}
+          </button>
+        ))}
+      </div>
+
+      {tab === "builder" ? (
+        <ol className="dflow-steps">
+          {draft.steps.map((step, index) => (
+            <StepCard
+              key={step.id}
+              step={step}
+              index={index}
+              earlier={draft.steps.slice(0, index)}
+              count={counts.steps[step.id]}
+              status={statuses?.[step.id]}
+              removable={flow && !running ? deletableInputs(flow, step).length : 0}
+              last={index === draft.steps.length - 1}
+              onChange={(next) => replaceStep(index, next)}
+              onDeleteInput={() => askDeleteInputs(step)}
+              onMove={(by) => moveStep(index, by)}
+              onRemove={() => removeStep(index)}
+            />
+          ))}
+          <li>
+            <button type="button" className="gallery-save flow-panel-secondary dflow-add" onClick={addStep}>
+              Add step
+            </button>
+          </li>
+        </ol>
+      ) : (
+        <textarea
+          className="flow-panel-json"
+          spellCheck={false}
+          value={text}
+          onChange={(event) => updateText(event.currentTarget.value)}
+          aria-label="Flow JSON"
+          aria-invalid={!checked.ok}
+        />
+      )}
+
+      {!checked.ok ? <p className="gallery-panel-error">{checked.error}</p> : null}
+      {checked.ok && tooMany ? (
+        <p className="gallery-panel-error">
+          {total} images from {sourceLabel}. Up to {MAX_FLOW_IMAGES} per run: select fewer images or lower a count.
+        </p>
+      ) : null}
       <p className="gallery-panel-copy">
-        {sourceLabel ? `Starts from: ${sourceLabel}` : "Select one photo, or add her main picture on Models."}
+        {sourceLabel ? `Starts from: ${sourceLabel}` : "Select photos, or add her main picture on Models."}
       </p>
       <div className="flow-panel-actions">
-        <button type="button" className="gallery-save" disabled={!flow || !sourceLabel} onClick={run}>
-          {flow ? `Run ${flowLookCount(flow)} look${flowLookCount(flow) === 1 ? "" : "s"}` : "Run"}
+        {left ? (
+          <button type="button" className="gallery-save" onClick={() => flow && onResume(flow)}>
+            Resume {left} left
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className={left ? "gallery-save flow-panel-secondary" : "gallery-save"}
+          disabled={!flow || !sourceLabel || tooMany || running}
+          onClick={() => flow && onRun(flow)}
+        >
+          {left ? `Start over (${total})` : runLabel}
         </button>
-        <label className="gallery-save flow-panel-file">
+        <label className="gallery-save flow-panel-secondary">
           Load file
           <input type="file" accept="application/json,.json" onChange={(event) => void loadFile(event)} />
         </label>
-        <button type="button" className="gallery-save flow-panel-reset" onClick={() => update(EXAMPLE_FLOW)}>
+        <button type="button" className="gallery-save flow-panel-secondary" onClick={saveFile}>
+          Save file
+        </button>
+        <button type="button" className="gallery-save flow-panel-secondary" onClick={() => updateText(EXAMPLE_FLOW)}>
           Example
         </button>
       </div>
-      {note ? <p className="gallery-panel-note">{note}</p> : null}
+      {progress ? <p className="gallery-panel-note">{progress}</p> : null}
     </aside>
+    <dialog
+      ref={confirmRef}
+      className="dflow-dialog"
+      aria-labelledby={confirmTitleId}
+      closedby="any"
+      onClose={onConfirmClose}
+    >
+      <h1 id={confirmTitleId}>
+        Delete {deleteCount === 1 ? "the image" : `${deleteCount} images`} used for this step?
+      </h1>
+      <p>The results of the step stay on the canvas.</p>
+      <form method="dialog" className="dflow-dialog-actions">
+        <button type="submit" value="cancel" autoFocus>
+          Cancel
+        </button>
+        <button type="submit" value="delete">
+          Delete
+        </button>
+      </form>
+    </dialog>
+    </>
   );
+}
+
+type CardProps = {
+  step: DressFlowStep;
+  index: number;
+  earlier: DressFlowStep[];
+  count?: { inputs: number; perInput: number; total: number };
+  status?: FlowStepStatus;
+  removable: number;
+  last: boolean;
+  onChange: (step: DressFlowStep) => void;
+  onDeleteInput: () => void;
+  onMove: (by: -1 | 1) => void;
+  onRemove: () => void;
+};
+
+function StepBadge({ status }: { status: FlowStepStatus }) {
+  if (status.total > 0 && status.made >= status.total) return <span className="dflow-badge done">Done</span>;
+  if (!status.made && !status.failed) return null;
+  return (
+    <span className={status.failed ? "dflow-badge failed" : "dflow-badge"}>
+      {status.made}/{status.total}
+      {status.failed ? `, ${status.failed} failed` : ""}
+    </span>
+  );
+}
+
+function StepCard({
+  step,
+  index,
+  earlier,
+  count,
+  status,
+  removable,
+  last,
+  onChange,
+  onDeleteInput,
+  onMove,
+  onRemove,
+}: CardProps) {
+  const done = status != null && status.total > 0 && status.made >= status.total;
+  return (
+    <li className={done ? "dflow-step is-done" : "dflow-step"}>
+      <div className="dflow-step-head">
+        <span className="dflow-step-number">Step {index + 1}</span>
+        {status ? <StepBadge status={status} /> : null}
+        <select
+          aria-label={`Step ${index + 1} action`}
+          value={step.action}
+          onChange={(event) => {
+            const next = defaultStep(event.currentTarget.value as FlowAction, step.id, step.from);
+            onChange(step.delete_inputs ? { ...next, delete_inputs: true } : next);
+          }}
+        >
+          {FLOW_ACTIONS.map((action) => (
+            <option key={action.id} value={action.id}>
+              {action.label}
+            </option>
+          ))}
+        </select>
+        <button type="button" className="tool-btn" disabled={index === 0} onClick={() => onMove(-1)} title="Move up">
+          <ArrowUp size={14} />
+        </button>
+        <button type="button" className="tool-btn" disabled={last} onClick={() => onMove(1)} title="Move down">
+          <ArrowDown size={14} />
+        </button>
+        <button type="button" className="tool-btn" onClick={onRemove} title="Remove step">
+          <X size={14} />
+        </button>
+      </div>
+
+      <label className="dflow-field">
+        <span>Input</span>
+        <select value={step.from} onChange={(event) => onChange({ ...step, from: event.currentTarget.value })}>
+          <option value={FLOW_PHOTO}>Photo</option>
+          {earlier.map((item, i) => (
+            <option key={item.id} value={item.id}>
+              Step {i + 1} results ({stepLabel(item)})
+            </option>
+          ))}
+        </select>
+      </label>
+
+      <StepFields step={step} onChange={onChange} />
+
+      {count ? (
+        <p className="dflow-step-count">
+          {count.inputs} input{count.inputs === 1 ? "" : "s"} x {count.perInput} = {count.total} image
+          {count.total === 1 ? "" : "s"}
+        </p>
+      ) : null}
+      <label className="dflow-field dflow-check">
+        <input
+          type="checkbox"
+          checked={Boolean(step.delete_inputs)}
+          onChange={(event) => {
+            const { delete_inputs: _deleteInputs, ...rest } = step;
+            onChange(event.currentTarget.checked ? { ...rest, delete_inputs: true } : rest);
+          }}
+        />
+        <span>Delete {step.from === FLOW_PHOTO ? "photo" : "inputs"} when done</span>
+      </label>
+      {done && removable > 0 ? (
+        <button type="button" className="dflow-delete" onClick={onDeleteInput}>
+          Delete {removable === 1 ? "input" : `${removable} inputs`}
+        </button>
+      ) : null}
+    </li>
+  );
+}
+
+function StepFields({ step, onChange }: { step: DressFlowStep; onChange: (step: DressFlowStep) => void }) {
+  switch (step.action) {
+    case "auto_bikini":
+      return (
+        <>
+          <label className="dflow-field">
+            <span>Kind</span>
+            <select
+              value={step.kind}
+              onChange={(event) => onChange({ ...step, kind: event.currentTarget.value === "lingerie" ? "lingerie" : "bikini" })}
+            >
+              <option value="bikini">Bikini</option>
+              <option value="lingerie">Lingerie</option>
+            </select>
+          </label>
+          <label className="dflow-field">
+            <span>Count</span>
+            <select
+              value={step.count}
+              onChange={(event) => {
+                const count = Number(event.currentTarget.value) as 1 | 3 | 5;
+                const { color: _color, ...rest } = step;
+                onChange(count === 1 ? { ...step, count } : { ...rest, count });
+              }}
+            >
+              {BIKINI_COUNTS.map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+            </select>
+          </label>
+          {step.count === 1 ? (
+            <label className="dflow-field">
+              <span>Color</span>
+              <select
+                value={step.color ?? ""}
+                onChange={(event) => {
+                  const color = event.currentTarget.value;
+                  const { color: _color, ...rest } = step;
+                  onChange(color ? { ...rest, color } : rest);
+                }}
+              >
+                <option value="">Any</option>
+                {FLOW_COLORS.map((color) => (
+                  <option key={color} value={color}>
+                    {color}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+        </>
+      );
+    case "cosplay":
+      return (
+        <>
+          <label className="dflow-field">
+            <span>Theme</span>
+            <select value={step.theme} onChange={(event) => onChange({ ...step, theme: event.currentTarget.value })}>
+              <option value="package">Package (one of each)</option>
+              {COSPLAY_THEMES.map((theme) => (
+                <option key={theme.id} value={theme.id}>
+                  {theme.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          {step.theme !== "package" ? (
+            <label className="dflow-field">
+              <span>Count</span>
+              <select
+                value={step.count}
+                onChange={(event) => onChange({ ...step, count: Number(event.currentTarget.value) as 1 | 2 | 3 })}
+              >
+                {COSPLAY_COUNTS.map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+          <label className="dflow-field dflow-check">
+            <input
+              type="checkbox"
+              checked={Boolean(step.neon)}
+              onChange={(event) => {
+                const { neon: _neon, ...rest } = step;
+                onChange(event.currentTarget.checked ? { ...rest, neon: true } : rest);
+              }}
+            />
+            <span>Neon</span>
+          </label>
+        </>
+      );
+    case "prompt_dress":
+      return (
+        <label className="dflow-field dflow-field-wide">
+          <span>Clothes</span>
+          <input
+            type="text"
+            value={step.text}
+            placeholder="red evening dress"
+            onChange={(event) => onChange({ ...step, text: event.currentTarget.value })}
+          />
+        </label>
+      );
+    case "pose":
+      return <p className="dflow-step-count">New pose, same clothes.</p>;
+  }
 }

@@ -59,6 +59,7 @@ export function SugarDressPage() {
       {!models ? <div className="model-gate">Loading girls…</div> : null}
       {model ? (
         <InfiniteCanvas
+          key={model.id}
           model={model}
           modelLabel={dressModelName(model)}
           onSwitchModel={() => {

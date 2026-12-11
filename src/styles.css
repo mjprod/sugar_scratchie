@@ -7681,6 +7681,44 @@ dd {
   padding: 0.35rem 0.6rem;
 }
 
+.asset-gallery-picker {
+  display: grid;
+  gap: 0.35rem;
+  justify-items: start;
+  max-inline-size: 24rem;
+}
+
+.asset-gallery-picker label {
+  font-weight: 650;
+}
+
+.asset-gallery-picker select {
+  font: inherit;
+  font-size: max(1rem, 1em);
+  color: inherit;
+  background: var(--color-background, #fff);
+  border: 1px solid #767676;
+  border-radius: 0.5rem;
+  padding: 0.65rem 0.75rem;
+  min-block-size: 3rem;
+  inline-size: 100%;
+}
+
+.asset-gallery-picker select:focus-visible {
+  outline: 2px solid var(--accent-9);
+  outline-offset: 2px;
+}
+
+.asset-gallery-summary {
+  margin: 0;
+  color: var(--gray-11);
+}
+
+.asset-gallery-summary:focus {
+  outline: 2px solid var(--accent-9);
+  outline-offset: 2px;
+}
+
 .asset-gallery-status {
   margin: 0;
   color: var(--gray-11);
@@ -7697,11 +7735,32 @@ dd {
 
 .asset-gallery-index a {
   display: inline-flex;
+  align-items: baseline;
+  gap: 0.4rem;
   padding: 0.45rem 0.75rem;
   border-radius: 999px;
   background: var(--color-background, #fff);
   color: inherit;
   text-decoration: none;
+}
+
+.asset-gallery-index a:focus-visible {
+  outline: 2px solid var(--accent-9);
+  outline-offset: 2px;
+}
+
+.asset-gallery-jump {
+  position: sticky;
+  inset-block-start: 4.25rem;
+  z-index: 4;
+  padding-block: 0.35rem;
+  background: var(--gray-2);
+}
+
+.asset-gallery-count {
+  color: var(--gray-11);
+  font-size: 0.8rem;
+  font-weight: 650;
 }
 
 .asset-gallery-themes {
@@ -7712,12 +7771,43 @@ dd {
 .asset-gallery-theme {
   display: grid;
   gap: 0.75rem;
+  scroll-margin-top: 9rem;
 }
 
 .asset-gallery-theme h2 {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
   margin: 0;
   font-size: 1.15rem;
   line-height: 1.2;
+  scroll-margin-top: 9rem;
+}
+
+.asset-gallery-block {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.asset-gallery-block h3,
+.asset-gallery-cluster h4 {
+  margin: 0;
+}
+
+.asset-gallery-block h3 {
+  margin-top: 0.35rem;
+  font-size: 1rem;
+}
+
+.asset-gallery-cluster {
+  display: grid;
+  gap: 0.45rem;
+}
+
+.asset-gallery-cluster h4 {
+  color: var(--gray-11);
+  font-size: 0.9rem;
+  font-weight: 650;
 }
 
 .asset-gallery-theme-head {
@@ -7893,6 +7983,14 @@ dd {
 
 .asset-gallery-tile[data-frame="square"] img {
   aspect-ratio: 1;
+}
+
+.asset-gallery-tile[data-frame="wide"] img {
+  aspect-ratio: 820 / 312;
+}
+
+.asset-gallery-tile.is-lead {
+  content-visibility: visible;
 }
 
 .asset-gallery-add {

@@ -5070,7 +5070,202 @@
 }
 
 .flow-panel {
-  width: min(360px, calc(100vw - 36px));
+  width: min(400px, calc(100vw - 36px));
+}
+
+.dflow-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dflow-step {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--chrome-border);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.dflow-step-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dflow-step-head select {
+  flex: 1;
+}
+
+.dflow-step-head .tool-btn {
+  width: 26px;
+  height: 26px;
+}
+
+.dflow-step.is-done {
+  border-color: rgba(125, 211, 160, 0.45);
+}
+
+.dflow-badge {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--ink-muted);
+  font-size: 0.68rem;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.dflow-badge.done {
+  background: var(--accent);
+  color: var(--accent-ink);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.dflow-badge.failed {
+  background: rgba(255, 107, 107, 0.16);
+  color: #ff8a8a;
+}
+
+.dflow-step-number {
+  color: var(--accent);
+  font-size: 0.72rem;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.dflow-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-muted);
+  font-size: 0.8rem;
+}
+
+.dflow-field > span:first-child {
+  width: 56px;
+  flex: none;
+}
+
+.dflow-field select,
+.dflow-field input[type='text'],
+.dflow-step-head select {
+  min-width: 0;
+  flex: 1;
+  padding: 5px 8px;
+  border: 1px solid var(--chrome-border);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.25);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.8rem;
+}
+
+.dflow-check > span:first-child {
+  width: auto;
+}
+
+.dflow-step-count {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: 0.75rem;
+}
+
+.dflow-delete {
+  align-self: start;
+  margin: 0;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: #ff8a8a;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.dflow-delete:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.dflow-dialog {
+  inline-size: min(22rem, calc(100dvw - 2rem));
+  margin: auto;
+  border: 1px solid var(--chrome-border);
+  border-radius: 12px;
+  padding: 16px;
+  background: var(--chrome, #1a1a1a);
+  color: var(--ink, #fff);
+}
+
+.dflow-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+.dflow-dialog[open] {
+  display: grid;
+  gap: 12px;
+}
+
+.dflow-dialog h1 {
+  margin: 0;
+  font-size: 1.15rem;
+  line-height: 1.3;
+}
+
+.dflow-dialog p {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: 0.9rem;
+}
+
+.dflow-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgb(0 0 0 / 55%);
+}
+
+.dflow-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.dflow-dialog-actions button {
+  font: inherit;
+  font-size: max(1rem, 1em);
+  min-block-size: 3rem;
+  padding-inline: 14px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: inherit;
+  cursor: pointer;
+}
+
+.dflow-dialog-actions button[value="delete"] {
+  background: #ff8a8a;
+  color: #1a1a1a;
+}
+
+.dflow-dialog-actions button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.dflow-add {
+  width: 100%;
 }
 
 .flow-panel code {
@@ -5101,14 +5296,13 @@
   gap: 8px;
 }
 
-.gallery-save.flow-panel-file,
-.gallery-save.flow-panel-reset {
+.gallery-save.flow-panel-secondary {
   background: rgba(255, 255, 255, 0.06);
   color: var(--ink);
   cursor: pointer;
 }
 
-.flow-panel-file input {
+.flow-panel-secondary input {
   display: none;
 }
 

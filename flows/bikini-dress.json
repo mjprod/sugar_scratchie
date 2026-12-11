@@ -1,0 +1,9 @@
+{
+  "models": ["glauco_pereira"],
+  "image": "main",
+  "image_mode": "720",
+  "steps": [
+    { "id": "bikini", "action": "auto_bikini", "kind": "bikini", "count": 3 },
+    { "id": "dress", "from": "bikini", "action": "prompt_dress", "text": "a short white summer dress" }
+  ]
+}

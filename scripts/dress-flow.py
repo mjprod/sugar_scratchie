@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Run a Dress flow from a JSON file and save the stills to each girl's gallery.
+"""Run a chained Dress flow from a JSON file and save the stills to each girl's gallery.
 
-    npm run dress-flow -- flows/auto-bikini-5.json
+    npm run dress-flow -- flows/bikini-cosplay-pose.json
 
 Flow file:
 
@@ -10,16 +10,18 @@ Flow file:
       "image": "main",
       "image_mode": "720",
       "steps": [
-        { "action": "auto_bikini", "kind": "bikini", "count": 5 },
-        { "action": "auto_bikini", "kind": "lingerie", "count": 3 },
-        { "action": "auto_bikini", "kind": "bikini", "count": 1, "color": "red" }
+        { "id": "bikini", "action": "auto_bikini", "kind": "bikini", "count": 5 },
+        { "id": "police", "from": "bikini", "action": "cosplay", "theme": "police", "count": 1 },
+        { "id": "pose", "from": "police", "action": "pose" }
       ]
     }
 
-Each step does Dress > image menu > Auto Bikini, starting from the same photo
-("main" is her main picture, or give a path). Results land in Dress > Gallery.
-The same "steps" run from the Flow button in Dress. Steps are checked by
-src/sugarDress/lib/dressFlow.ts for both.
+Each step runs once per result of the step named in "from" ("photo", the default,
+is the girl's main picture or the "image" path). Actions: auto_bikini, cosplay,
+pose, prompt_dress. Results land in Dress > Gallery. If a run stops or some
+images fail, run it again with --resume to make only the missing images. The same flow runs from the
+Flow button in Dress; src/sugarDress/lib/dressFlow.ts checks it for both, and
+src/sugarDress/lib/dressActions.ts builds the prompts for both.
 """
 
 from __future__ import annotations
@@ -44,11 +46,17 @@ from backend.models_store import main_picture_file  # noqa: E402
 from backend.services.model_gallery import add_gallery_image  # noqa: E402
 
 MODELS_DIR = ROOT / "public" / "models"
-LOOKS_SRC = ROOT / "scripts" / "auto-bikini-looks.ts"
+PLANNER_SRC = ROOT / "scripts" / "dress-flow-plan.ts"
+POSE_IMAGE = ROOT / "public" / "pose-default.png"
 ESBUILD = ROOT / "node_modules" / "esbuild" / "bin" / "esbuild"
 DEFAULT_API = "http://127.0.0.1:8090"
+PROVIDER = "flux-3-klein"
 GENERATE_TIMEOUT_S = 600.0
 IMAGE_MODES = {"720", "speed"}
+PHOTO = "photo"
+RUNS_DIR = ROOT / ".tmp" / "dress-flow-runs"
+# Below this alpha a pixel counts as see-through, same as isOpaque on the canvas.
+OPAQUE_ALPHA = 250
 
 
 @dataclass
@@ -58,6 +66,17 @@ class Flow:
     image: str
     image_mode: str
     api: str
+
+
+@dataclass
+class Result:
+    """One image a step can feed to the next: the flattened plate and where it came from."""
+
+    flat: str
+    scene: bool
+    label: str
+    # "photo", or the gallery path. Resume counts what each input already made by this.
+    key: str
 
 
 def fail(message: str) -> None:
@@ -115,58 +134,75 @@ def person_photo(flow: Flow, model_id: str) -> Path:
     return path
 
 
-def flatten_on_white(path: Path) -> str:
-    """Same plate the canvas paints before Auto Bikini: white behind the photo."""
-    with Image.open(path) as opened:
-        image = ImageOps.exif_transpose(opened) or opened
-        image = image.convert("RGBA")
+def flatten_on_white(opened: Image.Image) -> tuple[str, bool]:
+    """Same plate the canvas paints before generating: white behind the image.
+
+    Also reports whether the image was opaque, which picks the ground line."""
+    image = (ImageOps.exif_transpose(opened) or opened).convert("RGBA")
+    alpha = image.getchannel("A")
+    scene = alpha.getextrema()[0] >= OPAQUE_ALPHA
     plate = Image.new("RGB", image.size, "white")
-    plate.paste(image, mask=image.getchannel("A"))
+    plate.paste(image, mask=alpha)
     buf = io.BytesIO()
     plate.save(buf, format="PNG")
-    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii"), scene
 
 
-def build_picker(out_dir: Path) -> Path:
+def data_uri_image(src: str) -> Image.Image:
+    return Image.open(io.BytesIO(base64.b64decode(src.split(",", 1)[1])))
+
+
+def result_from_file(path: str) -> Result:
+    with Image.open(ROOT / path) as opened:
+        flat, scene = flatten_on_white(opened)
+    return Result(flat=flat, scene=scene, label=Path(path).stem, key=path)
+
+
+def load_run(path: Path, photo: Path) -> dict:
+    """Saved images of an earlier run of this flow, so --resume makes only the missing ones."""
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError):
+        print(f"nothing to resume in {path.relative_to(ROOT)}, starting fresh", flush=True)
+        return {"photo": str(photo), "steps": {}}
+    if state.get("photo") != str(photo) or not isinstance(state.get("steps"), dict):
+        fail(f"{path.relative_to(ROOT)} was made from another photo. Run without --resume to start over.")
+    return state
+
+
+def save_run(path: Path, state: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+
+def file_data_uri(path: Path) -> str:
+    return "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode("ascii")
+
+
+def build_planner(out_dir: Path) -> Path:
     if not ESBUILD.is_file():
         fail(f"esbuild is missing at {ESBUILD}. Run npm install.")
-    bundle = out_dir / "looks.mjs"
+    bundle = out_dir / "dress-flow-plan.mjs"
     built = subprocess.run(
-        [str(ESBUILD), str(LOOKS_SRC), "--bundle", "--platform=node", "--format=esm", "--log-level=error", f"--outfile={bundle}"],
+        [str(ESBUILD), str(PLANNER_SRC), "--bundle", "--platform=node", "--format=esm", "--log-level=error", f"--outfile={bundle}"],
         cwd=ROOT,
         capture_output=True,
         text=True,
     )
     if built.returncode != 0:
-        fail(built.stderr.strip() or "could not build the bikini look picker")
+        fail(built.stderr.strip() or "could not build the flow planner")
     return bundle
 
 
-def plan_steps(bundle: Path, flow: Flow) -> list[dict]:
-    """Checks the steps and picks fresh looks. Called once per girl."""
-    picked = subprocess.run(["node", str(bundle), str(flow.path)], cwd=ROOT, capture_output=True, text=True)
-    if picked.returncode != 0:
-        fail(picked.stderr.strip() or "could not pick bikini looks")
-    steps = json.loads(picked.stdout).get("steps")
-    if not isinstance(steps, list) or not steps:
-        fail("look picker returned no steps")
-    return steps
+def run_planner(bundle: Path, *args: str) -> dict:
+    ran = subprocess.run(["node", str(bundle), *args], cwd=ROOT, capture_output=True, text=True)
+    if ran.returncode != 0:
+        fail(ran.stderr.strip() or "flow planner failed")
+    return json.loads(ran.stdout)
 
 
-def generate(client: httpx.Client, flow: Flow, person: str, prompt: str) -> str:
-    response = client.post(
-        f"{flow.api}/api/dress-api/generate-image",
-        json={
-            "prompt": prompt,
-            "images": [person],
-            "aspect_ratio": "9:16",
-            "image_mode": flow.image_mode,
-            "provider": "flux-3-klein",
-            "gray": True,
-            "eight": True,
-        },
-        timeout=GENERATE_TIMEOUT_S,
-    )
+def generate(client: httpx.Client, flow: Flow, body: dict) -> str:
+    response = client.post(f"{flow.api}/api/dress-api/generate-image", json=body, timeout=GENERATE_TIMEOUT_S)
     try:
         payload = response.json()
     except json.JSONDecodeError:
@@ -178,18 +214,118 @@ def generate(client: httpx.Client, flow: Flow, person: str, prompt: str) -> str:
     return src
 
 
-def short(costume: str) -> str:
-    return " ".join(costume.split())[:110]
+def request_body(variant: dict, source: Result, flow: Flow, ground: dict, pose: str | None) -> dict:
+    """Mirror of variantRequest in dressActions.ts."""
+    prompt = variant["prompt"]
+    if variant.get("ground"):
+        prompt = f"{prompt}\n{ground['scene'] if source.scene else ground['empty']}"
+    images = [source.flat]
+    if variant.get("pose"):
+        if pose is None:
+            raise RuntimeError(f"pose image missing at {POSE_IMAGE}")
+        images.append(pose)
+    return {
+        "prompt": prompt,
+        "images": images,
+        "aspect_ratio": "9:16",
+        "image_mode": flow.image_mode,
+        "provider": PROVIDER,
+        **variant.get("flags", {}),
+    }
+
+
+def short(text: str) -> str:
+    return " ".join(text.split())[:110]
+
+
+def run_model(
+    client: httpx.Client,
+    flow: Flow,
+    bundle: Path,
+    plan: dict,
+    model_id: str,
+    photo: Path,
+    pose: str | None,
+    resume: bool,
+) -> tuple[int, int]:
+    saved = failed = 0
+    with Image.open(photo) as opened:
+        flat, scene = flatten_on_white(opened)
+    run_file = RUNS_DIR / f"{flow.path.stem}-{model_id}.json"
+    state = load_run(run_file, photo) if resume else {"photo": str(photo), "steps": {}}
+    results: dict[str, list[Result]] = {PHOTO: [Result(flat=flat, scene=scene, label="photo", key=PHOTO)]}
+    for step in plan["steps"]:
+        step_id = step["id"]
+        inputs = results.get(step["from"], [])
+        done = [row for row in state["steps"].setdefault(step_id, []) if (ROOT / row["path"]).is_file()]
+        state["steps"][step_id] = done
+        results[step_id] = [result_from_file(row["path"]) for row in done]
+        if not inputs:
+            print(f"{model_id} {step_id} skipped: no results from {step['from']}", flush=True)
+            continue
+        batches = run_planner(bundle, "variants", str(flow.path), step_id, str(len(inputs)))["batches"]
+        todo = []
+        for source, batch in zip(inputs, batches):
+            have = sum(1 for row in done if row["from"] == source.key)
+            todo.extend((source, variant) for variant in batch[have:])
+        if done:
+            print(f"{model_id} {step_id}: {len(done)} already saved, {len(todo)} to make", flush=True)
+        for made, (source, variant) in enumerate(todo, start=1):
+            head = f"{model_id} {step_id} {made}/{len(todo)} (from {source.label})"
+            print(f"{head} {short(str(variant.get('note', '')))}", flush=True)
+            try:
+                src = generate(client, flow, request_body(variant, source, flow, plan["ground"], pose))
+                save = variant["save"]
+                row = add_gallery_image(
+                    models_dir=MODELS_DIR,
+                    model_id=model_id,
+                    src=src,
+                    prompt=save["prompt"],
+                    kind=save.get("kind", ""),
+                    theme=save.get("theme", ""),
+                )
+            except (RuntimeError, httpx.HTTPError) as exc:
+                failed += 1
+                print(f"{head} failed: {exc}", file=sys.stderr, flush=True)
+                continue
+            saved += 1
+            with data_uri_image(src) as image:
+                next_flat, next_scene = flatten_on_white(image)
+            path = str(row["path"])
+            results[step_id].append(Result(flat=next_flat, scene=next_scene, label=Path(path).stem, key=path))
+            done.append({"path": path, "from": source.key})
+            save_run(run_file, state)
+            print(f"{head} saved {path}", flush=True)
+        expected = sum(len(batch) for batch in batches)
+        status = "DONE" if len(done) >= expected else f"{len(done)}/{expected}"
+        print(f"{model_id} {step_id}: {status}", flush=True)
+    if failed:
+        print(f"{model_id}: {failed} failed. Run again with --resume to make only the missing images.", flush=True)
+    return saved, failed
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("flow", type=Path, help="Path to the flow JSON file")
+    parser.add_argument("--plan", action="store_true", help="Check the flow and print image counts without generating")
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Continue the last run of this flow: keep the images it saved and make only the missing ones",
+    )
     args = parser.parse_args()
     flow = load_flow(args.flow.resolve())
 
     saved = failed = 0
     with httpx.Client(timeout=httpx.Timeout(30.0)) as client, tempfile.TemporaryDirectory(prefix="dress-flow-") as tmp:
+        bundle = build_planner(Path(tmp))
+        plan = run_planner(bundle, "plan", str(flow.path))
+        for step in plan["steps"]:
+            print(f"{step['id']}: {step['label']} from {step['from']}, {step['inputs']} x {step['perInput']} = {step['total']}", flush=True)
+        print(f"{plan['total']} images per girl, {plan['total'] * len(flow.models)} in all", flush=True)
+        if args.plan:
+            return 0
+
         try:
             known = known_models(client, flow.api)
         except httpx.HTTPError as exc:
@@ -198,36 +334,14 @@ def main() -> int:
         if missing:
             fail(f"unknown girl id(s): {', '.join(missing)}")
         photos = {m: person_photo(flow, m) for m in flow.models}
-        bundle = build_picker(Path(tmp))
-        planned = plan_steps(bundle, flow)
+        pose = file_data_uri(POSE_IMAGE) if POSE_IMAGE.is_file() else None
 
-        for order, model_id in enumerate(flow.models):
-            steps = planned if order == 0 else plan_steps(bundle, flow)
+        for model_id in flow.models:
             photo = photos[model_id]
             print(f"{model_id}: person {photo.relative_to(ROOT) if photo.is_relative_to(ROOT) else photo}", flush=True)
-            person = flatten_on_white(photo)
-            for number, step in enumerate(steps, start=1):
-                kind = step["kind"]
-                label = "Lingerie" if kind == "lingerie" else "Bikini"
-                looks = step["looks"]
-                for index, look in enumerate(looks, start=1):
-                    head = f"{model_id} step {number} {label.lower()} {index}/{len(looks)}"
-                    print(f"{head} {short(str(look.get('costume', '')))}", flush=True)
-                    try:
-                        src = generate(client, flow, person, str(look["prompt"]))
-                        row = add_gallery_image(
-                            models_dir=MODELS_DIR,
-                            model_id=model_id,
-                            src=src,
-                            prompt=label,
-                            kind="bikini" if kind == "bikini" else "",
-                        )
-                    except (RuntimeError, httpx.HTTPError) as exc:
-                        failed += 1
-                        print(f"{head} failed: {exc}", file=sys.stderr, flush=True)
-                        continue
-                    saved += 1
-                    print(f"{head} saved {row['path']}", flush=True)
+            made, lost = run_model(client, flow, bundle, plan, model_id, photo, pose, args.resume)
+            saved += made
+            failed += lost
 
     print(f"done: {saved} saved, {failed} failed", flush=True)
     return 1 if failed else 0
