@@ -4,7 +4,7 @@ import { hrefWithModel } from "../shared/currentModel";
 import { fetchModels, type ModelInfo } from "../shared/models";
 import { fetchThemes, type ThemeInfo } from "../shared/themes";
 import { COSPLAY_THEMES } from "../sugarDress/lib/dressEdit";
-import { fetchGallery, type GalleryImage } from "../sugarDress/lib/modelGallery";
+import { fetchGalleryWithCouples, type GalleryCouple, type GalleryImage } from "../sugarDress/lib/modelGallery";
 
 type PhotoCard = {
   id: string;
@@ -251,6 +251,7 @@ function themedBlocks<T>(
 function buildHistory(
   model: ModelInfo,
   images: GalleryImage[],
+  couples: GalleryCouple[],
   photos: PhotoCard[],
   cards: MotionCard[],
   themes: ThemeInfo[],
@@ -300,6 +301,34 @@ function buildHistory(
     });
   }
   addShelf("profile", "Profile", [{ id: "profile", label: "", clusters: [{ id: "profile", label: "", tiles: profile }] }]);
+
+  const coupleLabel = (image: GalleryImage) =>
+    image.kind === "bikini" ? "Bikini" : image.kind === "cosplay" ? themeLabel(image.theme || "none", labels) : "Still";
+  addShelf("couples", "Couples", [
+    {
+      id: "couples",
+      label: "",
+      clusters: couples.map((couple, index) => {
+        const tiles: HistoryTile[] = [];
+        const href = hrefWithModel("/dashboard/video-flow/dress", model.id);
+        for (const [role, image] of [["Before", couple.first], ["After", couple.second]] as const) {
+          const src = mediaSrc(image.url || image.path);
+          if (!src) continue;
+          seen.add(src);
+          tiles.push({
+            id: `${couple.id}-${role}`,
+            src,
+            title: `${role} · ${coupleLabel(image)}`,
+            caption: "",
+            href,
+            frame: "portrait",
+          });
+        }
+        const when = formatWhen(couple.created_at);
+        return { id: couple.id, label: `Couple ${couples.length - index}${when ? ` · ${when}` : ""}`, tiles };
+      }),
+    },
+  ]);
 
   const sorted = [...images].sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
   const bikini: HistoryTile[] = [];
@@ -428,6 +457,7 @@ export function InfluencerGallery({ blurb }: { blurb: string }) {
   const [cards, setCards] = useState<MotionCard[]>([]);
   const [themes, setThemes] = useState<ThemeInfo[]>([]);
   const [images, setImages] = useState<GalleryImage[]>([]);
+  const [couples, setCouples] = useState<GalleryCouple[]>([]);
   const [modelId, setModelId] = useState(readModelQuery);
   const [error, setError] = useState("");
   const [historyError, setHistoryError] = useState("");
@@ -476,6 +506,7 @@ export function InfluencerGallery({ blurb }: { blurb: string }) {
   useEffect(() => {
     if (!modelId) {
       setImages([]);
+      setCouples([]);
       setHistoryError("");
       setHistoryLoading(false);
       setSettledId("");
@@ -485,9 +516,12 @@ export function InfluencerGallery({ blurb }: { blurb: string }) {
     setHistoryLoading(true);
     setHistoryError("");
     setImages([]);
-    void fetchGallery(modelId)
-      .then((rows) => {
-        if (!cancelled) setImages(rows);
+    setCouples([]);
+    void fetchGalleryWithCouples(modelId)
+      .then((data) => {
+        if (cancelled) return;
+        setImages(data.images);
+        setCouples(data.couples);
       })
       .catch((err: unknown) => {
         if (!cancelled) setHistoryError(errorText(err, "Could not load her saved stills"));
@@ -512,8 +546,8 @@ export function InfluencerGallery({ blurb }: { blurb: string }) {
   );
   const selected = people.find((model) => model.id === modelId) ?? null;
   const shelves = useMemo(
-    () => (selected ? buildHistory(selected, images, photos, cards, themes) : []),
-    [cards, images, photos, selected, themes],
+    () => (selected ? buildHistory(selected, images, couples, photos, cards, themes) : []),
+    [cards, couples, images, photos, selected, themes],
   );
   const stillCount = shelves.reduce((total, shelf) => total + shelfCount(shelf), 0);
 
@@ -529,6 +563,7 @@ export function InfluencerGallery({ blurb }: { blurb: string }) {
     userPicked.current = true;
     setModelId(id);
     setImages([]);
+    setCouples([]);
     setHistoryError("");
     setHistoryLoading(Boolean(id));
     setSettledId("");

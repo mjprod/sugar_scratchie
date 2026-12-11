@@ -90,10 +90,14 @@ from backend.cards import (
 )
 from backend.collection import build_collection_catalog
 from backend.services.model_gallery import (
+    AddModelGalleryCoupleRequest,
     AddModelGalleryRequest,
+    add_gallery_couple,
     add_gallery_image,
+    delete_gallery_couple,
     delete_gallery_image,
     gallery_image_file,
+    list_couples,
     list_gallery,
 )
 from backend.models_store import (
@@ -1541,7 +1545,33 @@ def get_model_gallery(
     db: Annotated[Session, Depends(get_session)],
 ) -> dict:
     get_model(db, MODELS_DIR, model_id)
-    return {"images": list_gallery(MODELS_DIR, model_id)}
+    return {"images": list_gallery(MODELS_DIR, model_id), "couples": list_couples(MODELS_DIR, model_id)}
+
+
+@app.post("/api/models/{model_id}/gallery/couples")
+def post_model_gallery_couple(
+    model_id: str,
+    request: AddModelGalleryCoupleRequest,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    get_model(db, MODELS_DIR, model_id)
+    return add_gallery_couple(
+        models_dir=MODELS_DIR,
+        model_id=model_id,
+        first=request.first,
+        second=request.second,
+    )
+
+
+@app.delete("/api/models/{model_id}/gallery/couples/{couple_id}")
+def remove_model_gallery_couple(
+    model_id: str,
+    couple_id: str,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    get_model(db, MODELS_DIR, model_id)
+    delete_gallery_couple(models_dir=MODELS_DIR, model_id=model_id, couple_id=couple_id)
+    return {"ok": True}
 
 
 @app.post("/api/models/{model_id}/gallery")

@@ -14,6 +14,7 @@ import {
 } from '../lib/dressActions'
 import {
   notifyGalleryChanged,
+  saveGalleryCouple,
   saveGalleryImage,
   type DressModel,
   type GalleryImage,
@@ -618,6 +619,25 @@ export function InfiniteCanvas({
         setGalleryNote(saved.created ? `Saved to her ${place}` : `Already in her ${place}`)
       } catch {
         setGalleryNote('Could not save that still to her gallery')
+      }
+    })()
+  }, [])
+
+  const saveCouple = useCallback((first: CanvasItem, second: CanvasItem) => {
+    const id = modelIdRef.current
+    if (!id || first.kind === 'video' || second.kind === 'video') return
+    const still = async (item: CanvasItem) => ({
+      src: item.src.startsWith('data:') ? item.src : await toDataUri(item.src),
+      prompt: item.genMeta?.mediaKind === 'image' ? item.genMeta.prompt : item.caption || '',
+      ...savedGalleryGroup(item),
+    })
+    void (async () => {
+      try {
+        const saved = await saveGalleryCouple(id, await still(first), await still(second))
+        notifyGalleryChanged(id)
+        setGalleryNote(saved.created ? 'Saved the couple to her gallery' : 'That couple is already in her gallery')
+      } catch (err) {
+        setGalleryNote(`Could not save the couple: ${err instanceof Error ? err.message : err}`)
       }
     })()
   }, [])
@@ -2575,6 +2595,11 @@ export function InfiniteCanvas({
             onSelectEdge={onSelectEdge}
             clothesBusy={false}
             colourBusy={generating}
+            onSaveCouple={(fromId, toId) => {
+              const from = items.find((item) => item.id === fromId)
+              const to = items.find((item) => item.id === toId)
+              if (from && to) saveCouple(from, to)
+            }}
             onMatchColour={(fromId, toId) => {
               const from = items.find((item) => item.id === fromId)
               const to = items.find((item) => item.id === toId)
