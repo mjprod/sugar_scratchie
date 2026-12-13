@@ -5,6 +5,7 @@ import { hrefWithModel } from "../shared/currentModel";
 import { fetchModels, type ModelInfo } from "../shared/models";
 import { fetchThemes, type ThemeInfo } from "../shared/themes";
 import { fetchGallery, type GalleryImage } from "../sugarDress/lib/modelGallery";
+import { InfluencerGallery } from "./InfluencerGallery";
 import { NewBackgroundDialog } from "./NewBackgroundDialog";
 import { GALLERY_SECTIONS, gallerySectionFromPath, type GallerySectionId } from "./sections";
 
@@ -734,6 +735,7 @@ export function GalleryPage() {
   const section = gallerySectionFromPath(window.location.pathname);
   const meta = GALLERY_SECTIONS.find((entry) => entry.id === section) ?? null;
   if (section === "background" && meta) return <BackgroundGallery blurb={meta.blurb} />;
+  if (section === "influencers" && meta) return <InfluencerGallery blurb={meta.blurb} />;
   if ((section === "biquini" || section === "dress") && meta) {
     const reference = section === "biquini";
     return (

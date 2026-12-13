@@ -1,0 +1,8 @@
+{
+  "models": ["glauco_pereira"],
+  "image": "main",
+  "image_mode": "720",
+  "steps": [
+    { "action": "auto_bikini", "kind": "bikini", "count": 5 }
+  ]
+}

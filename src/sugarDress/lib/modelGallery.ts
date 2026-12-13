@@ -22,6 +22,18 @@ export type GalleryImage = {
   created?: boolean;
 };
 
+/** Her stills kept as one couple: first is the before (bikini), second the after (dressed), third the clothes cut from it. */
+export type GalleryCouple = {
+  id: string;
+  first: GalleryImage;
+  second: GalleryImage;
+  third?: GalleryImage | null;
+  created_at: number;
+  created?: boolean;
+};
+
+export type GalleryStillInput = { src: string; prompt?: string; kind?: GalleryKind; theme?: string };
+
 export const GALLERY_CHANGED_EVENT = "sugar-dress-gallery-changed";
 
 export function dressModelName(model: Pick<DressModel, "label" | "influencerName">): string {
@@ -50,10 +62,41 @@ export async function fetchDressModels(): Promise<DressModel[]> {
 }
 
 export async function fetchGallery(modelId: string): Promise<GalleryImage[]> {
-  const data = await api<{ images: GalleryImage[] }>(
+  return (await fetchGalleryWithCouples(modelId)).images;
+}
+
+export async function fetchGalleryWithCouples(
+  modelId: string,
+): Promise<{ images: GalleryImage[]; couples: GalleryCouple[] }> {
+  const data = await api<{ images: GalleryImage[]; couples?: GalleryCouple[] }>(
     `/api/models/${encodeURIComponent(modelId)}/gallery`,
   );
-  return data.images;
+  return { images: data.images, couples: data.couples ?? [] };
+}
+
+export async function saveGalleryCouple(
+  modelId: string,
+  first: GalleryStillInput,
+  second: GalleryStillInput,
+  third?: GalleryStillInput,
+): Promise<GalleryCouple> {
+  const body = (still: GalleryStillInput) => ({
+    src: still.src,
+    prompt: (still.prompt ?? "").slice(0, 500),
+    kind: still.kind ?? "",
+    theme: still.theme ?? "",
+  });
+  return api<GalleryCouple>(`/api/models/${encodeURIComponent(modelId)}/gallery/couples`, {
+    method: "POST",
+    body: JSON.stringify({ first: body(first), second: body(second), ...(third ? { third: body(third) } : {}) }),
+  });
+}
+
+export async function deleteGalleryCouple(modelId: string, coupleId: string): Promise<void> {
+  await api(
+    `/api/models/${encodeURIComponent(modelId)}/gallery/couples/${encodeURIComponent(coupleId)}`,
+    { method: "DELETE" },
+  );
 }
 
 export async function saveGalleryImage(

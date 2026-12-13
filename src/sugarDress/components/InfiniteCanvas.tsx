@@ -1,8 +1,31 @@
 import { readMainPictureRequest } from '../../shared/currentModel'
 import { dressFetch } from '../lib/dressApi'
 import { GalleryPanel } from './GalleryPanel'
+import { FlowPanel, type FlowStepStatus } from './FlowPanel'
+import {
+  coupleSource,
+  FLOW_PHOTO,
+  perInputCount,
+  planCounts,
+  stepLabel,
+  type DressFlow,
+  type DressFlowStep,
+  type ExtractClothesStep,
+  type ExtractPersonStep,
+} from '../lib/dressFlow'
+import {
+  pickVariants,
+  poolIdsFor,
+  POSE_IMAGE,
+  poseVariant,
+  promptDressVariant,
+  variantRequest,
+  type DressVariant,
+  type OutfitPool,
+} from '../lib/dressActions'
 import {
   notifyGalleryChanged,
+  saveGalleryCouple,
   saveGalleryImage,
   type DressModel,
   type GalleryImage,
@@ -32,13 +55,19 @@ import {
 } from '../lib/camera'
 import type { CanvasItem, GenMeta, InteractionMode } from '../types'
 
+function itemBlobSrcs(item: CanvasItem): string[] {
+  const srcs = [item.src, ...(item.prior ?? [])]
+  if (item.genMeta?.startSrc) srcs.push(item.genMeta.startSrc)
+  if (item.genMeta?.refs) srcs.push(...item.genMeta.refs)
+  return srcs
+}
+
 function revokeItemBlobs(item: CanvasItem, kept: CanvasItem[]) {
   const live = new Set<string>()
   for (const other of kept) {
-    live.add(other.src)
-    for (const src of other.prior ?? []) live.add(src)
+    for (const src of itemBlobSrcs(other)) live.add(src)
   }
-  for (const src of [item.src, ...(item.prior ?? [])]) {
+  for (const src of itemBlobSrcs(item)) {
     if (src.startsWith('blob:') && !live.has(src)) URL.revokeObjectURL(src)
   }
 }
@@ -71,8 +100,8 @@ import { CanvasChrome } from './CanvasChrome'
 import { CanvasImage } from './CanvasImage'
 import { ChainOverlay } from './ChainOverlay'
 import { Liquify } from './Liquify'
-import { autoBikiniPrompt, COSPLAY_PACKAGE, COSPLAY_THEMES, cosplayPrompt, dressEditPrompt, flatLayPrompt, lookInColor, pickCosplay, pickNeonColors, promptDressPrompt, videoClothesOnPrompt, videoClothesReferencePrompt, videoCosplayPrompt, videoGrokClothesPrompt, wornClothingPhoto } from '../lib/dressEdit'
-import { addOutfit, outfitsFor, pickBikiniLooks, pickThemeLooks } from '../lib/cosplayPool'
+import { COSPLAY_THEMES, dressEditPrompt, flatLayPrompt, pickCosplay, pickNeonColors, videoClothesOnPrompt, videoClothesReferencePrompt, videoCosplayPrompt, videoGrokClothesPrompt, wornClothingPhoto } from '../lib/dressEdit'
+import { addOutfit, outfitsFor } from '../lib/cosplayPool'
 import { flattenOnWhite, isOpaque, loadImage } from '../lib/extractFrame'
 import { useCrop916 } from './ExtractPopup'
 import { RegenerateDialog } from './RegenerateDialog'
@@ -82,6 +111,7 @@ import {
   saveAssets,
   type Asset,
 } from '../lib/assets'
+import { loadCanvasSession, saveCanvasSession } from '../lib/canvasSession'
 import { pushImageEdit, resetImageEdit, undoImageEdit } from '../lib/imageHistory'
 import { buildRegenPrompt, promptFromCaption, rememberVideoPrompt } from '../lib/regenPrompt'
 import {
@@ -115,6 +145,105 @@ function useImageProviderState(): [ImageProvider, (provider: ImageProvider) => v
 
 const GRID_BASE = 40
 const ZOOM_STEP = 1.15
+/** Flow results: one column per step, one row per result, in world pixels. */
+const FLOW_COLUMN_GAP = 80
+const FLOW_ROW_GAP = 40
+/** A run goes back for missing images (failures, short look picks) until a pass makes nothing new. */
+const FLOW_MAX_PASSES = 4
+const FLOW_RETRY_DELAY_MS = 800
+
+/** `parent` is the input this image was made from, the "before" of a Save couple step. */
+type FlowResult = { src: string; itemId: string | null; parent?: { src: string; itemId: string | null } }
+
+/** What a Flow run has made so far, so Resume only makes the missing images. */
+type FlowRun = {
+  modelId: string
+  photos: FlowResult[]
+  /** Results per step id, in canvas order. */
+  results: Map<string, FlowResult[]>
+  /** Images made per `${stepId}|${input item id}`. */
+  made: Map<string, number>
+  /** Failures per step id in the latest run or resume. */
+  failed: Map<string, number>
+  /** Latest failure message per step id, kept until the next run or resume. */
+  errors?: Map<string, string>
+  /** Settings each step last ran with (stepSignature), so an edited step runs again on Resume. */
+  signatures?: Map<string, string>
+  /** Input images removed after a step finished. They still count as made. */
+  discarded: Set<string>
+  columns: Map<string, { x: number; width: number; rowHeight: number }>
+  nextColumnX: number
+  top: number
+}
+
+/** What a step makes depends on everything but delete_inputs. */
+function stepSignature(step: DressFlowStep): string {
+  const { delete_inputs: _deleteInputs, ...rest } = step
+  return JSON.stringify(rest)
+}
+
+/** Steps whose results were made with other settings or from another input step, or from such a step. */
+function staleFlowSteps(run: FlowRun, flow: DressFlow): Set<string> {
+  const stale = new Set<string>()
+  for (const step of flow.steps) {
+    const ran = run.signatures?.get(step.id)
+    const inputs = step.from === FLOW_PHOTO ? run.photos : (run.results.get(step.from) ?? [])
+    const otherInput = (run.results.get(step.id) ?? []).some((row) => {
+      const source = step.action === 'save_couple' ? row : row.parent
+      return source != null && !inputs.some((input) => sameFlowImage(input, source))
+    })
+    if ((ran != null && ran !== stepSignature(step)) || otherInput || stale.has(step.from)) stale.add(step.id)
+  }
+  return stale
+}
+
+const sameFlowImage = (row: FlowResult, ref: { src: string; itemId: string | null }) =>
+  ref.itemId ? row.itemId === ref.itemId : row.src === ref.src
+
+/** The row of step `stepId` (or the photo) that `row` was made from, following parents up the chain. */
+function flowAncestor(run: FlowRun, row: FlowResult, stepId: string): FlowResult | undefined {
+  const target = stepId === FLOW_PHOTO ? run.photos : (run.results.get(stepId) ?? [])
+  const everyRow = [...run.photos, ...[...run.results.values()].flat()]
+  let at: FlowResult | undefined = row
+  for (let hop = 0; at?.parent && hop < 32; hop++) {
+    const parent: { src: string; itemId: string | null } = at.parent
+    const hit = target.find((item) => sameFlowImage(item, parent))
+    if (hit) return hit
+    at = everyRow.find((item) => sameFlowImage(item, parent))
+  }
+  return undefined
+}
+
+/** Canvas id of the first image a Save couple step pairs `row` with. */
+function coupleFirstId(run: FlowRun, flow: DressFlow, step: DressFlowStep, row: FlowResult): string | null | undefined {
+  if (step.action !== 'save_couple') return undefined
+  return (flowAncestor(run, row, coupleSource(flow.steps, step)) ?? row.parent)?.itemId
+}
+
+/** Runs an Extract person / Extract clothes flow step on one image. Returns the cutout. */
+async function extractFlowImage(step: ExtractPersonStep | ExtractClothesStep, src: string, signal: AbortSignal) {
+  const data = await toDataUri(src)
+  const body =
+    step.action === 'extract_clothes'
+      ? { src: data }
+      : await loadImage(data).then((img) => ({
+          src: data,
+          x: 0,
+          y: 0,
+          w: img.naturalWidth,
+          h: img.naturalHeight,
+          method: step.engine ?? 'modnet',
+        }))
+  const res = await dressFetch(step.action === 'extract_clothes' ? '/extract-clothes' : '/extract-person', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  })
+  const out = (await res.json()) as { src?: string; error?: string }
+  if (!res.ok || !out.src) throw new Error(out.error || `${stepLabel(step)} failed`)
+  return out.src
+}
 
 /** Layout size on the infinite canvas (world units ≈ CSS px at scale 1).
  * Keep this high enough that camera zoom doesn't upscale a tiny raster —
@@ -205,6 +334,39 @@ function jobStopped(err?: unknown, signal?: AbortSignal) {
   return signal?.aborted === true || (err instanceof Error && err.name === 'AbortError')
 }
 
+function flowGenerationFatal(status: number, message: string): Error {
+  const err = new Error(message)
+  ;(err as Error & { flowFatal?: boolean }).flowFatal = true
+  ;(err as Error & { flowStatus?: number }).flowStatus = status
+  return err
+}
+
+function isFlowFatalError(err: unknown): boolean {
+  return Boolean(err && typeof err === 'object' && (err as { flowFatal?: boolean }).flowFatal)
+}
+
+async function generateImage(body: Record<string, unknown>, signal: AbortSignal, failure: string): Promise<string> {
+  const res = await genFetch('/api/generate-image', {
+    method: 'POST',
+    signal,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  const generated = (await res.json()) as { src?: string; error?: string; detail?: string }
+  if (res.status === 401 || res.status === 402 || res.status === 403 || res.status === 429 || res.status >= 500) {
+    const detail = generated.error || generated.detail || failure
+    throw flowGenerationFatal(res.status, detail)
+  }
+  if (!res.ok || !generated.src) throw new Error(generated.error || generated.detail || failure)
+  return generated.src
+}
+
+/** Saved outfit photos the step can pick from, read from the browser outfit pool. */
+async function loadPool(step: DressFlowStep): Promise<OutfitPool> {
+  const ids = poolIdsFor(step)
+  return Object.fromEntries(await Promise.all(ids.map(async (id) => [id, await outfitsFor(id)] as const)))
+}
+
 /** Drop a wearer from a worn photo. A product shot is kept whole, so the collar and badges stay. */
 async function clothingWithoutWearer(src: string, headwear = false): Promise<string> {
   const img = await loadImage(src)
@@ -256,6 +418,12 @@ export function InfiniteCanvas({
   const [isDragOver, setIsDragOver] = useState(false)
   const [items, setItems] = useState<CanvasItem[]>([])
   const [galleryOpen, setGalleryOpen] = useState(false)
+  const [flowOpen, setFlowOpen] = useState(false)
+  const [flowProgress, setFlowProgress] = useState('')
+  const [flowRunning, setFlowRunning] = useState(false)
+  /** Bumped after each Flow image so the step statuses re-render. */
+  const [flowTick, setFlowTick] = useState(0)
+  const flowRunRef = useRef<FlowRun | null>(null)
   const [galleryNote, setGalleryNote] = useState('')
   const modelIdRef = useRef(model.id)
   modelIdRef.current = model.id
@@ -271,6 +439,10 @@ export function InfiniteCanvas({
     y2: number
   } | null>(null)
   const [chainMap, setChainMap] = useState<ChainMap>({})
+  const chainRef = useRef(chainMap)
+  chainRef.current = chainMap
+  const [jobReady, setJobReady] = useState(false)
+  const jobReadyRef = useRef(false)
   const [frameLocks, setFrameLocks] = useState<Record<string, string>>({})
   const [liquifyPair, setLiquifyPair] = useState<{ fromId: string; toId: string } | null>(null)
   const [chainPreview, setChainPreview] = useState<{
@@ -363,6 +535,62 @@ export function InfiniteCanvas({
   } | null>(null)
 
   const zCounter = useRef(1)
+  const quotaWarned = useRef(false)
+  const persistRef = useRef<() => Promise<void>>(async () => {})
+  persistRef.current = () => {
+    if (!jobReadyRef.current) return Promise.resolve()
+    return saveCanvasSession(modelIdRef.current, {
+      items: itemsRef.current,
+      chain: chainRef.current,
+      camera: cameraRef.current,
+      flow: flowRunRef.current,
+    }).catch((err: unknown) => {
+      const quota = err instanceof DOMException && (err.name === 'QuotaExceededError' || err.name === 'NS_ERROR_DOM_QUOTA_REACHED')
+      if (quota) {
+        if (!quotaWarned.current) {
+          quotaWarned.current = true
+          setGenerateError('This job is too large to keep in the browser. A refresh would lose the newest pictures.')
+        }
+        return
+      }
+      const message = err instanceof Error ? err.message : 'Could not save this job in the browser'
+      setGenerateError(message)
+    })
+  }
+
+  useEffect(() => {
+    let cancel = false
+    jobReadyRef.current = false
+    setJobReady(false)
+    void loadCanvasSession(model.id)
+      .then((session) => {
+        if (cancel || !session) return
+        if (!session.items.length && !session.flow) return
+        setItems(session.items)
+        setChainMap(session.chain)
+        flowRunRef.current = session.flow
+        cameraRef.current = session.camera
+        setScaleUi(session.camera.scale)
+        zCounter.current = session.items.reduce((max, item) => Math.max(max, item.zIndex), 1)
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (cancel) return
+        jobReadyRef.current = true
+        setJobReady(true)
+      })
+    return () => {
+      cancel = true
+    }
+  }, [model.id])
+
+  useEffect(() => {
+    if (!jobReady) return
+    const timer = window.setTimeout(() => {
+      void persistRef.current()
+    }, 1500)
+    return () => window.clearTimeout(timer)
+  }, [jobReady, items, chainMap, flowTick])
 
   useEffect(() => {
     void loadAssets().then(setAssets)
@@ -489,6 +717,44 @@ export function InfiniteCanvas({
       }
     })()
   }, [])
+
+  /** Save two stills as one couple. `item` (when still on the canvas) supplies prompt and gallery group. */
+  const saveCoupleStills = useCallback(
+    async (
+      first: { src: string; item?: CanvasItem },
+      second: { src: string; item?: CanvasItem },
+      third?: { src: string; item?: CanvasItem },
+    ) => {
+      const id = modelIdRef.current
+      if (!id) throw new Error('No girl selected')
+      const still = async ({ src, item }: { src: string; item?: CanvasItem }) => ({
+        src: src.startsWith('data:') ? src : await toDataUri(src),
+        prompt: item ? (item.genMeta?.mediaKind === 'image' ? item.genMeta.prompt : item.caption || '') : '',
+        ...(item ? savedGalleryGroup(item) : undefined),
+      })
+      const saved = await saveGalleryCouple(
+        id,
+        await still(first),
+        await still(second),
+        third ? await still(third) : undefined,
+      )
+      notifyGalleryChanged(id)
+      return saved
+    },
+    [],
+  )
+
+  const saveCouple = useCallback((first: CanvasItem, second: CanvasItem) => {
+    if (first.kind === 'video' || second.kind === 'video') return
+    void (async () => {
+      try {
+        const saved = await saveCoupleStills({ src: first.src, item: first }, { src: second.src, item: second })
+        setGalleryNote(saved.created ? 'Saved the couple to her gallery' : 'That couple is already in her gallery')
+      } catch (err) {
+        setGalleryNote(`Could not save the couple: ${err instanceof Error ? err.message : err}`)
+      }
+    })()
+  }, [saveCoupleStills])
 
   const addMediaFromSrc = useCallback(
     async (
@@ -1070,21 +1336,34 @@ export function InfiniteCanvas({
     )
   }, [])
 
-  const onItemDelete = useCallback((id: string) => {
+  /** `bridgeMade` keeps sources linked to what the removed images made (flow steps that delete their inputs),
+   * and keeps their blob URLs alive since a later Save couple step can still read them. */
+  const deleteCanvasItems = useCallback((ids: string[], bridgeMade = false) => {
+    const drop = new Set(ids)
+    if (!drop.size) return
     setItems((prev) => {
-      const target = prev.find((item) => item.id === id)
-      if (target) revokeItemBlobs(target, prev.filter((item) => item.id !== id))
-      return prev.filter((item) => item.id !== id)
+      const removed = prev.filter((item) => drop.has(item.id))
+      const kept = prev.filter((item) => !drop.has(item.id))
+      if (!bridgeMade) for (const item of removed) revokeItemBlobs(item, kept)
+      return kept
     })
-    setChainMap((prev) => removeFromChain(prev, id))
-    setSelectedIds((current) => current.filter((x) => x !== id))
+    setChainMap((prev) => {
+      let next = prev
+      for (const id of drop) next = removeFromChain(next, id, bridgeMade)
+      return next
+    })
+    setSelectedIds((current) => current.filter((id) => !drop.has(id)))
     setSelectedEdgeFromId((edge) => {
       if (!edge) return edge
       const parsed = parseEdgeKey(edge)
-      if (!parsed) return edge === id ? null : edge
-      return parsed.fromId === id || parsed.toId === id ? null : edge
+      if (!parsed) return drop.has(edge) ? null : edge
+      return drop.has(parsed.fromId) || drop.has(parsed.toId) ? null : edge
     })
   }, [])
+
+  const onItemDelete = useCallback((id: string) => {
+    deleteCanvasItems([id])
+  }, [deleteCanvasItems])
 
   const onSelectEdge = useCallback((fromId: string, toId: string) => {
     setSelectedIds([])
@@ -1431,7 +1710,7 @@ export function InfiniteCanvas({
         e.preventDefault()
         setSpaceHeld(true)
       }
-      if (typing) return
+      if (typing || target?.closest('dialog')) return
 
       if (e.key === 'Delete' || e.key === 'Backspace') {
         const edgeId = selectedEdgeRef.current
@@ -1556,6 +1835,361 @@ export function InfiniteCanvas({
       ? items.find((item) => item.id === selectedIds[0] && item.kind !== 'video') ?? null
       : null
 
+  const selectedImages = items.filter((item) => selectedIds.includes(item.id) && item.kind !== 'video')
+  const mainPicture = model.mainPictureUrl?.trim() || ''
+  /** The flow runs on every selected image, or on her main picture when none is selected. */
+  const flowPhotos: { src: string; item: CanvasItem | null }[] = selectedImages.length
+    ? selectedImages.map((item) => ({ src: item.src, item }))
+    : mainPicture
+      ? [{ src: mainPicture, item: items.find((item) => item.kind === 'image' && item.src === mainPicture) ?? null }]
+      : []
+  const flowSourceLabel = selectedImages.length > 1
+    ? `${selectedImages.length} selected images`
+    : selectedImages.length
+      ? 'the selected photo'
+      : mainPicture
+        ? 'her main picture'
+        : ''
+
+  /** Images the last run still owes for this flow, or null when there is nothing to resume. */
+  const flowLeft = (flow: DressFlow): number | null => {
+    const run = flowRunRef.current
+    if (!run || run.modelId !== model.id) return null
+    const counts = planCounts(flow.steps, run.photos.filter(flowKept).length)
+    const stale = staleFlowSteps(run, flow)
+    let left = 0
+    for (const step of flow.steps) {
+      const have = stale.has(step.id) ? 0 : (run.results.get(step.id) ?? []).filter(flowKept).length
+      left += Math.max(0, (counts.steps[step.id]?.total ?? 0) - have)
+    }
+    return left
+  }
+
+  /** Per step: images on the canvas, images planned, and failures in the latest run. */
+  const flowStepStatus = (flow: DressFlow): Record<string, FlowStepStatus> | null => {
+    const run = flowRunRef.current
+    if (!run || run.modelId !== model.id) return null
+    const counts = planCounts(flow.steps, run.photos.filter(flowKept).length)
+    const stale = staleFlowSteps(run, flow)
+    return Object.fromEntries(
+      flow.steps.map((step) => [
+        step.id,
+        stale.has(step.id)
+          ? { made: 0, total: counts.steps[step.id]?.total ?? 0, failed: 0 }
+          : {
+              made: (run.results.get(step.id) ?? []).filter(flowKept).length,
+              total: counts.steps[step.id]?.total ?? 0,
+              failed: run.failed.get(step.id) ?? 0,
+              ...(run.errors?.get(step.id) ? { error: run.errors.get(step.id) } : {}),
+            },
+      ]),
+    )
+  }
+
+  const flowAlive = (result: FlowResult) =>
+    !result.itemId || itemsRef.current.some((item) => item.id === result.itemId)
+
+  /** Still on the canvas, or removed on purpose after the step that used it finished. */
+  const flowKept = (result: FlowResult) =>
+    Boolean(result.itemId && flowRunRef.current?.discarded?.has(result.itemId)) || flowAlive(result)
+
+  const flowInputs = (step: DressFlowStep) => {
+    const run = flowRunRef.current
+    if (!run) return []
+    return step.from === FLOW_PHOTO ? run.photos : (run.results.get(step.from) ?? [])
+  }
+
+  /** Canvas images this finished step used, when no later unfinished step still needs them. */
+  const deletableFlowInputs = (flow: DressFlow, step: DressFlowStep): string[] =>
+    flowRunning ? [] : finishedFlowInputs(flow, step)
+
+  const finishedFlowInputs = (flow: DressFlow, step: DressFlowStep): string[] => {
+    const run = flowRunRef.current
+    if (!run || run.modelId !== model.id || step.action === 'save_couple') return []
+    if (!run.discarded) run.discarded = new Set()
+    const index = flow.steps.findIndex((item) => item.id === step.id)
+    if (index < 0) return []
+    const counts = planCounts(flow.steps, run.photos.filter(flowKept).length)
+    const stepDone = (item: DressFlowStep) => {
+      const total = counts.steps[item.id]?.total ?? 0
+      const made = (run.results.get(item.id) ?? []).filter(flowKept).length
+      return total > 0 && made >= total
+    }
+    if (!stepDone(step)) return []
+    const ids: string[] = []
+    const seen = new Set<string>()
+    for (const input of flowInputs(step)) {
+      const id = input.itemId
+      if (!id || seen.has(id) || run.discarded.has(id)) continue
+      if (!itemsRef.current.some((item) => item.id === id)) continue
+      const stillNeeded = flow.steps.slice(index + 1).some((later) => {
+        if (stepDone(later)) return false
+        if (later.action === 'save_couple' && coupleSource(flow.steps, later) === step.from) return true
+        return flowInputs(later).some((row) => row.itemId === id || coupleFirstId(run, flow, later, row) === id)
+      })
+      if (stillNeeded) continue
+      seen.add(id)
+      ids.push(id)
+    }
+    return ids
+  }
+
+  const deleteFlowInputs = (flow: DressFlow, step: DressFlowStep) => {
+    const run = flowRunRef.current
+    const ids = deletableFlowInputs(flow, step)
+    if (!run || !ids.length) return
+    for (const id of ids) run.discarded.add(id)
+    deleteCanvasItems(ids, true)
+    setFlowTick((tick) => tick + 1)
+  }
+
+  /** Steps marked delete_inputs drop their inputs as soon as they (and any later step using them) are done. */
+  const autoDeleteFlowInputs = (flow: DressFlow) => {
+    const run = flowRunRef.current
+    if (!run) return
+    const ids = new Set<string>()
+    for (const step of flow.steps) {
+      if (!step.delete_inputs) continue
+      for (const id of finishedFlowInputs(flow, step)) ids.add(id)
+    }
+    if (!ids.size) return
+    for (const id of ids) run.discarded.add(id)
+    deleteCanvasItems([...ids], true)
+    setFlowTick((tick) => tick + 1)
+  }
+
+  const runChainFlow = (flow: DressFlow, resume = false) => {
+    let run = resume ? flowRunRef.current : null
+    if (!run || run.modelId !== model.id) {
+      if (!flowPhotos.length) return
+      const placed = flowPhotos.flatMap((photo) => (photo.item ? [photo.item] : []))
+      const center = screenToWorld(getViewportCenter(), cameraRef.current)
+      run = {
+        modelId: model.id,
+        photos: flowPhotos.map((photo) => ({ src: photo.src, itemId: photo.item?.id ?? null })),
+        results: new Map(),
+        made: new Map(),
+        failed: new Map(),
+        discarded: new Set(),
+        columns: new Map(),
+        nextColumnX: placed.length
+          ? Math.max(...placed.map((item) => item.x + item.width)) + FLOW_COLUMN_GAP
+          : center.x,
+        top: placed.length ? Math.min(...placed.map((item) => item.y)) : center.y,
+      }
+    }
+    const state = run
+    for (const id of staleFlowSteps(state, flow)) {
+      state.results.delete(id)
+      state.columns.delete(id)
+      for (const key of [...state.made.keys()]) if (key.startsWith(`${id}|`)) state.made.delete(key)
+    }
+    state.signatures = new Map(flow.steps.map((step) => [step.id, stepSignature(step)]))
+    state.failed.clear()
+    state.errors = new Map()
+    const noteFailure = (stepId: string, count: number, message: string) => {
+      state.failed.set(stepId, (state.failed.get(stepId) ?? 0) + count)
+      state.errors?.set(stepId, message)
+      setFlowTick((tick) => tick + 1)
+      setGenerateError(message)
+    }
+    flowRunRef.current = state
+    setFlowTick((tick) => tick + 1)
+    const total = flowLeft(flow) ?? 0
+    setFlowRunning(true)
+    void enqueue('Flow', async (signal) => {
+      let done = 0
+      let failed = 0
+      let couples = 0
+      setGenerating(true)
+      setGenerateError(null)
+      try {
+        let fatalFlowError: Error | null = null
+        for (let pass = 0; pass < FLOW_MAX_PASSES; pass++) {
+          if (pass > 0) await new Promise((resolve) => window.setTimeout(resolve, FLOW_RETRY_DELAY_MS))
+          const before = done + couples
+          const passTotal = flowLeft(flow) ?? 0
+          if (!passTotal) break
+          let passCount = 0
+          for (const [index, step] of flow.steps.entries()) {
+            const made = state.results.get(step.id) ?? []
+            state.results.set(step.id, made)
+            const inputs = (step.from === FLOW_PHOTO ? state.photos : (state.results.get(step.from) ?? [])).filter(flowAlive)
+            if (step.action === 'save_couple') {
+              for (const [row, input] of inputs.entries()) {
+                const key = `${step.id}|${input.itemId ?? FLOW_PHOTO}`
+                if ((state.made.get(key) ?? 0) > 0) continue
+                if (signal.aborted) return
+                setFlowProgress(`Step ${index + 1}/${flow.steps.length} Save couple, ${row + 1} of ${inputs.length}`)
+                try {
+                  const find = (id: string | null) => (id ? itemsRef.current.find((item) => item.id === id) : undefined)
+                  const linkedFrom = Object.entries(chainRef.current).find(([, links]) =>
+                    links.some((link) => link.toId === input.itemId && link.kind === 'made'),
+                  )?.[0]
+                  const linkedItem = find(linkedFrom ?? null)
+                  const parent =
+                    flowAncestor(state, input, coupleSource(flow.steps, step)) ??
+                    (step.pair_with
+                      ? undefined
+                      : (input.parent ?? (linkedItem ? { src: linkedItem.src, itemId: linkedItem.id } : undefined)))
+                  if (!parent) throw new Error('This image has no "before" picture to pair with')
+                  const middle = step.middle ? flowAncestor(state, input, step.middle) : undefined
+                  if (step.middle && !middle) throw new Error('This image has no middle picture to save with')
+                  const last = { src: input.src, item: find(input.itemId) }
+                  await (middle
+                    ? saveCoupleStills(
+                        { src: parent.src, item: find(parent.itemId) },
+                        { src: middle.src, item: find(middle.itemId) },
+                        last,
+                      )
+                    : saveCoupleStills({ src: parent.src, item: find(parent.itemId) }, last))
+                  made.push({ src: input.src, itemId: input.itemId })
+                  state.made.set(key, 1)
+                  couples += 1
+                  setFlowTick((tick) => tick + 1)
+                } catch (err) {
+                  if (jobStopped(err, signal)) return
+                  failed += 1
+                  noteFailure(step.id, 1, `Save couple failed: ${err instanceof Error ? err.message : err}`)
+                }
+              }
+              autoDeleteFlowInputs(flow)
+              continue
+            }
+            let column = state.columns.get(step.id)
+            if (!column) {
+              column = { x: state.nextColumnX, width: 0, rowHeight: 0 }
+              state.columns.set(step.id, column)
+            }
+            const pool = await loadPool(step)
+            for (const input of inputs) {
+              const key = `${step.id}|${input.itemId ?? FLOW_PHOTO}`
+              const need = perInputCount(step) - (state.made.get(key) ?? 0)
+              if (need <= 0) continue
+              const progress = () => {
+                passCount += 1
+                setFlowProgress(
+                  pass === 0
+                    ? `Step ${index + 1}/${flow.steps.length} ${stepLabel(step)}, ${done + failed + 1} of ${total} images`
+                    : `Retrying missing images: step ${index + 1}/${flow.steps.length} ${stepLabel(step)}, ${passCount} of ${passTotal}`,
+                )
+              }
+              const place = async (src: string, extra?: { cutout: true }, save?: DressVariant['save']) => {
+                const rowY = state.top + made.length * (column.rowHeight + FLOW_ROW_GAP)
+                const item = await addMediaFromSrc(src, { kind: 'world', x: column.x, y: rowY }, 'image', extra, save)
+                if (!itemsRef.current.some((row) => row.id === item.id)) itemsRef.current = [...itemsRef.current, item]
+                column.width = Math.max(column.width, item.width)
+                column.rowHeight = Math.max(column.rowHeight, item.height)
+                state.nextColumnX = Math.max(state.nextColumnX, column.x + column.width + FLOW_COLUMN_GAP)
+                const fromId = input.itemId
+                if (fromId) setChainMap((prev) => linkChain(prev, fromId, item.id, 'right', 'left', 'made'))
+                made.push({ src, itemId: item.id, parent: { src: input.src, itemId: input.itemId } })
+                state.made.set(key, (state.made.get(key) ?? 0) + 1)
+                done += 1
+                setFlowTick((tick) => tick + 1)
+              }
+              const lost = (err: unknown) => {
+                if (isFlowFatalError(err)) {
+                  fatalFlowError = err instanceof Error ? err : new Error(String(err))
+                  return
+                }
+                failed += 1
+                noteFailure(step.id, 1, err instanceof Error ? err.message : `${stepLabel(step)} failed`)
+              }
+              if (step.action === 'extract_person' || step.action === 'extract_clothes') {
+                if (signal.aborted) return
+                progress()
+                try {
+                  await place(await extractFlowImage(step, input.src, signal), { cutout: true })
+                } catch (err) {
+                  if (jobStopped(err, signal)) return
+                  if (isFlowFatalError(err)) {
+                    fatalFlowError = err instanceof Error ? err : new Error(String(err))
+                    break
+                  }
+                  lost(err)
+                }
+                if (fatalFlowError) break
+                continue
+              }
+              let flat: string
+              let scene: boolean
+              let second: string | undefined
+              try {
+                flat = await flattenOnWhite(await toDataUri(input.src))
+                scene = await isOpaque(input.src)
+                second = step.action === 'pose' ? await toDataUri(POSE_IMAGE) : undefined
+              } catch (err) {
+                if (jobStopped(err, signal)) return
+                failed += need
+                noteFailure(step.id, need, `Could not read an input image: ${err instanceof Error ? err.message : err}`)
+                continue
+              }
+              const donePackageThemes =
+                step.action === 'cosplay' && step.theme === 'package'
+                  ? made
+                      .filter((row) => row.parent && sameFlowImage(row.parent, input))
+                      .map((row) => itemsRef.current.find((item) => item.id === row.itemId)?.galleryTheme ?? '')
+                      .filter((theme) => theme.length > 0)
+                  : []
+              for (const look of pickVariants(step, need, pool, donePackageThemes)) {
+                if (signal.aborted) return
+                progress()
+                try {
+                  const src = await generateImage(
+                    variantRequest(look, {
+                      flat,
+                      second: look.reference ? await toDataUri(look.reference) : second,
+                      scene,
+                      imageMode: imageModeRef.current,
+                      provider: imageProviderRef.current,
+                    }),
+                    signal,
+                    `${stepLabel(step)} failed`,
+                  )
+                  await place(src, undefined, look.save)
+                } catch (err) {
+                  if (jobStopped(err, signal)) return
+                  if (isFlowFatalError(err)) {
+                    fatalFlowError = err instanceof Error ? err : new Error(String(err))
+                    break
+                  }
+                  lost(err)
+                }
+                if (fatalFlowError) break
+              }
+              if (fatalFlowError) break
+            }
+            autoDeleteFlowInputs(flow)
+            if (fatalFlowError) break
+          }
+          if (fatalFlowError) break
+          if (done + couples === before) break
+        }
+        if (fatalFlowError) setGenerateError(fatalFlowError.message)
+      } finally {
+        autoDeleteFlowInputs(flow)
+        setGenerating(false)
+        setFlowRunning(false)
+        const left = flowLeft(flow) ?? 0
+        const resumeNote = left
+          ? signal.aborted
+            ? ` ${left} left: press Resume to make only those.`
+            : ` ${left} still missing after retrying (see the error above). Press Resume to try again.`
+          : ''
+        const coupleNote = couples ? `, ${couples} couple${couples === 1 ? '' : 's'} saved` : ''
+        setFlowProgress(
+          signal.aborted
+            ? `Stopped after ${done} image${done === 1 ? '' : 's'}${coupleNote}.${resumeNote}`
+            : `Done: ${done} made${coupleNote}${failed ? `, ${failed} failed` : ''}.${resumeNote}`,
+        )
+      }
+    }).catch((err) => {
+      setFlowRunning(false)
+      if (!jobStopped(err)) setGenerateError(`Flow stopped: ${err instanceof Error ? err.message : err}`)
+    })
+  }
+
   const saveSelectedStill = () => {
     if (!selectedStill) return
     const prompt =
@@ -1646,6 +2280,24 @@ export function InfiniteCanvas({
     })
   }, [model.id, model.mainPictureUrl, addMediaFromSrc, getViewportCenter])
 
+  /** Wipe the canvas and the flow run, then put her main picture back in the middle. */
+  const restartCanvas = () => {
+    if (flowRunning) return
+    deleteCanvasItems(itemsRef.current.map((item) => item.id))
+    itemsRef.current = []
+    flowRunRef.current = null
+    setFlowProgress('')
+    setGenerateError(null)
+    setFlowTick((tick) => tick + 1)
+    resetView()
+    const src = model.mainPictureUrl?.trim()
+    if (!src) return
+    sentMainPictureFor.current = `${model.id}:${src}`
+    void addMediaFromSrc(src, { kind: 'screen', screen: getViewportCenter() }).catch((err) => {
+      setGenerateError(`Could not bring back her main picture: ${err instanceof Error ? err.message : err}`)
+    })
+  }
+
   const runBackground = (prompt: string, seed?: number) => {
     if (!prompt.trim()) return
     void enqueue('Background', async (signal) => {
@@ -1683,49 +2335,36 @@ export function InfiniteCanvas({
 
   const runAutoBikini = async (personSrc: string, count: 1 | 3 | 5, kind: 'bikini' | 'lingerie' = 'bikini', color?: string) =>
     enqueue(kind === 'lingerie' ? `Lingerie ${count}` : `Bikini ${count}`, async (signal) => {
-    const picked = pickBikiniLooks(kind, count, await outfitsFor(kind))
-    const looks = picked.map((item) =>
-      count === 1 && color && !item.reference ? { ...item, costume: lookInColor(item.costume, color) } : item,
-    )
+    const step: DressFlowStep = { id: 'menu', from: FLOW_PHOTO, action: 'auto_bikini', kind, count, ...(color ? { color } : {}) }
+    const looks = pickVariants(step, count, await loadPool(step))
     if (!looks[0]) return
     setGenerating(true)
     setGenerateError(null)
     try {
-      const src = await toDataUri(personSrc)
-      const flat = await flattenOnWhite(src)
+      const flat = await flattenOnWhite(await toDataUri(personSrc))
       for (let i = 0; i < looks.length; i++) {
         const look = looks[i]
-        const images = [flat]
-        if (look.reference) images.push(await toDataUri(look.reference))
-        const res = await genFetch('/api/generate-image', {
-          method: 'POST',
-          signal,
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            prompt: autoBikiniPrompt(look.costume, kind),
-            images,
-            aspect_ratio: '9:16',
-            image_mode: imageModeRef.current,
+        const src = await generateImage(
+          variantRequest(look, {
+            flat,
+            second: look.reference ? await toDataUri(look.reference) : undefined,
+            scene: false,
+            imageMode: imageModeRef.current,
             provider: imageProviderRef.current,
-            gray: true,
-            eight: true,
           }),
-        })
-        const generated = (await res.json()) as { src?: string; error?: string }
-        if (!res.ok || !generated.src) throw new Error(generated.error || 'Auto bikini failed')
+          signal,
+          'Auto bikini failed',
+        )
         const center = getViewportCenter()
         await addMediaFromSrc(
-          generated.src,
+          src,
           {
             kind: 'screen',
             screen: { x: center.x + i * 36, y: center.y + i * 28 },
           },
           'image',
           undefined,
-          {
-            prompt: kind === 'lingerie' ? 'Lingerie' : 'Bikini',
-            ...(kind === 'bikini' ? { kind: 'bikini' as const } : {}),
-          },
+          look.save,
         )
       }
     } catch (err) {
@@ -1740,63 +2379,38 @@ export function InfiniteCanvas({
 
   const runCosplay = async (personSrc: string, themeId: string, count: 1 | 2 | 3, neon = false) =>
     enqueue(themeId === 'package' ? 'Package' : (COSPLAY_THEMES.find((theme) => theme.id === themeId)?.label ?? 'Cosplay'), async (signal) => {
-    const looks =
-      themeId === 'package'
-        ? (
-            await Promise.all(
-              COSPLAY_PACKAGE.map(async (id) => {
-                const [look] = pickThemeLooks(id, 1, await outfitsFor(id))
-                return look
-              }),
-            )
-          ).filter((look) => look != null)
-        : pickThemeLooks(themeId, count, await outfitsFor(themeId))
+    const step: DressFlowStep = { id: 'menu', from: FLOW_PHOTO, action: 'cosplay', theme: themeId, count, ...(neon ? { neon } : {}) }
+    const looks = pickVariants(step, perInputCount(step), await loadPool(step))
     if (!looks[0]) return
-    const neonColors = neon ? pickNeonColors(looks.length) : []
     setGenerating(true)
     setGeneratingKind('image')
     setGenerateError(null)
     try {
-      const src = await toDataUri(personSrc)
-      const flat = await flattenOnWhite(src)
+      const flat = await flattenOnWhite(await toDataUri(personSrc))
       const scene = await isOpaque(personSrc)
-      const ground = scene
-        ? 'Keep the background exactly as in the first image. Do not replace the room.'
-        : 'The white around the person is empty. Do not add a background.'
       for (let i = 0; i < looks.length; i++) {
         const look = looks[i]
-        const images = [flat]
-        if (look.reference) images.push(await toDataUri(look.reference))
-        const res = await genFetch('/api/generate-image', {
-          method: 'POST',
-          signal,
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            prompt: `${cosplayPrompt(look.costume, neonColors[i])}\n${ground}`,
-            images,
-            aspect_ratio: '9:16',
-            image_mode: imageModeRef.current,
+        const src = await generateImage(
+          variantRequest(look, {
+            flat,
+            second: look.reference ? await toDataUri(look.reference) : undefined,
+            scene,
+            imageMode: imageModeRef.current,
             provider: imageProviderRef.current,
-            cosplay: true,
           }),
-        })
-        const generated = (await res.json()) as { src?: string; error?: string }
-        if (!res.ok || !generated.src) throw new Error(generated.error || 'Cosplay failed')
+          signal,
+          'Cosplay failed',
+        )
         const center = getViewportCenter()
-        const themeLabel = COSPLAY_THEMES.find((theme) => theme.id === themeId)?.label ?? themeId
         await addMediaFromSrc(
-          generated.src,
+          src,
           {
             kind: 'screen',
             screen: { x: center.x + i * 36, y: center.y + i * 28 },
           },
           'image',
           undefined,
-          {
-            prompt: `Cosplay · ${themeLabel}`,
-            kind: 'cosplay',
-            theme: themeId === 'package' ? '' : themeId,
-          },
+          look.save,
         )
       }
     } catch (err) {
@@ -1852,36 +2466,27 @@ export function InfiniteCanvas({
       const flat = await flattenOnWhite(cutout)
       const clothingUri = clothing && !bare ? await clothingWithoutWearer(await toDataUri(clothing)) : null
       const scene = await isOpaque(cutout)
-      const ground = scene
-        ? 'Keep the background exactly as in the first image. Do not replace the room.'
-        : 'The white around the person is empty. Do not add a background.'
-      const prompt = `${
-        clothingUri
-          ? dressEditPrompt({
-              userPrompt: text,
-              apiPrompt: text,
-              clothingIndex: 1,
-              poseIndex: null,
-              undress: bare,
-            })
-          : promptDressPrompt(text)
-      }\n${ground}`
-      const res = await genFetch('/api/generate-image', {
-        method: 'POST',
-        signal,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          prompt,
-          images: clothingUri ? [flat, clothingUri] : [flat],
-          aspect_ratio: '9:16',
-          image_mode: imageModeRef.current,
-          provider: imageProviderRef.current,
-          ...(clothingUri ? { clothing_index: 1, clothes: true } : { dress: true }),
-        }),
-      })
-      const generated = (await res.json()) as { src?: string; error?: string }
-      if (!res.ok || !generated.src) throw new Error(generated.error || (bare ? 'Undress failed' : clothingUri ? 'Clothes on failed' : 'Prompt Dress failed'))
-      await placeAtCenter(generated.src)
+      const failure = bare ? 'Undress failed' : clothingUri ? 'Clothes on failed' : 'Prompt Dress failed'
+      const options = { flat, scene, imageMode: imageModeRef.current, provider: imageProviderRef.current }
+      const body = clothingUri
+        ? variantRequest(
+            {
+              prompt: dressEditPrompt({
+                userPrompt: text,
+                apiPrompt: text,
+                clothingIndex: 1,
+                poseIndex: null,
+                undress: bare,
+              }),
+              flags: { clothing_index: 1, clothes: true },
+              ground: true,
+              save: { prompt: 'Generated' },
+              note: text,
+            },
+            { ...options, second: clothingUri },
+          )
+        : variantRequest(promptDressVariant(text), options)
+      await placeAtCenter(await generateImage(body, signal, failure))
     } catch (err) {
       if (jobStopped(err, signal)) return
       const message = err instanceof Error ? err.message : bare ? 'Undress failed' : 'Clothes on failed'
@@ -1896,34 +2501,14 @@ export function InfiniteCanvas({
     setGenerating(true)
     setGenerateError(null)
     try {
-      const pose = await toDataUri('/pose-default.png')
-      const scene = await isOpaque(personSrc)
-      const ground = scene
-        ? 'Keep the background exactly as in the first image. Do not replace the room.'
-        : 'The white around the person is empty. Do not add a background.'
-      const prompt = `${dressEditPrompt({
-        userPrompt: '',
-        apiPrompt: '',
-        clothingIndex: null,
-        poseIndex: 1,
-        lockFace: true,
-      })}\n${ground}`
-      const res = await genFetch('/api/generate-image', {
-        method: 'POST',
-        signal,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          prompt,
-          images: [await flattenOnWhite(personSrc), pose],
-          aspect_ratio: '9:16',
-          image_mode: imageModeRef.current,
-          provider: imageProviderRef.current,
-          pose_index: 1,
-        }),
+      const body = variantRequest(poseVariant(), {
+        flat: await flattenOnWhite(personSrc),
+        second: await toDataUri(POSE_IMAGE),
+        scene: await isOpaque(personSrc),
+        imageMode: imageModeRef.current,
+        provider: imageProviderRef.current,
       })
-      const generated = (await res.json()) as { src?: string; error?: string }
-      if (!res.ok || !generated.src) throw new Error(generated.error || 'Pose failed')
-      await placeAtCenter(generated.src)
+      await placeAtCenter(await generateImage(body, signal, 'Pose failed'))
     } catch (err) {
       if (jobStopped(err, signal)) return
       const message = err instanceof Error ? err.message : 'Pose failed'
@@ -2249,6 +2834,11 @@ export function InfiniteCanvas({
             onSelectEdge={onSelectEdge}
             clothesBusy={false}
             colourBusy={generating}
+            onSaveCouple={(fromId, toId) => {
+              const from = items.find((item) => item.id === fromId)
+              const to = items.find((item) => item.id === toId)
+              if (from && to) saveCouple(from, to)
+            }}
             onMatchColour={(fromId, toId) => {
               const from = items.find((item) => item.id === fromId)
               const to = items.find((item) => item.id === toId)
@@ -2628,8 +3218,36 @@ export function InfiniteCanvas({
         modelAvatar={model.avatar}
         onSwitchModel={onSwitchModel}
         galleryOpen={galleryOpen}
-        onToggleGallery={() => setGalleryOpen((open) => !open)}
+        onToggleGallery={() => {
+          setFlowOpen(false)
+          setGalleryOpen((open) => !open)
+        }}
+        flowOpen={flowOpen}
+        onToggleFlow={() => {
+          setGalleryOpen(false)
+          setFlowOpen((open) => !open)
+        }}
       />
+
+      {flowOpen ? (
+        <FlowPanel
+          modelLabel={modelLabel}
+          sourceLabel={flowSourceLabel}
+          photoCount={flowPhotos.length}
+          progress={flowProgress}
+          running={flowRunning}
+          resumeLeft={flowLeft}
+          stepStatus={flowStepStatus}
+          deletableInputs={deletableFlowInputs}
+          onDeleteInputs={deleteFlowInputs}
+          onRun={(flow) => runChainFlow(flow)}
+          onResume={(flow) => runChainFlow(flow, true)}
+          canRestart={items.length > 0 || Boolean(flowRunRef.current)}
+          hasMainPicture={Boolean(mainPicture)}
+          onRestart={restartCanvas}
+          onClose={() => setFlowOpen(false)}
+        />
+      ) : null}
 
       {galleryOpen ? (
         <GalleryPanel

@@ -1551,15 +1551,46 @@ export function videoGrokClothesPrompt(): string {
   ].join('\n'))
 }
 
-/** Bikini or lace lingerie. Pose, skin, and body stay. The background becomes flat gray.
+/** Standing, full body, facing the camera, arms off the torso so the outfit stays visible for scratching. */
+export const BIKINI_POSES = [
+  'one hand on the hip, the other arm relaxed at the side, weight on one leg',
+  'both hands on the hips, feet apart',
+  'both hands lifted behind the head, elbows out to the sides',
+  'one hand touching the hair beside the head, the other hand resting on the thigh',
+  'one arm raised overhead, the other hand on the hip',
+  'arms relaxed down at the sides, hips tilted to one side, one knee slightly bent',
+  'body turned a little to one side, face to the camera, one hand on the hip',
+  'both hands resting on the outer thighs, a slight lean toward the camera',
+  'one hand on the waist, the other arm bent with the hand near the shoulder',
+  'one leg crossed in front of the other, both arms relaxed at the sides',
+] as const
+
+/** `count` different poses (repeats only once every pose is used). */
+export function pickBikiniPoses(count: number, random: () => number = Math.random): string[] {
+  const out: string[] = []
+  while (out.length < count) {
+    const deck: string[] = [...BIKINI_POSES]
+    for (let i = deck.length - 1; i > 0; i--) {
+      const j = Math.floor(random() * (i + 1))
+      ;[deck[i], deck[j]] = [deck[j], deck[i]]
+    }
+    out.push(...deck.slice(0, count - out.length))
+  }
+  return out
+}
+
+/** Bikini or lace lingerie. Skin and body stay; the pose stays unless `pose` names a new one. The background becomes flat gray.
  * Short on purpose: the edit upsampler keeps about 150 words and drops a long chest lock. */
-export function autoBikiniPrompt(look: string, kind: BikiniKind = 'bikini'): string {
+export function autoBikiniPrompt(look: string, kind: BikiniKind = 'bikini', pose?: string): string {
   const only =
     kind === 'lingerie'
       ? 'It must stay sexy lace lingerie in the named style: a bra with panties, a garter set, strappy lace, a harness set, or a high-cut bodysuit. Very sexy. No skirt, no skirt hem, no peplum, no babydoll, no chemise, and no dress. No bikini. Do not turn it into a bikini, a corset, or fishnet.'
       : 'It must stay a very sexy bikini, in two pieces: a top and a separate bottom. No lace lingerie set. Do not turn it into a one-piece, lace lingerie, a dress, a teddy, a corset, or a harness.'
+  const first = pose
+    ? `Edit the person in the first image. Change the pose to this new standing pose: ${pose}. Do not keep the original arm position. Full body in frame, facing the camera. Same face, same person, same body size. Hair behind the shoulders, off the chest.`
+    : 'Edit the person in the first image. Do not change the pose. Do not redraw the neck, arms, or hands.'
   return [
-    'Edit the person in the first image. Do not change the pose. Do not redraw the neck, arms, or hands.',
+    first,
     `Replace only the clothes with this exact look: ${look}. Keep this color and this cut. Do not substitute a different cut. ${only}`,
     'Replace the entire background with one flat light gray. No room and no shadow. Do not change the brightness. Do not change the color tone.',
     'Skin color and skin sheen on the face, neck, chest, stomach, arms, and legs stay exactly as in the first image. Do not tan, pale, gloss, or recolor the skin.',
@@ -1810,7 +1841,15 @@ if (isDirectRun) {
   const oneLace = pickBikinis(1, () => 0, 'lingerie')
   const fiveBikinis = pickBikinis(5, () => 0, 'bikini')
   const fiveLingerie = pickBikinis(5, () => 0, 'lingerie')
+  const posedBikini = autoBikiniPrompt(BIKINI_LOOKS[0], 'bikini', BIKINI_POSES[2])
+  const poses = pickBikiniPoses(5, () => 0.3)
   if (
+    !posedBikini.includes(BIKINI_POSES[2]) ||
+    posedBikini.includes('Do not change the pose') ||
+    !posedBikini.includes('Do not keep the original arm position') ||
+    !posedBikini.includes(BIKINI_LOOKS[0]) ||
+    new Set(poses).size !== 5 ||
+    pickBikiniPoses(BIKINI_POSES.length + 2).length !== BIKINI_POSES.length + 2 ||
     !bikini.includes(BIKINI_LOOKS[0]) ||
     !bikini.includes('Keep this color and this cut') ||
     !bikini.includes('very sexy bikini') ||

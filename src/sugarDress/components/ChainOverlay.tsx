@@ -28,6 +28,7 @@ type Props = {
   onLiquify: (fromId: string, toId: string) => void
   onSeedanceMotion: (fromId: string, toId: string) => void
   onMatchColour: (fromId: string, toId: string) => void
+  onSaveCouple: (fromId: string, toId: string) => void
   clothesBusy?: boolean
   colourBusy?: boolean
 }
@@ -102,6 +103,7 @@ export function ChainOverlay({
   onLiquify,
   onSeedanceMotion,
   onMatchColour,
+  onSaveCouple,
   clothesBusy = false,
   colourBusy = false,
 }: Props) {
@@ -431,6 +433,23 @@ export function ChainOverlay({
             }}
           >
             Match colour
+          </button>
+          <button
+            type="button"
+            className="chain-match"
+            title="Save both images to her gallery as one couple: first is the before, second is the after."
+            style={{
+              left: mid.x,
+              top: mid.y + 72 * ui,
+              transform: `translate(-50%, 0) scale(${ui})`,
+            }}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation()
+              onSaveCouple(fromId, toId)
+            }}
+          >
+            Save couple
           </button>
         </span>
       )

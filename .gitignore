@@ -73,6 +73,10 @@ android/captures/
 *~
 public/mesh/index.json
 
+# Dress runtime gallery output (generated per machine; do not commit)
+public/models/*/gallery/
+public/models/*/pack-face.mp4
+
 # Local Sugar Dress generated outputs (not sample gallery assets)
 sugar-dress/Generate/
 sugar-dress/Dresses/

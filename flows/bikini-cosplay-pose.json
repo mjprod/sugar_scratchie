@@ -1,0 +1,10 @@
+{
+  "models": ["glauco_pereira"],
+  "image": "main",
+  "image_mode": "720",
+  "steps": [
+    { "id": "bikini", "action": "auto_bikini", "kind": "bikini", "count": 5 },
+    { "id": "police", "from": "bikini", "action": "cosplay", "theme": "police", "count": 1 },
+    { "id": "pose", "from": "police", "action": "pose" }
+  ]
+}

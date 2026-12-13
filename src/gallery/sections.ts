@@ -18,6 +18,12 @@ export const GALLERY_SECTIONS = [
     blurb: "Costume references for each theme. Not tied to a girl.",
   },
   {
+    id: "influencers",
+    href: "/dashboard/gallery/influencers",
+    label: "Influencers",
+    blurb: "Select an influencer and see every still saved for her.",
+  },
+  {
     id: "models",
     href: "/dashboard/gallery/models",
     label: "Models Queue",
