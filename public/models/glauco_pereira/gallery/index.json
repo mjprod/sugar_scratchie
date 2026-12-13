@@ -915,18 +915,6 @@
   ],
   "couples": [
     {
-      "id": "be21955207b6",
-      "first": "3fa3310fa631",
-      "second": "8c0afeecfa71",
-      "created_at": 1796962816.482
-    },
-    {
-      "id": "e6ee27e69f57",
-      "first": "0ae908f67750",
-      "second": "d00d9e622231",
-      "created_at": 1796962816.962
-    },
-    {
       "id": "58033c438d45",
       "first": "3d6f660f21e8",
       "second": "8a71d9a6d826",
@@ -1051,12 +1039,6 @@
       "first": "2928237d56b1",
       "second": "5bcfebf763d9",
       "created_at": 1797202502.347
-    },
-    {
-      "id": "4b48474eaba4",
-      "first": "25564a1bd162",
-      "second": "4a59bd5e4591",
-      "created_at": 1796962817.478
     }
   ]
 }
