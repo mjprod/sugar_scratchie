@@ -150,6 +150,7 @@ const FLOW_COLUMN_GAP = 80
 const FLOW_ROW_GAP = 40
 /** A run goes back for missing images (failures, short look picks) until a pass makes nothing new. */
 const FLOW_MAX_PASSES = 4
+const FLOW_RETRY_DELAY_MS = 800
 
 /** `parent` is the input this image was made from, the "before" of a Save couple step. */
 type FlowResult = { src: string; itemId: string | null; parent?: { src: string; itemId: string | null } }
@@ -333,6 +334,17 @@ function jobStopped(err?: unknown, signal?: AbortSignal) {
   return signal?.aborted === true || (err instanceof Error && err.name === 'AbortError')
 }
 
+function flowGenerationFatal(status: number, message: string): Error {
+  const err = new Error(message)
+  ;(err as Error & { flowFatal?: boolean }).flowFatal = true
+  ;(err as Error & { flowStatus?: number }).flowStatus = status
+  return err
+}
+
+function isFlowFatalError(err: unknown): boolean {
+  return Boolean(err && typeof err === 'object' && (err as { flowFatal?: boolean }).flowFatal)
+}
+
 async function generateImage(body: Record<string, unknown>, signal: AbortSignal, failure: string): Promise<string> {
   const res = await genFetch('/api/generate-image', {
     method: 'POST',
@@ -340,8 +352,12 @@ async function generateImage(body: Record<string, unknown>, signal: AbortSignal,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   })
-  const generated = (await res.json()) as { src?: string; error?: string }
-  if (!res.ok || !generated.src) throw new Error(generated.error || failure)
+  const generated = (await res.json()) as { src?: string; error?: string; detail?: string }
+  if (res.status === 401 || res.status === 402 || res.status === 403 || res.status === 429 || res.status >= 500) {
+    const detail = generated.error || generated.detail || failure
+    throw flowGenerationFatal(res.status, detail)
+  }
+  if (!res.ok || !generated.src) throw new Error(generated.error || generated.detail || failure)
   return generated.src
 }
 
@@ -1994,7 +2010,9 @@ export function InfiniteCanvas({
       setGenerating(true)
       setGenerateError(null)
       try {
+        let fatalFlowError: Error | null = null
         for (let pass = 0; pass < FLOW_MAX_PASSES; pass++) {
+          if (pass > 0) await new Promise((resolve) => window.setTimeout(resolve, FLOW_RETRY_DELAY_MS))
           const before = done + couples
           const passTotal = flowLeft(flow) ?? 0
           if (!passTotal) break
@@ -2077,6 +2095,10 @@ export function InfiniteCanvas({
                 setFlowTick((tick) => tick + 1)
               }
               const lost = (err: unknown) => {
+                if (isFlowFatalError(err)) {
+                  fatalFlowError = err instanceof Error ? err : new Error(String(err))
+                  return
+                }
                 failed += 1
                 noteFailure(step.id, 1, err instanceof Error ? err.message : `${stepLabel(step)} failed`)
               }
@@ -2087,8 +2109,13 @@ export function InfiniteCanvas({
                   await place(await extractFlowImage(step, input.src, signal), { cutout: true })
                 } catch (err) {
                   if (jobStopped(err, signal)) return
+                  if (isFlowFatalError(err)) {
+                    fatalFlowError = err instanceof Error ? err : new Error(String(err))
+                    break
+                  }
                   lost(err)
                 }
+                if (fatalFlowError) break
                 continue
               }
               let flat: string
@@ -2122,13 +2149,24 @@ export function InfiniteCanvas({
                   await place(src, undefined, look.save)
                 } catch (err) {
                   if (jobStopped(err, signal)) return
+                  if (isFlowFatalError(err)) {
+                    fatalFlowError = err instanceof Error ? err : new Error(String(err))
+                    break
+                  }
                   lost(err)
                 }
+                if (fatalFlowError) break
               }
+              if (fatalFlowError) break
             }
             autoDeleteFlowInputs(flow)
+            if (fatalFlowError) break
           }
+          if (fatalFlowError) break
           if (done + couples === before) break
+        }
+        if (fatalFlowError) {
+          noteFailure('flow', 1, fatalFlowError.message)
         }
       } finally {
         autoDeleteFlowInputs(flow)
