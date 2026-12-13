@@ -102,6 +102,12 @@ export function makesImages(step: DressFlowStep): boolean {
   return step.action !== 'save_couple'
 }
 
+/** Settings fingerprint for resume (everything but delete_inputs). */
+export function stepSignature(step: DressFlowStep): string {
+  const { delete_inputs: _deleteInputs, ...rest } = step
+  return JSON.stringify(rest)
+}
+
 /** Shared by the Dress Flow panel and scripts/dress-flow.py. `extra` keeps CLI-only keys (models, image, image_mode, api). */
 export type DressFlow = { steps: DressFlowStep[]; extra?: Record<string, unknown> }
 

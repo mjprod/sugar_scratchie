@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import io
 import json
 import os
@@ -127,6 +128,11 @@ def check_api_url(api: str) -> None:
             "Gallery files are still written under public/models/ on this machine.",
             stacklevel=2,
         )
+
+
+def flow_run_path(flow: Flow, model_id: str) -> Path:
+    digest = hashlib.sha256(str(flow.path.resolve()).encode()).hexdigest()[:12]
+    return RUNS_DIR / f"{digest}-{model_id}.json"
 
 
 def load_flow(path: Path, api_override: str | None = None) -> Flow:
@@ -263,15 +269,48 @@ def still_request(result: Result, photo: Path) -> AddModelGalleryRequest:
     )
 
 
-def load_run(path: Path, photo: Path) -> dict:
+def apply_step_signatures(state: dict, plan_steps: list[dict]) -> None:
+    signatures = state.setdefault("signatures", {})
+    stale_from: int | None = None
+    for index, step in enumerate(plan_steps):
+        step_id = step["id"]
+        sig = step.get("signature")
+        if not isinstance(sig, str) or signatures.get(step_id) != sig:
+            stale_from = index
+            break
+    if stale_from is not None:
+        for step in plan_steps[stale_from:]:
+            state["steps"].pop(step["id"], None)
+        print(
+            f"flow steps changed; dropping saved work from {plan_steps[stale_from]['id']} onward",
+            flush=True,
+        )
+    state["signatures"] = {step["id"]: step["signature"] for step in plan_steps if isinstance(step.get("signature"), str)}
+
+
+def load_run(path: Path, photo: Path, flow: Flow, plan_steps: list[dict]) -> dict:
     """Saved images of an earlier run of this flow, so --resume makes only the missing ones."""
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
     except (FileNotFoundError, json.JSONDecodeError):
         print(f"nothing to resume in {path.relative_to(ROOT)}, starting fresh", flush=True)
-        return {"photo": str(photo), "steps": {}}
-    if state.get("photo") != str(photo) or not isinstance(state.get("steps"), dict):
-        fail(f"{path.relative_to(ROOT)} was made from another photo. Run without --resume to start over.")
+        return {
+            "photo": str(photo),
+            "flow_file": str(flow.path.resolve()),
+            "image": flow.image,
+            "image_mode": flow.image_mode,
+            "steps": {},
+            "signatures": {},
+        }
+    if (
+        state.get("photo") != str(photo)
+        or state.get("flow_file") != str(flow.path.resolve())
+        or state.get("image") != flow.image
+        or state.get("image_mode") != flow.image_mode
+        or not isinstance(state.get("steps"), dict)
+    ):
+        fail(f"{path.relative_to(ROOT)} was made from another flow or photo. Run without --resume to start over.")
+    apply_step_signatures(state, plan_steps)
     return state
 
 
@@ -378,8 +417,19 @@ def run_model(
     saved = failed = 0
     with Image.open(photo) as opened:
         flat, scene = flatten_on_white(opened)
-    run_file = RUNS_DIR / f"{flow.path.stem}-{model_id}.json"
-    state = load_run(run_file, photo) if resume else {"photo": str(photo), "steps": {}}
+    run_file = flow_run_path(flow, model_id)
+    plan_steps = plan["steps"]
+    if resume:
+        state = load_run(run_file, photo, flow, plan_steps)
+    else:
+        state = {
+            "photo": str(photo),
+            "flow_file": str(flow.path.resolve()),
+            "image": flow.image,
+            "image_mode": flow.image_mode,
+            "steps": {},
+            "signatures": {step["id"]: step["signature"] for step in plan_steps if isinstance(step.get("signature"), str)},
+        }
     results: dict[str, list[Result]] = {PHOTO: [Result(flat=flat, scene=scene, label="photo", key=PHOTO)]}
     for step in plan["steps"]:
         step_id = step["id"]
@@ -508,7 +558,7 @@ def run_model(
                     kind=save.get("kind", ""),
                     theme=save.get("theme", ""),
                 )
-            except (RuntimeError, httpx.HTTPError) as exc:
+            except (RuntimeError, httpx.HTTPError, HTTPException, OSError, ValueError) as exc:
                 failed += 1
                 print(f"{head} failed: {exc}", file=sys.stderr, flush=True)
                 continue

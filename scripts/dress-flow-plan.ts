@@ -14,6 +14,7 @@ import {
   perInputCount,
   planCounts,
   stepLabel,
+  stepSignature,
   type SaveCoupleStep,
 } from '../src/sugarDress/lib/dressFlow.ts'
 
@@ -37,7 +38,12 @@ if (mode === 'plan') {
   const counts = planCounts(steps)
   process.stdout.write(
     JSON.stringify({
-      steps: steps.map((step) => ({ ...step, label: stepLabel(step), ...counts.steps[step.id] })),
+      steps: steps.map((step) => ({
+        ...step,
+        label: stepLabel(step),
+        signature: stepSignature(step),
+        ...counts.steps[step.id],
+      })),
       total: counts.total,
       ground: { scene: GROUND_SCENE, empty: GROUND_EMPTY },
     }),
