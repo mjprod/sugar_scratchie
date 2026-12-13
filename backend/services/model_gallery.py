@@ -329,6 +329,14 @@ def add_gallery_couple(
     first_png = _decode_png(first.src)
     second_png = _decode_png(second.src)
     third_png = _decode_png(third.src) if third else None
+    first_digest = hashlib.sha256(first_png).hexdigest()
+    second_digest = hashlib.sha256(second_png).hexdigest()
+    if first_digest == second_digest:
+        raise HTTPException(status_code=400, detail="A couple needs different images")
+    if third_png:
+        third_digest = hashlib.sha256(third_png).hexdigest()
+        if third_digest in {first_digest, second_digest}:
+            raise HTTPException(status_code=400, detail="A couple needs different images")
     folder = _gallery_dir(models_dir, slug)
     index = _index_path(models_dir, slug)
     with _lock_for(slug):
