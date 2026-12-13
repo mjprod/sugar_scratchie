@@ -8,7 +8,14 @@
  */
 import { readFileSync } from 'node:fs'
 import { GROUND_EMPTY, GROUND_SCENE, pickVariants } from '../src/sugarDress/lib/dressActions.ts'
-import { parseDressFlow, perInputCount, planCounts, stepLabel } from '../src/sugarDress/lib/dressFlow.ts'
+import {
+  coupleSource,
+  parseDressFlow,
+  perInputCount,
+  planCounts,
+  stepLabel,
+  type SaveCoupleStep,
+} from '../src/sugarDress/lib/dressFlow.ts'
 
 function stop(message: string): never {
   process.stderr.write(`${message}\n`)
@@ -42,6 +49,10 @@ if (mode === 'plan') {
   if (!Number.isInteger(inputs) || inputs < 0) stop('inputs must be a whole number')
   const batches = Array.from({ length: inputs }, () => pickVariants(step, perInputCount(step)))
   process.stdout.write(JSON.stringify({ batches }))
+} else if (mode === 'coupleSource') {
+  const step = steps.find((item) => item.id === stepId)
+  if (!step || step.action !== 'save_couple') stop(`step ${stepId} is not save_couple`)
+  process.stdout.write(JSON.stringify({ source: coupleSource(steps, step as SaveCoupleStep) }))
 } else {
-  stop('mode must be plan or variants')
+  stop('mode must be plan, variants, or coupleSource')
 }

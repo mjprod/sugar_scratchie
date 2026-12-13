@@ -37,13 +37,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
+from fastapi import HTTPException
 from PIL import Image, ImageOps
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from backend.models_store import main_picture_file  # noqa: E402
-from backend.services.model_gallery import add_gallery_image  # noqa: E402
+from backend.services.model_gallery import AddModelGalleryRequest, add_gallery_couple, add_gallery_image  # noqa: E402
 
 MODELS_DIR = ROOT / "public" / "models"
 PLANNER_SRC = ROOT / "scripts" / "dress-flow-plan.ts"
@@ -57,6 +58,8 @@ PHOTO = "photo"
 RUNS_DIR = ROOT / ".tmp" / "dress-flow-runs"
 # Below this alpha a pixel counts as see-through, same as isOpaque on the canvas.
 OPAQUE_ALPHA = 250
+GENERATE_ACTIONS = frozenset({"auto_bikini", "cosplay", "pose", "prompt_dress"})
+FLOW_ACTIONS = GENERATE_ACTIONS | frozenset({"extract_person", "extract_clothes", "save_couple"})
 
 
 @dataclass
@@ -77,6 +80,10 @@ class Result:
     label: str
     # "photo", or the gallery path. Resume counts what each input already made by this.
     key: str
+    parent_key: str | None = None
+    prompt: str = ""
+    kind: str = ""
+    theme: str = ""
 
 
 def fail(message: str) -> None:
@@ -152,10 +159,67 @@ def data_uri_image(src: str) -> Image.Image:
     return Image.open(io.BytesIO(base64.b64decode(src.split(",", 1)[1])))
 
 
-def result_from_file(path: str) -> Result:
-    with Image.open(ROOT / path) as opened:
+def gallery_file(path: str) -> Path:
+    return ROOT / path if path.startswith("public/") else ROOT / path
+
+
+def result_from_row(row: dict) -> Result:
+    path = row["path"]
+    with Image.open(gallery_file(path)) as opened:
         flat, scene = flatten_on_white(opened)
-    return Result(flat=flat, scene=scene, label=Path(path).stem, key=path)
+    return Result(
+        flat=flat,
+        scene=scene,
+        label=Path(path).stem,
+        key=path,
+        parent_key=row.get("from"),
+        prompt=str(row.get("prompt", "")),
+        kind=str(row.get("kind", "")),
+        theme=str(row.get("theme", "")),
+    )
+
+
+def result_by_key(results: dict[str, list[Result]], key: str) -> Result | None:
+    for rows in results.values():
+        for row in rows:
+            if row.key == key:
+                return row
+    if key == PHOTO:
+        photo_rows = results.get(PHOTO, [])
+        return photo_rows[0] if photo_rows else None
+    return None
+
+
+def flow_ancestor(results: dict[str, list[Result]], row: Result, step_id: str) -> Result | None:
+    if step_id == PHOTO:
+        rows = results.get(PHOTO, [])
+        return rows[0] if rows else None
+    targets = {item.key for item in results.get(step_id, [])}
+    at: Result | None = row
+    for _ in range(32):
+        if at is None:
+            return None
+        if at.key in targets:
+            return at
+        if not at.parent_key:
+            break
+        at = result_by_key(results, at.parent_key)
+    return None
+
+
+def image_data_uri(result: Result, photo: Path) -> str:
+    if result.key == PHOTO:
+        return file_data_uri(photo)
+    return file_data_uri(gallery_file(result.key))
+
+
+def still_request(result: Result, photo: Path) -> AddModelGalleryRequest:
+    return AddModelGalleryRequest(
+        src=image_data_uri(result, photo),
+        prompt=result.prompt,
+        kind=result.kind,
+        theme=result.theme,
+    )
 
 
 def load_run(path: Path, photo: Path) -> dict:
@@ -199,6 +263,28 @@ def run_planner(bundle: Path, *args: str) -> dict:
     if ran.returncode != 0:
         fail(ran.stderr.strip() or "flow planner failed")
     return json.loads(ran.stdout)
+
+
+def extract_image(client: httpx.Client, flow: Flow, step: dict, source: Result, photo: Path) -> str:
+    src = image_data_uri(source, photo)
+    with data_uri_image(src) as image:
+        width, height = image.size
+    if step["action"] == "extract_clothes":
+        body: dict = {"src": src}
+        path = "extract-clothes"
+    else:
+        body = {"src": src, "x": 0, "y": 0, "w": width, "h": height, "method": step.get("engine", "modnet")}
+        path = "extract-person"
+    response = client.post(f"{flow.api}/api/dress-api/{path}", json=body, timeout=GENERATE_TIMEOUT_S)
+    try:
+        payload = response.json()
+    except json.JSONDecodeError:
+        payload = {"error": response.text[:300]}
+    out = payload.get("src") if isinstance(payload, dict) else None
+    if response.status_code != 200 or not isinstance(out, str) or not out.startswith("data:"):
+        detail = (payload.get("error") or payload.get("detail")) if isinstance(payload, dict) else response.text[:300]
+        raise RuntimeError(f"HTTP {response.status_code}: {detail}")
+    return out
 
 
 def generate(client: httpx.Client, flow: Flow, body: dict) -> str:
@@ -259,10 +345,101 @@ def run_model(
         inputs = results.get(step["from"], [])
         done = [row for row in state["steps"].setdefault(step_id, []) if (ROOT / row["path"]).is_file()]
         state["steps"][step_id] = done
-        results[step_id] = [result_from_file(row["path"]) for row in done]
+        results[step_id] = [result_from_row(row) for row in done if "path" in row]
         if not inputs:
             print(f"{model_id} {step_id} skipped: no results from {step['from']}", flush=True)
             continue
+        action = step["action"]
+        if action == "save_couple":
+            pair_from = run_planner(bundle, "coupleSource", str(flow.path), step_id)["source"]
+            todo_couples = []
+            for source in inputs:
+                if any(row.get("from") == source.key for row in done):
+                    continue
+                todo_couples.append(source)
+            if done:
+                print(f"{model_id} {step_id}: {len(done)} couples already saved, {len(todo_couples)} to make", flush=True)
+            for made, source in enumerate(todo_couples, start=1):
+                head = f"{model_id} {step_id} {made}/{len(todo_couples)} (from {source.label})"
+                print(f"{head} Save couple", flush=True)
+                try:
+                    first = flow_ancestor(results, source, pair_from)
+                    if first is None:
+                        raise RuntimeError("no before picture to pair with")
+                    middle = flow_ancestor(results, source, step["middle"]) if step.get("middle") else None
+                    if step.get("middle") and middle is None:
+                        raise RuntimeError("no middle picture to save with")
+                    add_gallery_couple(
+                        models_dir=MODELS_DIR,
+                        model_id=model_id,
+                        first=still_request(first, photo),
+                        second=still_request(source, photo),
+                        third=still_request(middle, photo) if middle else None,
+                    )
+                except (RuntimeError, httpx.HTTPError, HTTPException, OSError, ValueError) as exc:
+                    failed += 1
+                    print(f"{head} failed: {exc}", file=sys.stderr, flush=True)
+                    continue
+                saved += 1
+                done.append({"from": source.key, "couple": True})
+                save_run(run_file, state)
+                print(f"{head} saved couple", flush=True)
+            expected = len(inputs)
+            status = "DONE" if len(done) >= expected else f"{len(done)}/{expected}"
+            print(f"{model_id} {step_id}: {status}", flush=True)
+            continue
+        if action in ("extract_person", "extract_clothes"):
+            todo_extract = []
+            for source in inputs:
+                have = sum(1 for row in done if row.get("from") == source.key)
+                if have < 1:
+                    todo_extract.append(source)
+            if done:
+                print(f"{model_id} {step_id}: {len(done)} already saved, {len(todo_extract)} to make", flush=True)
+            for made, source in enumerate(todo_extract, start=1):
+                head = f"{model_id} {step_id} {made}/{len(todo_extract)} (from {source.label})"
+                print(f"{head} {action.replace('_', ' ')}", flush=True)
+                try:
+                    src = extract_image(client, flow, step, source, photo)
+                    label = "Extract person" if action == "extract_person" else "Extract clothes"
+                    row = add_gallery_image(
+                        models_dir=MODELS_DIR,
+                        model_id=model_id,
+                        src=src,
+                        prompt=label,
+                    )
+                except (RuntimeError, httpx.HTTPError, HTTPException, OSError, ValueError) as exc:
+                    failed += 1
+                    print(f"{head} failed: {exc}", file=sys.stderr, flush=True)
+                    continue
+                saved += 1
+                with data_uri_image(src) as image:
+                    next_flat, next_scene = flatten_on_white(image)
+                path = str(row["path"])
+                meta = Result(
+                    flat=next_flat,
+                    scene=next_scene,
+                    label=Path(path).stem,
+                    key=path,
+                    parent_key=source.key,
+                    prompt=label,
+                )
+                results[step_id].append(meta)
+                done.append(
+                    {
+                        "path": path,
+                        "from": source.key,
+                        "prompt": label,
+                    },
+                )
+                save_run(run_file, state)
+                print(f"{head} saved {path}", flush=True)
+            expected = len(inputs)
+            status = "DONE" if len(done) >= expected else f"{len(done)}/{expected}"
+            print(f"{model_id} {step_id}: {status}", flush=True)
+            continue
+        if action not in GENERATE_ACTIONS:
+            fail(f"step {step_id} uses unsupported action {action!r} in the CLI")
         batches = run_planner(bundle, "variants", str(flow.path), step_id, str(len(inputs)))["batches"]
         todo = []
         for source, batch in zip(inputs, batches):
@@ -292,8 +469,27 @@ def run_model(
             with data_uri_image(src) as image:
                 next_flat, next_scene = flatten_on_white(image)
             path = str(row["path"])
-            results[step_id].append(Result(flat=next_flat, scene=next_scene, label=Path(path).stem, key=path))
-            done.append({"path": path, "from": source.key})
+            save_meta = variant["save"]
+            meta = Result(
+                flat=next_flat,
+                scene=next_scene,
+                label=Path(path).stem,
+                key=path,
+                parent_key=source.key,
+                prompt=str(save_meta.get("prompt", "")),
+                kind=str(save_meta.get("kind", "")),
+                theme=str(save_meta.get("theme", "")),
+            )
+            results[step_id].append(meta)
+            done.append(
+                {
+                    "path": path,
+                    "from": source.key,
+                    "prompt": meta.prompt,
+                    "kind": meta.kind,
+                    "theme": meta.theme,
+                },
+            )
             save_run(run_file, state)
             print(f"{head} saved {path}", flush=True)
         expected = sum(len(batch) for batch in batches)
@@ -320,6 +516,9 @@ def main() -> int:
     with httpx.Client(timeout=httpx.Timeout(30.0)) as client, tempfile.TemporaryDirectory(prefix="dress-flow-") as tmp:
         bundle = build_planner(Path(tmp))
         plan = run_planner(bundle, "plan", str(flow.path))
+        unknown = [step["id"] for step in plan["steps"] if step.get("action") not in FLOW_ACTIONS]
+        if unknown:
+            fail(f"unsupported step action(s) in {flow.path.name}: {', '.join(unknown)}")
         for step in plan["steps"]:
             print(f"{step['id']}: {step['label']} from {step['from']}, {step['inputs']} x {step['perInput']} = {step['total']}", flush=True)
         print(f"{plan['total']} images per girl, {plan['total'] * len(flow.models)} in all", flush=True)
