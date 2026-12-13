@@ -30,9 +30,12 @@ import argparse
 import base64
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
+import warnings
+from urllib.parse import urlparse
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -60,6 +63,8 @@ RUNS_DIR = ROOT / ".tmp" / "dress-flow-runs"
 OPAQUE_ALPHA = 250
 GENERATE_ACTIONS = frozenset({"auto_bikini", "cosplay", "pose", "prompt_dress"})
 FLOW_ACTIONS = GENERATE_ACTIONS | frozenset({"extract_person", "extract_clothes", "save_couple"})
+LOCAL_API_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+DRESS_TOKEN_HEADER = "X-Dress-Api-Token"
 
 
 @dataclass
@@ -90,7 +95,41 @@ def fail(message: str) -> None:
     raise SystemExit(f"flow error: {message}")
 
 
-def load_flow(path: Path) -> Flow:
+def api_host(url: str) -> str:
+    host = (urlparse(url).hostname or "").lower()
+    if host.startswith("[") and host.endswith("]"):
+        return host[1:-1]
+    return host
+
+
+def api_is_loopback(url: str) -> bool:
+    return api_host(url) in LOCAL_API_HOSTS
+
+
+def dress_client_headers(api: str) -> dict[str, str]:
+    headers: dict[str, str] = {}
+    token = os.environ.get("DRESS_API_TOKEN", "").strip()
+    if token:
+        headers[DRESS_TOKEN_HEADER] = token
+    return headers
+
+
+def check_api_url(api: str) -> None:
+    if not api_is_loopback(api):
+        token = os.environ.get("DRESS_API_TOKEN", "").strip()
+        if not token:
+            fail(
+                f'api {api!r} is not loopback. Set DRESS_API_TOKEN in the environment '
+                "or point api at the local Dress server (e.g. http://127.0.0.1:8090)."
+            )
+        warnings.warn(
+            f"flow api is {api!r}: generated images are requested from that host. "
+            "Gallery files are still written under public/models/ on this machine.",
+            stacklevel=2,
+        )
+
+
+def load_flow(path: Path, api_override: str | None = None) -> Flow:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -108,15 +147,17 @@ def load_flow(path: Path) -> Flow:
     image_mode = str(data.get("image_mode", "720"))
     if image_mode not in IMAGE_MODES:
         fail(f'"image_mode" must be one of {sorted(IMAGE_MODES)}')
-    api = data.get("api", DEFAULT_API)
+    api = api_override or data.get("api", DEFAULT_API)
     if not isinstance(api, str) or not api.startswith("http"):
         fail('"api" must be an http(s) URL')
+    api = api.rstrip("/")
+    check_api_url(api)
     return Flow(
         path=path,
         models=[m.strip() for m in models],
         image=image.strip(),
         image_mode=image_mode,
-        api=api.rstrip("/"),
+        api=api,
     )
 
 
@@ -509,11 +550,19 @@ def main() -> int:
         action="store_true",
         help="Continue the last run of this flow: keep the images it saved and make only the missing ones",
     )
+    parser.add_argument(
+        "--api",
+        metavar="URL",
+        help=f"Override the flow file api (default {DEFAULT_API})",
+    )
     args = parser.parse_args()
-    flow = load_flow(args.flow.resolve())
+    flow = load_flow(args.flow.resolve(), args.api)
 
     saved = failed = 0
-    with httpx.Client(timeout=httpx.Timeout(30.0)) as client, tempfile.TemporaryDirectory(prefix="dress-flow-") as tmp:
+    headers = dress_client_headers(flow.api)
+    with httpx.Client(timeout=httpx.Timeout(30.0), headers=headers) as client, tempfile.TemporaryDirectory(
+        prefix="dress-flow-",
+    ) as tmp:
         bundle = build_planner(Path(tmp))
         plan = run_planner(bundle, "plan", str(flow.path))
         unknown = [step["id"] for step in plan["steps"] if step.get("action") not in FLOW_ACTIONS]
