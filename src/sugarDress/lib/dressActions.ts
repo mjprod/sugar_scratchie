@@ -73,21 +73,35 @@ function bikiniVariants(step: Extract<DressFlowStep, { action: 'auto_bikini' }>,
   return out
 }
 
-function cosplayVariants(step: Extract<DressFlowStep, { action: 'cosplay' }>, count: number, pool: OutfitPool): DressVariant[] {
+function cosplayVariants(
+  step: Extract<DressFlowStep, { action: 'cosplay' }>,
+  count: number,
+  pool: OutfitPool,
+  donePackageThemes: string[] = [],
+): DressVariant[] {
   const looks =
     step.theme === 'package'
-      ? COSPLAY_PACKAGE.flatMap((id) => pickThemeLooks(id, 1, pool[id] ?? []))
-      : pickThemeLooks(step.theme, count, pool[step.theme] ?? [])
+      ? COSPLAY_PACKAGE.filter((id) => !donePackageThemes.includes(id))
+          .flatMap((id) => pickThemeLooks(id, 1, pool[id] ?? []).map((look) => ({ ...look, themeId: id })))
+          .slice(0, count)
+      : pickThemeLooks(step.theme, count, pool[step.theme] ?? []).map((look) => ({ ...look, themeId: step.theme }))
   const neonColors = step.neon ? pickNeonColors(looks.length) : []
   const label = themeLabel(step.theme)
-  return looks.map((look, i) => ({
-    prompt: cosplayPrompt(look.costume, neonColors[i]),
-    flags: { cosplay: true },
-    ...(look.reference ? { reference: look.reference } : {}),
-    ground: true,
-    save: { prompt: `Cosplay · ${label}`, kind: 'cosplay' as const, theme: step.theme === 'package' ? '' : step.theme },
-    note: look.costume,
-  }))
+  return looks.map((look, i) => {
+    const themeId = look.themeId
+    return {
+      prompt: cosplayPrompt(look.costume, neonColors[i]),
+      flags: { cosplay: true },
+      ...(look.reference ? { reference: look.reference } : {}),
+      ground: true,
+      save: {
+        prompt: `Cosplay · ${step.theme === 'package' ? themeLabel(themeId) : label}`,
+        kind: 'cosplay' as const,
+        theme: themeId,
+      },
+      note: look.costume,
+    }
+  })
 }
 
 export function poseVariant(): DressVariant {
@@ -112,12 +126,17 @@ export function promptDressVariant(text: string): DressVariant {
 }
 
 /** Looks for one input of this step. `count` is how many images that input makes. */
-export function pickVariants(step: DressFlowStep, count: number, pool: OutfitPool = {}): DressVariant[] {
+export function pickVariants(
+  step: DressFlowStep,
+  count: number,
+  pool: OutfitPool = {},
+  donePackageThemes: string[] = [],
+): DressVariant[] {
   switch (step.action) {
     case 'auto_bikini':
       return bikiniVariants(step, count, pool)
     case 'cosplay':
-      return cosplayVariants(step, count, pool)
+      return cosplayVariants(step, count, pool, donePackageThemes)
     case 'pose':
       return [poseVariant()]
     case 'prompt_dress':

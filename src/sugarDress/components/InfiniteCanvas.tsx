@@ -2131,7 +2131,14 @@ export function InfiniteCanvas({
                 noteFailure(step.id, need, `Could not read an input image: ${err instanceof Error ? err.message : err}`)
                 continue
               }
-              for (const look of pickVariants(step, need, pool)) {
+              const donePackageThemes =
+                step.action === 'cosplay' && step.theme === 'package'
+                  ? made
+                      .filter((row) => row.parent && sameFlowImage(row.parent, input))
+                      .map((row) => itemsRef.current.find((item) => item.id === row.itemId)?.galleryTheme ?? '')
+                      .filter((theme) => theme.length > 0)
+                  : []
+              for (const look of pickVariants(step, need, pool, donePackageThemes)) {
                 if (signal.aborted) return
                 progress()
                 try {
@@ -2165,9 +2172,7 @@ export function InfiniteCanvas({
           if (fatalFlowError) break
           if (done + couples === before) break
         }
-        if (fatalFlowError) {
-          noteFailure('flow', 1, fatalFlowError.message)
-        }
+        if (fatalFlowError) setGenerateError(fatalFlowError.message)
       } finally {
         autoDeleteFlowInputs(flow)
         setGenerating(false)
