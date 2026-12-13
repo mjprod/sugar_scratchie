@@ -311,6 +311,7 @@ function buildHistory(
 
   const coupleLabel = (image: GalleryImage) =>
     image.kind === "bikini" ? "Bikini" : image.kind === "cosplay" ? themeLabel(image.theme || "none", labels) : "Still";
+  const coupleSeen = new Set<string>();
   addShelf("couples", "Couples", [
     {
       id: "couples",
@@ -323,7 +324,7 @@ function buildHistory(
           if (!image) continue;
           const src = mediaSrc(image.url || image.path);
           if (!src) continue;
-          seen.add(src);
+          coupleSeen.add(src);
           tiles.push({
             id: `${couple.id}-${role}`,
             src,
