@@ -479,6 +479,9 @@ export function InfluencerGallery({ blurb }: { blurb: string }) {
   const [historyLoading, setHistoryLoading] = useState(() => Boolean(readModelQuery()));
   const [settledId, setSettledId] = useState("");
   const [deletingId, setDeletingId] = useState("");
+  const [pendingCouple, setPendingCouple] = useState<{ id: string; label: string } | null>(null);
+  const confirmRef = useRef<HTMLDialogElement>(null);
+  const confirmTitleId = useId();
 
   useEffect(() => {
     const sync = () => {
@@ -598,18 +601,26 @@ export function InfluencerGallery({ blurb }: { blurb: string }) {
         ? `Nothing saved for ${modelName(selected)} yet.`
         : `${modelName(selected)}. ${stillCount} ${stillCount === 1 ? "still" : "stills"}.`;
 
-  const removeCouple = async (coupleId: string, label: string) => {
-    if (!modelId || !window.confirm(`Delete ${label}? Its pictures stay in her gallery.`)) return;
-    setDeletingId(coupleId);
+  const askDeleteCouple = (id: string, label: string) => {
+    setPendingCouple({ id, label });
+    const dialog = confirmRef.current;
+    dialog?.showModal();
+    dialog?.querySelector<HTMLButtonElement>('button[value="cancel"]')?.focus();
+  };
+  const onConfirmClose = () => {
+    const dialog = confirmRef.current;
+    if (!dialog) return;
+    const choice = dialog.returnValue;
+    dialog.returnValue = "";
+    const target = pendingCouple;
+    setPendingCouple(null);
+    if (choice !== "delete" || !target || !modelId) return;
+    setDeletingId(target.id);
     setHistoryError("");
-    try {
-      await deleteGalleryCouple(modelId, coupleId);
-      setCouples((rows) => rows.filter((row) => row.id !== coupleId));
-    } catch (err) {
-      setHistoryError(errorText(err, "Could not delete the couple"));
-    } finally {
-      setDeletingId("");
-    }
+    void deleteGalleryCouple(modelId, target.id)
+      .then(() => setCouples((rows) => rows.filter((row) => row.id !== target.id)))
+      .catch((err: unknown) => setHistoryError(errorText(err, "Could not delete the couple")))
+      .finally(() => setDeletingId(""));
   };
 
   let shown = 0;
@@ -622,6 +633,24 @@ export function InfluencerGallery({ blurb }: { blurb: string }) {
           <h1>Influencers</h1>
           <p>{blurb}</p>
         </header>
+        <dialog
+          ref={confirmRef}
+          className="asset-gallery-dialog"
+          aria-labelledby={confirmTitleId}
+          closedby="any"
+          onClose={onConfirmClose}
+        >
+          <h1 id={confirmTitleId}>Delete {pendingCouple?.label.split(" · ")[0] ?? "this couple"}?</h1>
+          <p>The pictures are no longer kept together. Each picture stays in her gallery.</p>
+          <form method="dialog" className="asset-gallery-form-actions">
+            <button type="submit" value="cancel" autoFocus>
+              Cancel
+            </button>
+            <button type="submit" value="delete">
+              Delete
+            </button>
+          </form>
+        </dialog>
         {error ? (
           <p className="asset-gallery-status" role="alert">
             {error}
@@ -696,7 +725,7 @@ export function InfluencerGallery({ blurb }: { blurb: string }) {
                               type="button"
                               className="asset-gallery-delete"
                               disabled={deletingId === cluster.coupleId}
-                              onClick={() => void removeCouple(cluster.coupleId!, cluster.label)}
+                              onClick={() => askDeleteCouple(cluster.coupleId!, cluster.label)}
                             >
                               {deletingId === cluster.coupleId ? "Deleting…" : "Delete couple"}
                             </button>
