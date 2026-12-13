@@ -39,10 +39,12 @@ class AddModelGalleryRequest(BaseModel):
 
 
 class AddModelGalleryCoupleRequest(BaseModel):
-    """Two stills kept as one pair: `first` is the before (e.g. bikini), `second` the after (e.g. dressed)."""
+    """Stills kept as one couple: `first` is the before (e.g. bikini), `second` the after (e.g. dressed),
+    optional `third` the clothes cut from the after. Saving the same first and second again sets `third`."""
 
     first: AddModelGalleryRequest
     second: AddModelGalleryRequest
+    third: AddModelGalleryRequest | None = None
 
 
 def _lock_for(model_id: str) -> threading.Lock:
@@ -94,6 +96,9 @@ def _read_doc(path: Path) -> tuple[list[dict], list[dict]]:
         ids = (item.get("id"), item.get("first"), item.get("second"))
         if not all(isinstance(value, str) and _IMAGE_ID.fullmatch(value) for value in ids):
             continue
+        third = item.get("third")
+        if third is not None and not (isinstance(third, str) and _IMAGE_ID.fullmatch(third)):
+            item = {key: value for key, value in item.items() if key != "third"}
         pairs.append(item)
     return rows, pairs
 
@@ -106,7 +111,11 @@ def _write_index(path: Path, images: list[dict], couples: list[dict] | None = No
     if couples is None:
         couples = _read_doc(path)[1]
     image_ids = {item["id"] for item in images}
-    couples = [pair for pair in couples if pair["first"] in image_ids and pair["second"] in image_ids]
+    couples = [
+        {key: value for key, value in pair.items() if key != "third" or value in image_ids}
+        for pair in couples
+        if pair["first"] in image_ids and pair["second"] in image_ids
+    ]
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps({"images": images, "couples": couples}, indent=2) + "\n"
     tmp = path.with_suffix(".json.tmp")
@@ -282,6 +291,7 @@ def _public_couple(model_id: str, pair: dict, by_id: dict[str, dict]) -> dict:
         "id": pair["id"],
         "first": _public_item(model_id, by_id[pair["first"]]),
         "second": _public_item(model_id, by_id[pair["second"]]),
+        "third": _public_item(model_id, by_id[pair["third"]]) if pair.get("third") in by_id else None,
         "created_at": pair.get("created_at") if isinstance(pair.get("created_at"), (int, float)) else 0,
     }
 
@@ -298,8 +308,9 @@ def list_couples(models_dir: Path, model_id: str) -> list[dict]:
     ]
     out.sort(key=lambda row: row["created_at"], reverse=True)
     for row in out:
-        row["first"].pop("created", None)
-        row["second"].pop("created", None)
+        for role in ("first", "second", "third"):
+            if row[role]:
+                row[role].pop("created", None)
     return out
 
 
@@ -309,20 +320,29 @@ def add_gallery_couple(
     model_id: str,
     first: AddModelGalleryRequest,
     second: AddModelGalleryRequest,
+    third: AddModelGalleryRequest | None = None,
 ) -> dict:
     slug = safe_model_id(model_id)
     first_kind, first_theme = _clean_kind(first.kind, first.theme)
     second_kind, second_theme = _clean_kind(second.kind, second.theme)
+    third_kind, third_theme = _clean_kind(third.kind, third.theme) if third else ("", "")
     first_png = _decode_png(first.src)
     second_png = _decode_png(second.src)
+    third_png = _decode_png(third.src) if third else None
     folder = _gallery_dir(models_dir, slug)
     index = _index_path(models_dir, slug)
     with _lock_for(slug):
         rows, couples = _read_doc(index)
         first_row, _ = _store_png(folder, rows, first_png, first.prompt, first_kind, first_theme)
         second_row, _ = _store_png(folder, rows, second_png, second.prompt, second_kind, second_theme)
-        if first_row["id"] == second_row["id"]:
-            raise HTTPException(status_code=400, detail="A couple needs two different images")
+        third_row = (
+            _store_png(folder, rows, third_png, third.prompt, third_kind, third_theme)[0]
+            if third and third_png
+            else None
+        )
+        ids = [first_row["id"], second_row["id"]] + ([third_row["id"]] if third_row else [])
+        if len(set(ids)) != len(ids):
+            raise HTTPException(status_code=400, detail="A couple needs different images")
         pair = next(
             (item for item in couples if item["first"] == first_row["id"] and item["second"] == second_row["id"]),
             None,
@@ -336,6 +356,8 @@ def add_gallery_couple(
                 "created_at": round(time.time(), 3),
             }
             couples.append(pair)
+        if third_row:
+            pair["third"] = third_row["id"]
         _write_index(index, rows, couples)
     by_id = {item["id"]: item for item in rows}
     saved = _public_couple(slug, pair, by_id)

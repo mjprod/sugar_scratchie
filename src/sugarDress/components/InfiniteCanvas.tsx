@@ -2,7 +2,17 @@ import { readMainPictureRequest } from '../../shared/currentModel'
 import { dressFetch } from '../lib/dressApi'
 import { GalleryPanel } from './GalleryPanel'
 import { FlowPanel, type FlowStepStatus } from './FlowPanel'
-import { FLOW_PHOTO, perInputCount, planCounts, stepLabel, type DressFlow, type DressFlowStep } from '../lib/dressFlow'
+import {
+  coupleSource,
+  FLOW_PHOTO,
+  perInputCount,
+  planCounts,
+  stepLabel,
+  type DressFlow,
+  type DressFlowStep,
+  type ExtractClothesStep,
+  type ExtractPersonStep,
+} from '../lib/dressFlow'
 import {
   pickVariants,
   poolIdsFor,
@@ -10,6 +20,7 @@ import {
   poseVariant,
   promptDressVariant,
   variantRequest,
+  type DressVariant,
   type OutfitPool,
 } from '../lib/dressActions'
 import {
@@ -153,11 +164,84 @@ type FlowRun = {
   made: Map<string, number>
   /** Failures per step id in the latest run or resume. */
   failed: Map<string, number>
+  /** Latest failure message per step id, kept until the next run or resume. */
+  errors?: Map<string, string>
+  /** Settings each step last ran with (stepSignature), so an edited step runs again on Resume. */
+  signatures?: Map<string, string>
   /** Input images removed after a step finished. They still count as made. */
   discarded: Set<string>
   columns: Map<string, { x: number; width: number; rowHeight: number }>
   nextColumnX: number
   top: number
+}
+
+/** What a step makes depends on everything but delete_inputs. */
+function stepSignature(step: DressFlowStep): string {
+  const { delete_inputs: _deleteInputs, ...rest } = step
+  return JSON.stringify(rest)
+}
+
+/** Steps whose results were made with other settings or from another input step, or from such a step. */
+function staleFlowSteps(run: FlowRun, flow: DressFlow): Set<string> {
+  const stale = new Set<string>()
+  for (const step of flow.steps) {
+    const ran = run.signatures?.get(step.id)
+    const inputs = step.from === FLOW_PHOTO ? run.photos : (run.results.get(step.from) ?? [])
+    const otherInput = (run.results.get(step.id) ?? []).some((row) => {
+      const source = step.action === 'save_couple' ? row : row.parent
+      return source != null && !inputs.some((input) => sameFlowImage(input, source))
+    })
+    if ((ran != null && ran !== stepSignature(step)) || otherInput || stale.has(step.from)) stale.add(step.id)
+  }
+  return stale
+}
+
+const sameFlowImage = (row: FlowResult, ref: { src: string; itemId: string | null }) =>
+  ref.itemId ? row.itemId === ref.itemId : row.src === ref.src
+
+/** The row of step `stepId` (or the photo) that `row` was made from, following parents up the chain. */
+function flowAncestor(run: FlowRun, row: FlowResult, stepId: string): FlowResult | undefined {
+  const target = stepId === FLOW_PHOTO ? run.photos : (run.results.get(stepId) ?? [])
+  const everyRow = [...run.photos, ...[...run.results.values()].flat()]
+  let at: FlowResult | undefined = row
+  for (let hop = 0; at?.parent && hop < 32; hop++) {
+    const parent: { src: string; itemId: string | null } = at.parent
+    const hit = target.find((item) => sameFlowImage(item, parent))
+    if (hit) return hit
+    at = everyRow.find((item) => sameFlowImage(item, parent))
+  }
+  return undefined
+}
+
+/** Canvas id of the first image a Save couple step pairs `row` with. */
+function coupleFirstId(run: FlowRun, flow: DressFlow, step: DressFlowStep, row: FlowResult): string | null | undefined {
+  if (step.action !== 'save_couple') return undefined
+  return (flowAncestor(run, row, coupleSource(flow.steps, step)) ?? row.parent)?.itemId
+}
+
+/** Runs an Extract person / Extract clothes flow step on one image. Returns the cutout. */
+async function extractFlowImage(step: ExtractPersonStep | ExtractClothesStep, src: string, signal: AbortSignal) {
+  const data = await toDataUri(src)
+  const body =
+    step.action === 'extract_clothes'
+      ? { src: data }
+      : await loadImage(data).then((img) => ({
+          src: data,
+          x: 0,
+          y: 0,
+          w: img.naturalWidth,
+          h: img.naturalHeight,
+          method: step.engine ?? 'modnet',
+        }))
+  const res = await dressFetch(step.action === 'extract_clothes' ? '/extract-clothes' : '/extract-person', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  })
+  const out = (await res.json()) as { src?: string; error?: string }
+  if (!res.ok || !out.src) throw new Error(out.error || `${stepLabel(step)} failed`)
+  return out.src
 }
 
 /** Layout size on the infinite canvas (world units ≈ CSS px at scale 1).
@@ -626,7 +710,11 @@ export function InfiniteCanvas({
 
   /** Save two stills as one couple. `item` (when still on the canvas) supplies prompt and gallery group. */
   const saveCoupleStills = useCallback(
-    async (first: { src: string; item?: CanvasItem }, second: { src: string; item?: CanvasItem }) => {
+    async (
+      first: { src: string; item?: CanvasItem },
+      second: { src: string; item?: CanvasItem },
+      third?: { src: string; item?: CanvasItem },
+    ) => {
       const id = modelIdRef.current
       if (!id) throw new Error('No girl selected')
       const still = async ({ src, item }: { src: string; item?: CanvasItem }) => ({
@@ -634,7 +722,12 @@ export function InfiniteCanvas({
         prompt: item ? (item.genMeta?.mediaKind === 'image' ? item.genMeta.prompt : item.caption || '') : '',
         ...(item ? savedGalleryGroup(item) : undefined),
       })
-      const saved = await saveGalleryCouple(id, await still(first), await still(second))
+      const saved = await saveGalleryCouple(
+        id,
+        await still(first),
+        await still(second),
+        third ? await still(third) : undefined,
+      )
       notifyGalleryChanged(id)
       return saved
     },
@@ -1233,18 +1326,20 @@ export function InfiniteCanvas({
     )
   }, [])
 
-  const deleteCanvasItems = useCallback((ids: string[]) => {
+  /** `bridgeMade` keeps sources linked to what the removed images made (flow steps that delete their inputs),
+   * and keeps their blob URLs alive since a later Save couple step can still read them. */
+  const deleteCanvasItems = useCallback((ids: string[], bridgeMade = false) => {
     const drop = new Set(ids)
     if (!drop.size) return
     setItems((prev) => {
       const removed = prev.filter((item) => drop.has(item.id))
       const kept = prev.filter((item) => !drop.has(item.id))
-      for (const item of removed) revokeItemBlobs(item, kept)
+      if (!bridgeMade) for (const item of removed) revokeItemBlobs(item, kept)
       return kept
     })
     setChainMap((prev) => {
       let next = prev
-      for (const id of drop) next = removeFromChain(next, id)
+      for (const id of drop) next = removeFromChain(next, id, bridgeMade)
       return next
     })
     setSelectedIds((current) => current.filter((id) => !drop.has(id)))
@@ -1751,9 +1846,10 @@ export function InfiniteCanvas({
     const run = flowRunRef.current
     if (!run || run.modelId !== model.id) return null
     const counts = planCounts(flow.steps, run.photos.filter(flowKept).length)
+    const stale = staleFlowSteps(run, flow)
     let left = 0
     for (const step of flow.steps) {
-      const have = (run.results.get(step.id) ?? []).filter(flowKept).length
+      const have = stale.has(step.id) ? 0 : (run.results.get(step.id) ?? []).filter(flowKept).length
       left += Math.max(0, (counts.steps[step.id]?.total ?? 0) - have)
     }
     return left
@@ -1764,14 +1860,18 @@ export function InfiniteCanvas({
     const run = flowRunRef.current
     if (!run || run.modelId !== model.id) return null
     const counts = planCounts(flow.steps, run.photos.filter(flowKept).length)
+    const stale = staleFlowSteps(run, flow)
     return Object.fromEntries(
       flow.steps.map((step) => [
         step.id,
-        {
-          made: (run.results.get(step.id) ?? []).filter(flowKept).length,
-          total: counts.steps[step.id]?.total ?? 0,
-          failed: run.failed.get(step.id) ?? 0,
-        },
+        stale.has(step.id)
+          ? { made: 0, total: counts.steps[step.id]?.total ?? 0, failed: 0 }
+          : {
+              made: (run.results.get(step.id) ?? []).filter(flowKept).length,
+              total: counts.steps[step.id]?.total ?? 0,
+              failed: run.failed.get(step.id) ?? 0,
+              ...(run.errors?.get(step.id) ? { error: run.errors.get(step.id) } : {}),
+            },
       ]),
     )
   }
@@ -1814,9 +1914,8 @@ export function InfiniteCanvas({
       if (!itemsRef.current.some((item) => item.id === id)) continue
       const stillNeeded = flow.steps.slice(index + 1).some((later) => {
         if (stepDone(later)) return false
-        return flowInputs(later).some(
-          (row) => row.itemId === id || (later.action === 'save_couple' && row.parent?.itemId === id),
-        )
+        if (later.action === 'save_couple' && coupleSource(flow.steps, later) === step.from) return true
+        return flowInputs(later).some((row) => row.itemId === id || coupleFirstId(run, flow, later, row) === id)
       })
       if (stillNeeded) continue
       seen.add(id)
@@ -1830,7 +1929,7 @@ export function InfiniteCanvas({
     const ids = deletableFlowInputs(flow, step)
     if (!run || !ids.length) return
     for (const id of ids) run.discarded.add(id)
-    deleteCanvasItems(ids)
+    deleteCanvasItems(ids, true)
     setFlowTick((tick) => tick + 1)
   }
 
@@ -1845,7 +1944,7 @@ export function InfiniteCanvas({
     }
     if (!ids.size) return
     for (const id of ids) run.discarded.add(id)
-    deleteCanvasItems([...ids])
+    deleteCanvasItems([...ids], true)
     setFlowTick((tick) => tick + 1)
   }
 
@@ -1870,7 +1969,20 @@ export function InfiniteCanvas({
       }
     }
     const state = run
+    for (const id of staleFlowSteps(state, flow)) {
+      state.results.delete(id)
+      state.columns.delete(id)
+      for (const key of [...state.made.keys()]) if (key.startsWith(`${id}|`)) state.made.delete(key)
+    }
+    state.signatures = new Map(flow.steps.map((step) => [step.id, stepSignature(step)]))
     state.failed.clear()
+    state.errors = new Map()
+    const noteFailure = (stepId: string, count: number, message: string) => {
+      state.failed.set(stepId, (state.failed.get(stepId) ?? 0) + count)
+      state.errors?.set(stepId, message)
+      setFlowTick((tick) => tick + 1)
+      setGenerateError(message)
+    }
     flowRunRef.current = state
     setFlowTick((tick) => tick + 1)
     const total = flowLeft(flow) ?? 0
@@ -1904,12 +2016,21 @@ export function InfiniteCanvas({
                   )?.[0]
                   const linkedItem = find(linkedFrom ?? null)
                   const parent =
-                    input.parent ?? (linkedItem ? { src: linkedItem.src, itemId: linkedItem.id } : undefined)
+                    flowAncestor(state, input, coupleSource(flow.steps, step)) ??
+                    (step.pair_with
+                      ? undefined
+                      : (input.parent ?? (linkedItem ? { src: linkedItem.src, itemId: linkedItem.id } : undefined)))
                   if (!parent) throw new Error('This image has no "before" picture to pair with')
-                  await saveCoupleStills(
-                    { src: parent.src, item: find(parent.itemId) },
-                    { src: input.src, item: find(input.itemId) },
-                  )
+                  const middle = step.middle ? flowAncestor(state, input, step.middle) : undefined
+                  if (step.middle && !middle) throw new Error('This image has no middle picture to save with')
+                  const last = { src: input.src, item: find(input.itemId) }
+                  await (middle
+                    ? saveCoupleStills(
+                        { src: parent.src, item: find(parent.itemId) },
+                        { src: middle.src, item: find(middle.itemId) },
+                        last,
+                      )
+                    : saveCoupleStills({ src: parent.src, item: find(parent.itemId) }, last))
                   made.push({ src: input.src, itemId: input.itemId })
                   state.made.set(key, 1)
                   couples += 1
@@ -1917,9 +2038,7 @@ export function InfiniteCanvas({
                 } catch (err) {
                   if (jobStopped(err, signal)) return
                   failed += 1
-                  state.failed.set(step.id, (state.failed.get(step.id) ?? 0) + 1)
-                  setFlowTick((tick) => tick + 1)
-                  setGenerateError(`Save couple failed: ${err instanceof Error ? err.message : err}`)
+                  noteFailure(step.id, 1, `Save couple failed: ${err instanceof Error ? err.message : err}`)
                 }
               }
               autoDeleteFlowInputs(flow)
@@ -1935,6 +2054,43 @@ export function InfiniteCanvas({
               const key = `${step.id}|${input.itemId ?? FLOW_PHOTO}`
               const need = perInputCount(step) - (state.made.get(key) ?? 0)
               if (need <= 0) continue
+              const progress = () => {
+                passCount += 1
+                setFlowProgress(
+                  pass === 0
+                    ? `Step ${index + 1}/${flow.steps.length} ${stepLabel(step)}, ${done + failed + 1} of ${total} images`
+                    : `Retrying missing images: step ${index + 1}/${flow.steps.length} ${stepLabel(step)}, ${passCount} of ${passTotal}`,
+                )
+              }
+              const place = async (src: string, extra?: { cutout: true }, save?: DressVariant['save']) => {
+                const rowY = state.top + made.length * (column.rowHeight + FLOW_ROW_GAP)
+                const item = await addMediaFromSrc(src, { kind: 'world', x: column.x, y: rowY }, 'image', extra, save)
+                if (!itemsRef.current.some((row) => row.id === item.id)) itemsRef.current = [...itemsRef.current, item]
+                column.width = Math.max(column.width, item.width)
+                column.rowHeight = Math.max(column.rowHeight, item.height)
+                state.nextColumnX = Math.max(state.nextColumnX, column.x + column.width + FLOW_COLUMN_GAP)
+                const fromId = input.itemId
+                if (fromId) setChainMap((prev) => linkChain(prev, fromId, item.id, 'right', 'left', 'made'))
+                made.push({ src, itemId: item.id, parent: { src: input.src, itemId: input.itemId } })
+                state.made.set(key, (state.made.get(key) ?? 0) + 1)
+                done += 1
+                setFlowTick((tick) => tick + 1)
+              }
+              const lost = (err: unknown) => {
+                failed += 1
+                noteFailure(step.id, 1, err instanceof Error ? err.message : `${stepLabel(step)} failed`)
+              }
+              if (step.action === 'extract_person' || step.action === 'extract_clothes') {
+                if (signal.aborted) return
+                progress()
+                try {
+                  await place(await extractFlowImage(step, input.src, signal), { cutout: true })
+                } catch (err) {
+                  if (jobStopped(err, signal)) return
+                  lost(err)
+                }
+                continue
+              }
               let flat: string
               let scene: boolean
               let second: string | undefined
@@ -1945,19 +2101,12 @@ export function InfiniteCanvas({
               } catch (err) {
                 if (jobStopped(err, signal)) return
                 failed += need
-                state.failed.set(step.id, (state.failed.get(step.id) ?? 0) + need)
-                setFlowTick((tick) => tick + 1)
-                setGenerateError(`Could not read an input image: ${err instanceof Error ? err.message : err}`)
+                noteFailure(step.id, need, `Could not read an input image: ${err instanceof Error ? err.message : err}`)
                 continue
               }
               for (const look of pickVariants(step, need, pool)) {
                 if (signal.aborted) return
-                passCount += 1
-                setFlowProgress(
-                  pass === 0
-                    ? `Step ${index + 1}/${flow.steps.length} ${stepLabel(step)}, ${done + failed + 1} of ${total} images`
-                    : `Retrying missing images: step ${index + 1}/${flow.steps.length} ${stepLabel(step)}, ${passCount} of ${passTotal}`,
-                )
+                progress()
                 try {
                   const src = await generateImage(
                     variantRequest(look, {
@@ -1970,24 +2119,10 @@ export function InfiniteCanvas({
                     signal,
                     `${stepLabel(step)} failed`,
                   )
-                  const rowY = state.top + made.length * (column.rowHeight + FLOW_ROW_GAP)
-                  const item = await addMediaFromSrc(src, { kind: 'world', x: column.x, y: rowY }, 'image', undefined, look.save)
-                  if (!itemsRef.current.some((row) => row.id === item.id)) itemsRef.current = [...itemsRef.current, item]
-                  column.width = Math.max(column.width, item.width)
-                  column.rowHeight = Math.max(column.rowHeight, item.height)
-                  state.nextColumnX = Math.max(state.nextColumnX, column.x + column.width + FLOW_COLUMN_GAP)
-                  const fromId = input.itemId
-                  if (fromId) setChainMap((prev) => linkChain(prev, fromId, item.id, 'right', 'left', 'made'))
-                  made.push({ src, itemId: item.id, parent: { src: input.src, itemId: input.itemId } })
-                  state.made.set(key, (state.made.get(key) ?? 0) + 1)
-                  done += 1
-                  setFlowTick((tick) => tick + 1)
+                  await place(src, undefined, look.save)
                 } catch (err) {
                   if (jobStopped(err, signal)) return
-                  failed += 1
-                  state.failed.set(step.id, (state.failed.get(step.id) ?? 0) + 1)
-                  setFlowTick((tick) => tick + 1)
-                  setGenerateError(err instanceof Error ? err.message : `${stepLabel(step)} failed`)
+                  lost(err)
                 }
               }
             }

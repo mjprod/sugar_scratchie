@@ -140,6 +140,32 @@ def test_gallery_couple_pairs_two_stills_dedupes_and_unpairs(tmp_path):
         delete_gallery_couple(models_dir=models, model_id="anna", couple_id=paired["id"])
 
 
+def test_gallery_couple_third_image_updates_existing_couple(tmp_path):
+    models = tmp_path / "public" / "models"
+    first = AddModelGalleryRequest(src=_png_data_uri((200, 10, 10)), kind="bikini")
+    second = AddModelGalleryRequest(src=_png_data_uri((10, 10, 200)), kind="cosplay", theme="police")
+    clothes = AddModelGalleryRequest(src=_png_data_uri((10, 200, 10)), prompt="Clothes")
+
+    couple = add_gallery_couple(models_dir=models, model_id="anna", first=first, second=second)
+    assert couple["third"] is None
+
+    updated = add_gallery_couple(models_dir=models, model_id="anna", first=first, second=second, third=clothes)
+    assert updated["id"] == couple["id"]
+    assert updated["created"] is False
+    assert updated["third"]["prompt"] == "Clothes"
+    listed = list_couples(models, "anna")
+    assert len(listed) == 1
+    assert listed[0]["third"]["id"] == updated["third"]["id"]
+
+    with pytest.raises(HTTPException):
+        add_gallery_couple(models_dir=models, model_id="anna", first=first, second=second, third=first)
+
+    delete_gallery_image(models_dir=models, model_id="anna", image_id=updated["third"]["id"])
+    listed = list_couples(models, "anna")
+    assert len(listed) == 1
+    assert listed[0]["third"] is None
+
+
 def test_gallery_couple_api(client, dashboard_headers, monkeypatch, tmp_path):
     import backend.app as app_module
 
@@ -163,13 +189,19 @@ def test_gallery_couple_api(client, dashboard_headers, monkeypatch, tmp_path):
         assert [row["id"] for row in listed["couples"]] == [couple["id"]]
         assert listed["couples"][0]["second"]["theme"] == "nurse"
 
+        body["third"] = {"src": _png_data_uri((90, 200, 90))}
+        trio = client.post(f"/api/models/{model_id}/gallery/couples", json=body, headers=dashboard_headers)
+        assert trio.status_code == 200
+        assert trio.json()["id"] == couple["id"]
+        assert client.get(f"/api/models/{model_id}/gallery").json()["couples"][0]["third"] is not None
+
         removed = client.delete(
             f"/api/models/{model_id}/gallery/couples/{couple['id']}", headers=dashboard_headers
         )
         assert removed.status_code == 200
         after = client.get(f"/api/models/{model_id}/gallery").json()
         assert after["couples"] == []
-        assert len(after["images"]) == 2
+        assert len(after["images"]) == 3
     finally:
         client.delete(f"/api/models/{model_id}", headers=dashboard_headers)
 

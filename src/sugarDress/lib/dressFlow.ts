@@ -11,15 +11,33 @@ export const FLOW_COLORS = ['red', 'dark blue', 'green', 'white', 'leopard-print
 export const BIKINI_COUNTS = [1, 3, 5] as const
 export const COSPLAY_COUNTS = [1, 2, 3] as const
 
-export type FlowAction = 'auto_bikini' | 'cosplay' | 'pose' | 'prompt_dress' | 'save_couple'
+export type FlowAction =
+  | 'auto_bikini'
+  | 'cosplay'
+  | 'pose'
+  | 'prompt_dress'
+  | 'extract_person'
+  | 'extract_clothes'
+  | 'save_couple'
 
 export const FLOW_ACTIONS: { id: FlowAction; label: string }[] = [
   { id: 'auto_bikini', label: 'Auto Bikini' },
   { id: 'cosplay', label: 'Cosplay' },
   { id: 'pose', label: 'POSING' },
   { id: 'prompt_dress', label: 'Prompt Dress' },
+  { id: 'extract_person', label: 'Extract person' },
+  { id: 'extract_clothes', label: 'Extract clothes' },
   { id: 'save_couple', label: 'Save couple' },
 ]
+
+/** Background removal engines of Extract person (the first is the popup's "Original"). */
+export const EXTRACT_ENGINES = [
+  { id: 'modnet', label: 'Original' },
+  { id: 'birefnet', label: 'BiRefNet FP16' },
+  { id: 'birefnet-hr', label: 'BiRefNet HR' },
+  { id: 'lucida', label: 'Lucida FP16' },
+] as const
+export type ExtractEngineId = (typeof EXTRACT_ENGINES)[number]['id']
 
 type StepBase = {
   id: string
@@ -29,14 +47,55 @@ type StepBase = {
   delete_inputs?: boolean
 }
 
-export type BikiniStep = StepBase & { action: 'auto_bikini'; kind: BikiniKind; count: 1 | 3 | 5; color?: string }
+/** `pose`: each image also gets a different new pose, so no separate POSING step is needed. */
+export type BikiniStep = StepBase & { action: 'auto_bikini'; kind: BikiniKind; count: 1 | 3 | 5; color?: string; pose?: boolean }
 export type CosplayStep = StepBase & { action: 'cosplay'; theme: string; count: 1 | 2 | 3; neon?: boolean }
 export type PoseStep = StepBase & { action: 'pose' }
 export type PromptDressStep = StepBase & { action: 'prompt_dress'; text: string }
-/** Makes no image. Saves each result of `from` with the image it was made from, as one gallery couple. */
-export type SaveCoupleStep = StepBase & { action: 'save_couple' }
+/** No generation: cuts the person out of each input (background removed). */
+export type ExtractPersonStep = StepBase & { action: 'extract_person'; engine?: ExtractEngineId }
+/** No generation: keeps only the clothes of each input. */
+export type ExtractClothesStep = StepBase & { action: 'extract_clothes' }
+/** Makes no image. Saves each result of the image step right above it (always its `from`) with the image
+ * it came from, as one gallery couple. `pair_with` names an earlier step in the chain (or the photo) to
+ * take the first image from instead. `middle` names a step in the chain whose image goes between the two,
+ * e.g. the dressed girl before her clothes were cut out. */
+export type SaveCoupleStep = StepBase & { action: 'save_couple'; pair_with?: string; middle?: string }
 
-export type DressFlowStep = BikiniStep | CosplayStep | PoseStep | PromptDressStep | SaveCoupleStep
+export type DressFlowStep =
+  | BikiniStep
+  | CosplayStep
+  | PoseStep
+  | PromptDressStep
+  | ExtractPersonStep
+  | ExtractClothesStep
+  | SaveCoupleStep
+
+/** Step (or FLOW_PHOTO) whose image a Save couple step pairs each result with: `pair_with`, else the
+ * nearest step up the chain whose results stay on the canvas (inputs of delete_inputs steps are skipped). */
+export function coupleSource(steps: DressFlowStep[], step: SaveCoupleStep): string {
+  if (step.pair_with) return step.pair_with
+  const chain = chainAbove(steps, step.from)
+  let consumer = steps.find((item) => item.id === step.from)
+  for (const id of chain) {
+    if (!consumer?.delete_inputs) return id
+    consumer = steps.find((item) => item.id === id)
+  }
+  return chain[0] ?? FLOW_PHOTO
+}
+
+/** Steps whose results are an ancestor chain of `id`, nearest first (ends with FLOW_PHOTO). */
+export function chainAbove(steps: DressFlowStep[], id: string): string[] {
+  const out: string[] = []
+  let at = id
+  while (at !== FLOW_PHOTO) {
+    const step = steps.find((item) => item.id === at)
+    if (!step) break
+    out.push(step.from)
+    at = step.from
+  }
+  return out
+}
 
 /** Steps that make new images, so a later step can use their results. */
 export function makesImages(step: DressFlowStep): boolean {
@@ -88,28 +147,36 @@ export function themeLabel(themeId: string): string {
 export function stepLabel(step: DressFlowStep): string {
   switch (step.action) {
     case 'auto_bikini':
-      return `${step.kind === 'lingerie' ? 'Lingerie' : 'Auto Bikini'} x${step.count}${step.color ? ` ${step.color}` : ''}`
+      return `${step.kind === 'lingerie' ? 'Lingerie' : 'Auto Bikini'} x${step.count}${step.color ? ` ${step.color}` : ''}${step.pose ? ' + pose' : ''}`
     case 'cosplay':
       return `Cosplay ${themeLabel(step.theme)}${step.theme === 'package' ? '' : ` x${step.count}`}${step.neon ? ' neon' : ''}`
     case 'pose':
       return 'POSING'
     case 'prompt_dress':
       return `Prompt Dress: ${step.text.length > 28 ? `${step.text.slice(0, 28)}…` : step.text}`
+    case 'extract_person':
+      return step.engine && step.engine !== 'modnet'
+        ? `Extract person (${EXTRACT_ENGINES.find((item) => item.id === step.engine)?.label ?? step.engine})`
+        : 'Extract person'
+    case 'extract_clothes':
+      return 'Extract clothes'
     case 'save_couple':
-      return 'Save couple'
+      return step.pair_with ? `Save couple with ${step.pair_with === FLOW_PHOTO ? 'photo' : step.pair_with}` : 'Save couple'
   }
 }
 
 export function defaultStep(action: FlowAction, id: string, from: string): DressFlowStep {
   switch (action) {
     case 'auto_bikini':
-      return { id, from, action, kind: 'bikini', count: 5 }
+      return { id, from, action, kind: 'bikini', count: 5, pose: true }
     case 'cosplay':
       return { id, from, action, theme: COSPLAY_THEMES[0]?.id ?? 'police', count: 1 }
     case 'pose':
       return { id, from, action }
     case 'prompt_dress':
       return { id, from, action, text: '' }
+    case 'extract_person':
+    case 'extract_clothes':
     case 'save_couple':
       return { id, from, action }
   }
@@ -117,7 +184,13 @@ export function defaultStep(action: FlowAction, id: string, from: string): Dress
 
 type Parsed = { ok: true; flow: DressFlow } | { ok: false; error: string }
 
-function parseStep(raw: unknown, index: number, seen: Set<string>, couples: Set<string>): DressFlowStep | string {
+function parseStep(
+  raw: unknown,
+  index: number,
+  seen: Set<string>,
+  couples: Set<string>,
+  earlier: DressFlowStep[],
+): DressFlowStep | string {
   const where = `step ${index + 1}`
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return `${where} must be an object`
   const step = raw as Record<string, unknown>
@@ -127,14 +200,20 @@ function parseStep(raw: unknown, index: number, seen: Set<string>, couples: Set<
   }
   if (seen.has(id)) return `${where}: id "${id}" is used twice`
   const from = step.from ?? FLOW_PHOTO
-  if (typeof from !== 'string' || (from !== FLOW_PHOTO && !seen.has(from))) {
-    return `${where}: from must be "${FLOW_PHOTO}" or the id of an earlier step`
+  if (step.action !== 'save_couple') {
+    if (typeof from !== 'string' || (from !== FLOW_PHOTO && !seen.has(from))) {
+      return `${where}: from must be "${FLOW_PHOTO}" or the id of an earlier step`
+    }
+    if (couples.has(from)) return `${where}: a Save couple step makes no images, so nothing can use it as input`
   }
-  if (couples.has(from)) return `${where}: a Save couple step makes no images, so nothing can use it as input`
   if (step.delete_inputs != null && typeof step.delete_inputs !== 'boolean') {
     return `${where}: delete_inputs must be true or false`
   }
-  const base = { id, from, ...(step.delete_inputs ? { delete_inputs: true } : {}) }
+  const base = {
+    id,
+    from: typeof from === 'string' ? from : FLOW_PHOTO,
+    ...(step.delete_inputs ? { delete_inputs: true } : {}),
+  }
 
   switch (step.action) {
     case 'auto_bikini': {
@@ -148,7 +227,15 @@ function parseStep(raw: unknown, index: number, seen: Set<string>, couples: Set<
       if (color && !(FLOW_COLORS as readonly string[]).includes(color)) {
         return `${where}: color must be one of ${FLOW_COLORS.join(', ')}`
       }
-      return { ...base, action: 'auto_bikini', kind, count: count as 1 | 3 | 5, ...(color ? { color } : {}) }
+      if (step.pose != null && typeof step.pose !== 'boolean') return `${where}: pose must be true or false`
+      return {
+        ...base,
+        action: 'auto_bikini',
+        kind,
+        count: count as 1 | 3 | 5,
+        ...(color ? { color } : {}),
+        ...(step.pose ? { pose: true } : {}),
+      }
     }
     case 'cosplay': {
       const theme = step.theme
@@ -167,9 +254,37 @@ function parseStep(raw: unknown, index: number, seen: Set<string>, couples: Set<
       if (!text) return `${where}: Prompt Dress needs text`
       return { ...base, action: 'prompt_dress', text }
     }
-    case 'save_couple':
-      if (from === FLOW_PHOTO) return `${where}: Save couple needs the results of an earlier step`
-      return { ...base, action: 'save_couple' }
+    case 'extract_person': {
+      const engine = step.engine ?? 'modnet'
+      if (!EXTRACT_ENGINES.some((item) => item.id === engine)) {
+        return `${where}: engine must be one of ${EXTRACT_ENGINES.map((item) => item.id).join(', ')}`
+      }
+      return { ...base, action: 'extract_person', ...(engine !== 'modnet' ? { engine: engine as ExtractEngineId } : {}) }
+    }
+    case 'extract_clothes':
+      return { ...base, action: 'extract_clothes' }
+    case 'save_couple': {
+      const above = [...earlier].reverse().find(makesImages)?.id
+      if (!above) return `${where}: Save couple needs an image step above it`
+      const pairWith = step.pair_with
+      if (pairWith != null && (typeof pairWith !== 'string' || !chainAbove(earlier, above).includes(pairWith))) {
+        return `${where}: pair_with must be "${FLOW_PHOTO}" or a step that "${above}" was made from`
+      }
+      const middle = step.middle
+      if (
+        middle != null &&
+        (typeof middle !== 'string' || middle === FLOW_PHOTO || !chainAbove(earlier, above).includes(middle))
+      ) {
+        return `${where}: middle must be a step that "${above}" was made from`
+      }
+      return {
+        ...base,
+        from: above,
+        action: 'save_couple',
+        ...(pairWith ? { pair_with: pairWith } : {}),
+        ...(middle ? { middle } : {}),
+      }
+    }
     default:
       return `${where}: action must be one of ${FLOW_ACTIONS.map((item) => item.id).join(', ')}`
   }
@@ -183,7 +298,7 @@ export function parseDressFlow(data: unknown): Parsed {
   const seen = new Set<string>()
   const couples = new Set<string>()
   for (const [i, item] of raw.entries()) {
-    const step = parseStep(item, i, seen, couples)
+    const step = parseStep(item, i, seen, couples, steps)
     if (typeof step === 'string') return { ok: false, error: step }
     seen.add(step.id)
     if (!makesImages(step)) couples.add(step.id)
@@ -217,16 +332,27 @@ export function serializeFlow(flow: DressFlow): string {
 /** After a move or a removal, point any broken `from` at the step above it (or the photo). */
 export function repairFrom(steps: DressFlowStep[]): DressFlowStep[] {
   const seen = new Set<string>()
+  const out: DressFlowStep[] = []
   let lastMaker = ''
-  return steps.map((step) => {
-    const ok = step.from === FLOW_PHOTO ? step.action !== 'save_couple' : seen.has(step.from)
-    const fixed = ok ? step : { ...step, from: lastMaker || FLOW_PHOTO }
+  for (const step of steps) {
+    const ok =
+      step.action === 'save_couple' ? step.from === lastMaker : step.from === FLOW_PHOTO || seen.has(step.from)
+    let fixed = ok ? step : { ...step, from: lastMaker || FLOW_PHOTO }
+    if (fixed.action === 'save_couple' && fixed.pair_with && !chainAbove(out, fixed.from).includes(fixed.pair_with)) {
+      const { pair_with: _pairWith, ...rest } = fixed
+      fixed = rest
+    }
+    if (fixed.action === 'save_couple' && fixed.middle && !chainAbove(out, fixed.from).includes(fixed.middle)) {
+      const { middle: _middle, ...rest } = fixed
+      fixed = rest
+    }
     if (makesImages(step)) {
       seen.add(step.id)
       lastMaker = step.id
     }
-    return fixed
-  })
+    out.push(fixed)
+  }
+  return out
 }
 
 export function nextStepId(steps: DressFlowStep[]): string {
@@ -262,7 +388,72 @@ if (isDirectRun) {
       { id: 'c', action: 'save_couple', from: 'a' },
     ],
   })
+  const cutChain = parseDressFlow({
+    steps: [
+      { id: 'b', action: 'auto_bikini', count: 3, pose: true },
+      { id: 'c', action: 'cosplay', theme: 'police', from: 'b' },
+      { id: 'p', action: 'extract_person', engine: 'birefnet', from: 'c' },
+      { id: 'k', action: 'extract_clothes', from: 'p' },
+      { id: 's', action: 'save_couple', from: 'k', pair_with: 'b', middle: 'c' },
+    ],
+  })
+  const unpaired = repairFrom([
+    { id: 'b', from: FLOW_PHOTO, action: 'pose' },
+    { id: 'k', from: 'b', action: 'extract_clothes' },
+    { id: 's', from: 'k', action: 'save_couple', pair_with: 'gone' },
+  ])
+  const oldCouple = parseDressFlow({
+    steps: [
+      { id: 'b', action: 'auto_bikini', count: 3 },
+      { id: 'c', action: 'cosplay', theme: 'police', from: 'b' },
+      { id: 'k', action: 'extract_clothes', from: 'c' },
+      { id: 's', action: 'save_couple', from: 'c' },
+    ],
+  })
   if (
+    !oldCouple.ok ||
+    oldCouple.flow.steps[3].from !== 'k' ||
+    repairFrom([
+      { id: 'b', from: FLOW_PHOTO, action: 'pose' },
+      { id: 'k', from: 'b', action: 'extract_clothes' },
+      { id: 's', from: 'b', action: 'save_couple' },
+    ])[2].from !== 'k' ||
+    !cutChain.ok ||
+    planCounts(cutChain.flow.steps).total !== 12 ||
+    (cutChain.flow.steps[4] as SaveCoupleStep).pair_with !== 'b' ||
+    (cutChain.flow.steps[4] as SaveCoupleStep).middle !== 'c' ||
+    (cutChain.flow.steps[2] as ExtractPersonStep).engine !== 'birefnet' ||
+    !parseDressFlow(JSON.parse(serializeFlow(cutChain.flow))).ok ||
+    chainAbove(cutChain.flow.steps, 'k').join() !== `p,c,b,${FLOW_PHOTO}` ||
+    (unpaired[2] as SaveCoupleStep).pair_with !== undefined ||
+    coupleSource(
+      [
+        { id: 'b', from: FLOW_PHOTO, action: 'pose', delete_inputs: true },
+        { id: 'c', from: 'b', action: 'pose' },
+        { id: 'p', from: 'c', action: 'extract_person', delete_inputs: true },
+        { id: 'k', from: 'p', action: 'extract_clothes', delete_inputs: true },
+      ],
+      { id: 's', from: 'k', action: 'save_couple' },
+    ) !== 'b' ||
+    coupleSource([{ id: 'b', from: FLOW_PHOTO, action: 'pose', delete_inputs: true }], {
+      id: 's',
+      from: 'b',
+      action: 'save_couple',
+    }) !== FLOW_PHOTO ||
+    bad({
+      steps: [
+        { id: 'a', action: 'pose' },
+        { id: 'z', action: 'pose' },
+        { id: 's', action: 'save_couple', from: 'a', pair_with: 'z' },
+      ],
+    }) === false ||
+    bad({
+      steps: [
+        { id: 'a', action: 'pose' },
+        { id: 's', action: 'save_couple', middle: FLOW_PHOTO },
+      ],
+    }) === false ||
+    bad({ steps: [{ action: 'extract_person', engine: 'magic' }] }) === false ||
     !couple.ok ||
     planCounts(couple.flow.steps).total !== 3 ||
     planCounts(couple.flow.steps).steps.c?.total !== 3 ||

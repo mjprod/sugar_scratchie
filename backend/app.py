@@ -1560,6 +1560,7 @@ def post_model_gallery_couple(
         model_id=model_id,
         first=request.first,
         second=request.second,
+        third=request.third,
     )
 
 

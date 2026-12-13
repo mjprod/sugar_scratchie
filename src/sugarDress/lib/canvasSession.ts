@@ -16,6 +16,7 @@ export type SessionFlow = {
   results: Map<string, SessionFlowRow[]>
   made: Map<string, number>
   failed: Map<string, number>
+  signatures?: Map<string, string>
   discarded: Set<string>
   columns: Map<string, { x: number; width: number; rowHeight: number }>
   nextColumnX: number
@@ -47,6 +48,7 @@ type StoredFlow = {
   results: [string, StoredRow[]][]
   made: [string, number][]
   failed: [string, number][]
+  signatures?: [string, string][]
   discarded: string[]
   columns: [string, { x: number; width: number; rowHeight: number }][]
   nextColumnX: number
@@ -171,6 +173,7 @@ async function writeSession(modelId: string, session: CanvasSession): Promise<vo
       ),
       made: [...session.flow.made],
       failed: [...session.flow.failed],
+      ...(session.flow.signatures ? { signatures: [...session.flow.signatures] } : {}),
       discarded: [...session.flow.discarded],
       columns: [...session.flow.columns],
       nextColumnX: session.flow.nextColumnX,
@@ -226,6 +229,7 @@ export async function loadCanvasSession(modelId: string): Promise<CanvasSession 
           results: new Map((raw.results ?? []).map(([stepId, rows]) => [stepId, rows.map(unpackRow)])),
           made: new Map(raw.made ?? []),
           failed: new Map(raw.failed ?? []),
+          ...(raw.signatures ? { signatures: new Map(raw.signatures) } : {}),
           discarded: new Set(raw.discarded ?? []),
           columns: new Map(raw.columns ?? []),
           nextColumnX: raw.nextColumnX ?? 0,

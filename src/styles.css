@@ -7810,6 +7810,32 @@ dd {
   font-weight: 650;
 }
 
+.asset-gallery-cluster-head {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.asset-gallery-delete {
+  padding: 0.2rem 0.6rem;
+  border: 1px solid var(--gray-6);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--red-11, #c62828);
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.asset-gallery-delete:hover:not(:disabled) {
+  background: var(--red-3, #fdecec);
+}
+
+.asset-gallery-delete:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
 .asset-gallery-theme-head {
   display: flex;
   align-items: center;

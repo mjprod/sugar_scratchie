@@ -22,11 +22,12 @@ export type GalleryImage = {
   created?: boolean;
 };
 
-/** Two of her stills kept as one pair: first is the before (bikini), second the after (dressed). */
+/** Her stills kept as one couple: first is the before (bikini), second the after (dressed), third the clothes cut from it. */
 export type GalleryCouple = {
   id: string;
   first: GalleryImage;
   second: GalleryImage;
+  third?: GalleryImage | null;
   created_at: number;
   created?: boolean;
 };
@@ -77,6 +78,7 @@ export async function saveGalleryCouple(
   modelId: string,
   first: GalleryStillInput,
   second: GalleryStillInput,
+  third?: GalleryStillInput,
 ): Promise<GalleryCouple> {
   const body = (still: GalleryStillInput) => ({
     src: still.src,
@@ -86,7 +88,7 @@ export async function saveGalleryCouple(
   });
   return api<GalleryCouple>(`/api/models/${encodeURIComponent(modelId)}/gallery/couples`, {
     method: "POST",
-    body: JSON.stringify({ first: body(first), second: body(second) }),
+    body: JSON.stringify({ first: body(first), second: body(second), ...(third ? { third: body(third) } : {}) }),
   });
 }
 

@@ -120,8 +120,11 @@ export function linkChain(
   return next
 }
 
-export function removeFromChain(map: ChainMap, id: string): ChainMap {
+/** `bridgeMade`: the image that made `id` gets a Made edge to everything `id` made, so a chain with a
+ * removed middle step still shows which result came from which source. */
+export function removeFromChain(map: ChainMap, id: string, bridgeMade = false): ChainMap {
   const storyNext = (map[id] ?? []).find((link) => link.kind !== 'made')
+  const madeNext = bridgeMade ? (map[id] ?? []).filter((link) => link.kind === 'made') : []
   const next = cloneChain(map)
   delete next[id]
 
@@ -138,6 +141,11 @@ export function removeFromChain(map: ChainMap, id: string): ChainMap {
           fromSide: link.fromSide,
           toSide: storyNext.toSide,
         })
+      }
+      if (link.kind === 'made') {
+        for (const child of madeNext) {
+          if (child.toId !== fromId) updated.push({ toId: child.toId, fromSide: link.fromSide, toSide: child.toSide, kind: 'made' })
+        }
       }
     }
     if (updated.length) next[fromId] = updated

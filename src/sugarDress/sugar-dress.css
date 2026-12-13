@@ -5180,6 +5180,13 @@
   font-size: 0.75rem;
 }
 
+.dflow-step-error {
+  margin: 0;
+  color: #ff8a8a;
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
 .dflow-delete {
   align-self: start;
   margin: 0;

@@ -4,7 +4,12 @@ import { hrefWithModel } from "../shared/currentModel";
 import { fetchModels, type ModelInfo } from "../shared/models";
 import { fetchThemes, type ThemeInfo } from "../shared/themes";
 import { COSPLAY_THEMES } from "../sugarDress/lib/dressEdit";
-import { fetchGalleryWithCouples, type GalleryCouple, type GalleryImage } from "../sugarDress/lib/modelGallery";
+import {
+  deleteGalleryCouple,
+  fetchGalleryWithCouples,
+  type GalleryCouple,
+  type GalleryImage,
+} from "../sugarDress/lib/modelGallery";
 
 type PhotoCard = {
   id: string;
@@ -45,6 +50,8 @@ type Cluster = {
   id: string;
   label: string;
   tiles: HistoryTile[];
+  /** Set on a gallery couple, so it can be unpaired. */
+  coupleId?: string;
 };
 
 type Block = {
@@ -311,21 +318,28 @@ function buildHistory(
       clusters: couples.map((couple, index) => {
         const tiles: HistoryTile[] = [];
         const href = hrefWithModel("/dashboard/video-flow/dress", model.id);
-        for (const [role, image] of [["Before", couple.first], ["After", couple.second]] as const) {
+        const roles = [["Before", couple.first], ["After", couple.second], ["Clothes", couple.third]] as const;
+        for (const [role, image] of roles) {
+          if (!image) continue;
           const src = mediaSrc(image.url || image.path);
           if (!src) continue;
           seen.add(src);
           tiles.push({
             id: `${couple.id}-${role}`,
             src,
-            title: `${role} · ${coupleLabel(image)}`,
+            title: role === "Clothes" ? role : `${role} · ${coupleLabel(image)}`,
             caption: "",
             href,
             frame: "portrait",
           });
         }
         const when = formatWhen(couple.created_at);
-        return { id: couple.id, label: `Couple ${couples.length - index}${when ? ` · ${when}` : ""}`, tiles };
+        return {
+          id: couple.id,
+          label: `Couple ${couples.length - index}${when ? ` · ${when}` : ""}`,
+          tiles,
+          coupleId: couple.id,
+        };
       }),
     },
   ]);
@@ -464,6 +478,7 @@ export function InfluencerGallery({ blurb }: { blurb: string }) {
   const [loading, setLoading] = useState(true);
   const [historyLoading, setHistoryLoading] = useState(() => Boolean(readModelQuery()));
   const [settledId, setSettledId] = useState("");
+  const [deletingId, setDeletingId] = useState("");
 
   useEffect(() => {
     const sync = () => {
@@ -583,6 +598,20 @@ export function InfluencerGallery({ blurb }: { blurb: string }) {
         ? `Nothing saved for ${modelName(selected)} yet.`
         : `${modelName(selected)}. ${stillCount} ${stillCount === 1 ? "still" : "stills"}.`;
 
+  const removeCouple = async (coupleId: string, label: string) => {
+    if (!modelId || !window.confirm(`Delete ${label}? Its pictures stay in her gallery.`)) return;
+    setDeletingId(coupleId);
+    setHistoryError("");
+    try {
+      await deleteGalleryCouple(modelId, coupleId);
+      setCouples((rows) => rows.filter((row) => row.id !== coupleId));
+    } catch (err) {
+      setHistoryError(errorText(err, "Could not delete the couple"));
+    } finally {
+      setDeletingId("");
+    }
+  };
+
   let shown = 0;
 
   return (
@@ -660,7 +689,21 @@ export function InfluencerGallery({ blurb }: { blurb: string }) {
                     {block.label ? <h3>{block.label}</h3> : null}
                     {block.clusters.map((cluster) => (
                       <div key={cluster.id} className="asset-gallery-cluster">
-                        {cluster.label ? <h4>{cluster.label}</h4> : null}
+                        {cluster.coupleId ? (
+                          <div className="asset-gallery-cluster-head">
+                            <h4>{cluster.label}</h4>
+                            <button
+                              type="button"
+                              className="asset-gallery-delete"
+                              disabled={deletingId === cluster.coupleId}
+                              onClick={() => void removeCouple(cluster.coupleId!, cluster.label)}
+                            >
+                              {deletingId === cluster.coupleId ? "Deleting…" : "Delete couple"}
+                            </button>
+                          </div>
+                        ) : cluster.label ? (
+                          <h4>{cluster.label}</h4>
+                        ) : null}
                         <ul className="asset-gallery-board">
                           {cluster.tiles.map((tile) => {
                             const index = shown;

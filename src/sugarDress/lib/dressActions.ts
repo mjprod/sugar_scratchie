@@ -4,6 +4,7 @@ import {
   cosplayPrompt,
   dressEditPrompt,
   lookInColor,
+  pickBikiniPoses,
   pickNeonColors,
   promptDressPrompt,
 } from './dressEdit'
@@ -48,6 +49,7 @@ export function poolIdsFor(step: DressFlowStep): string[] {
 
 function bikiniVariants(step: Extract<DressFlowStep, { action: 'auto_bikini' }>, count: number, pool: OutfitPool): DressVariant[] {
   const label = step.kind === 'lingerie' ? 'Lingerie' : 'Bikini'
+  const poses = step.pose ? pickBikiniPoses(count) : []
   const out: DressVariant[] = []
   const seen = new Set<string>()
   // The mini rewrite collapses many cuts onto one text, so pick again until the looks differ.
@@ -57,13 +59,14 @@ function bikiniVariants(step: Extract<DressFlowStep, { action: 'auto_bikini' }>,
       const key = look.reference ?? costume
       if (seen.has(key)) continue
       seen.add(key)
+      const pose = poses[out.length]
       out.push({
-        prompt: autoBikiniPrompt(costume, step.kind),
+        prompt: autoBikiniPrompt(costume, step.kind, pose),
         flags: { gray: true, eight: true },
         ...(look.reference ? { reference: look.reference } : {}),
         ground: false,
         save: { prompt: label, ...(step.kind === 'bikini' ? { kind: 'bikini' as const } : {}) },
-        note: costume,
+        note: pose ? `${costume} · ${pose}` : costume,
       })
     }
   }
@@ -119,6 +122,8 @@ export function pickVariants(step: DressFlowStep, count: number, pool: OutfitPoo
       return [poseVariant()]
     case 'prompt_dress':
       return [promptDressVariant(step.text)]
+    case 'extract_person':
+    case 'extract_clothes':
     case 'save_couple':
       return []
   }

@@ -3,9 +3,12 @@ import { ArrowDown, ArrowUp, X } from "@phosphor-icons/react";
 import { COSPLAY_THEMES } from "../lib/dressEdit";
 import {
   BIKINI_COUNTS,
+  chainAbove,
+  coupleSource,
   COSPLAY_COUNTS,
   defaultStep,
   EXAMPLE_FLOW,
+  EXTRACT_ENGINES,
   FLOW_ACTIONS,
   FLOW_COLORS,
   FLOW_PHOTO,
@@ -19,6 +22,7 @@ import {
   stepLabel,
   type DressFlow,
   type DressFlowStep,
+  type ExtractEngineId,
   type FlowAction,
 } from "../lib/dressFlow";
 
@@ -41,7 +45,8 @@ function initialFlow(text: string): DressFlow {
   return example.ok ? example.flow : { steps: [] };
 }
 
-export type FlowStepStatus = { made: number; total: number; failed: number };
+/** `error`: the latest failure message of this step in the current run. */
+export type FlowStepStatus = { made: number; total: number; failed: number; error?: string };
 
 type Props = {
   modelLabel: string;
@@ -430,7 +435,7 @@ function StepCard({
           onChange={(event) => {
             const action = event.currentTarget.value as FlowAction;
             const maker = [...earlier].reverse().find((item) => item.action !== "save_couple");
-            const from = action === "save_couple" && step.from === FLOW_PHOTO && maker ? maker.id : step.from;
+            const from = action === "save_couple" && maker ? maker.id : step.from;
             const next = defaultStep(action, step.id, from);
             onChange(step.delete_inputs ? { ...next, delete_inputs: true } : next);
           }}
@@ -452,21 +457,31 @@ function StepCard({
         </button>
       </div>
 
-      <label className="dflow-field">
-        <span>Input</span>
-        <select value={step.from} onChange={(event) => onChange({ ...step, from: event.currentTarget.value })}>
-          {step.action === "save_couple" ? null : <option value={FLOW_PHOTO}>Photo</option>}
-          {earlier.map((item, i) =>
-            item.action === "save_couple" ? null : (
-              <option key={item.id} value={item.id}>
-                Step {i + 1} results ({stepLabel(item)})
-              </option>
-            ),
-          )}
-        </select>
-      </label>
+      {step.action === "save_couple" ? (
+        <p className="dflow-step-count">
+          After: {(() => {
+            const at = earlier.findIndex((item) => item.id === step.from);
+            return at < 0 ? "the step above" : `Step ${at + 1} results (${stepLabel(earlier[at])})`;
+          })()}
+        </p>
+      ) : (
+        <label className="dflow-field">
+          <span>Input</span>
+          <select value={step.from} onChange={(event) => onChange({ ...step, from: event.currentTarget.value })}>
+            <option value={FLOW_PHOTO}>Photo</option>
+            {earlier.map((item, i) =>
+              item.action === "save_couple" ? null : (
+                <option key={item.id} value={item.id}>
+                  Step {i + 1} results ({stepLabel(item)})
+                </option>
+              ),
+            )}
+          </select>
+        </label>
+      )}
 
-      <StepFields step={step} onChange={onChange} />
+      <StepFields step={step} earlier={earlier} onChange={onChange} />
+      {status?.failed && status.error ? <p className="dflow-step-error">{status.error}</p> : null}
 
       {count && step.action === "save_couple" ? (
         <p className="dflow-step-count">
@@ -500,7 +515,15 @@ function StepCard({
   );
 }
 
-function StepFields({ step, onChange }: { step: DressFlowStep; onChange: (step: DressFlowStep) => void }) {
+function StepFields({
+  step,
+  earlier,
+  onChange,
+}: {
+  step: DressFlowStep;
+  earlier: DressFlowStep[];
+  onChange: (step: DressFlowStep) => void;
+}) {
   switch (step.action) {
     case "auto_bikini":
       return (
@@ -552,6 +575,17 @@ function StepFields({ step, onChange }: { step: DressFlowStep; onChange: (step: 
               </select>
             </label>
           ) : null}
+          <label className="dflow-field dflow-check">
+            <input
+              type="checkbox"
+              checked={Boolean(step.pose)}
+              onChange={(event) => {
+                const { pose: _pose, ...rest } = step;
+                onChange(event.currentTarget.checked ? { ...rest, pose: true } : rest);
+              }}
+            />
+            <span>New pose (a different one for each image)</span>
+          </label>
         </>
       );
     case "cosplay":
@@ -610,11 +644,86 @@ function StepFields({ step, onChange }: { step: DressFlowStep; onChange: (step: 
       );
     case "pose":
       return <p className="dflow-step-count">New pose, same clothes.</p>;
-    case "save_couple":
+    case "extract_person":
       return (
-        <p className="dflow-step-count">
-          Each result is saved with the image it was made from: before and after, as one couple.
-        </p>
+        <>
+          <label className="dflow-field">
+            <span>Engine</span>
+            <select
+              value={step.engine ?? "modnet"}
+              onChange={(event) => {
+                const engine = event.currentTarget.value as ExtractEngineId;
+                const { engine: _engine, ...rest } = step;
+                onChange(engine === "modnet" ? rest : { ...rest, engine });
+              }}
+            >
+              {EXTRACT_ENGINES.map((engine) => (
+                <option key={engine.id} value={engine.id}>
+                  {engine.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <p className="dflow-step-count">Cuts the person out. The background is removed.</p>
+        </>
       );
+    case "extract_clothes":
+      return <p className="dflow-step-count">Keeps only the clothes. Use it on Extract person results.</p>;
+    case "save_couple": {
+      const chain = chainAbove(earlier, step.from);
+      const pairWith = step.pair_with ?? "";
+      const pairLabel = (id: string) => {
+        if (id === FLOW_PHOTO) return "Photo";
+        const at = earlier.findIndex((item) => item.id === id);
+        return at < 0 ? id : `Step ${at + 1} (${stepLabel(earlier[at])})`;
+      };
+      return (
+        <>
+          <label className="dflow-field">
+            <span>Before</span>
+            <select
+              value={pairWith}
+              onChange={(event) => {
+                const next = event.currentTarget.value;
+                const { pair_with: _pairWith, ...rest } = step;
+                onChange(next ? { ...rest, pair_with: next } : rest);
+              }}
+            >
+              <option value="">Image it came from (skips deleted steps)</option>
+              {chain.slice(1).map((id) => (
+                <option key={id} value={id}>
+                  {pairLabel(id)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="dflow-field">
+            <span>Middle</span>
+            <select
+              value={step.middle ?? ""}
+              onChange={(event) => {
+                const next = event.currentTarget.value;
+                const { middle: _middle, ...rest } = step;
+                onChange(next ? { ...rest, middle: next } : rest);
+              }}
+            >
+              <option value="">None (2 pictures)</option>
+              {chain
+                .filter((id) => id !== FLOW_PHOTO)
+                .map((id) => (
+                  <option key={id} value={id}>
+                    {pairLabel(id)}
+                  </option>
+                ))}
+            </select>
+          </label>
+          <p className="dflow-step-count">
+            Each couple: {pairLabel(coupleSource(earlier, step))} image,
+            {step.middle ? ` then the ${pairLabel(step.middle)} image,` : ""} then the {pairLabel(step.from)} result
+            made from it.
+          </p>
+        </>
+      );
+    }
   }
 }
