@@ -574,6 +574,12 @@ def main() -> int:
         if args.plan:
             return 0
 
+        if not api_is_loopback(flow.api):
+            fail(
+                "Gallery stills are saved under public/models/ on this machine, so api must be a loopback "
+                f"Dress server (e.g. {DEFAULT_API}). Override with --api or change the flow file."
+            )
+
         try:
             known = known_models(client, flow.api)
         except httpx.HTTPError as exc:
