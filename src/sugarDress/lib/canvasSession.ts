@@ -57,6 +57,8 @@ type StoredFlow = {
 
 type StoredSession = {
   media: Record<string, Media>
+  /** Maps live canvas src strings to packed media keys so later saves can skip re-fetching blobs. */
+  srcIndex?: Record<string, string>
   items: StoredItem[]
   chain: ChainMap
   camera: Camera
@@ -152,9 +154,20 @@ export function saveCanvasSession(modelId: string, session: CanvasSession): Prom
   return job
 }
 
+async function readStoredSession(modelId: string): Promise<StoredSession | null> {
+  const db = await openDb()
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readonly')
+    const req = tx.objectStore(STORE).get(modelId)
+    req.onsuccess = () => resolve(req.result && typeof req.result === 'object' ? (req.result as StoredSession) : null)
+    req.onerror = () => reject(req.error ?? new Error('Could not read the saved job'))
+  })
+}
+
 async function writeSession(modelId: string, session: CanvasSession): Promise<void> {
-  const media: Record<string, Media> = {}
-  const seen = new Map<string, string>()
+  const prior = await readStoredSession(modelId)
+  const media: Record<string, Media> = prior?.media ? { ...prior.media } : {}
+  const seen = new Map<string, string>(Object.entries(prior?.srcIndex ?? {}))
   const items = await Promise.all(session.items.map((item) => packItem(item, media, seen)))
   let flow: StoredFlow | null = null
   if (session.flow && session.flow.modelId === modelId) {
@@ -182,6 +195,7 @@ async function writeSession(modelId: string, session: CanvasSession): Promise<vo
   }
   const stored: StoredSession = {
     media,
+    srcIndex: Object.fromEntries(seen),
     items,
     chain: session.chain,
     camera: session.camera,

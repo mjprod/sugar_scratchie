@@ -546,9 +546,15 @@ export function InfiniteCanvas({
       flow: flowRunRef.current,
     }).catch((err: unknown) => {
       const quota = err instanceof DOMException && (err.name === 'QuotaExceededError' || err.name === 'NS_ERROR_DOM_QUOTA_REACHED')
-      if (!quota || quotaWarned.current) return
-      quotaWarned.current = true
-      setGenerateError('This job is too large to keep in the browser. A refresh would lose the newest pictures.')
+      if (quota) {
+        if (!quotaWarned.current) {
+          quotaWarned.current = true
+          setGenerateError('This job is too large to keep in the browser. A refresh would lose the newest pictures.')
+        }
+        return
+      }
+      const message = err instanceof Error ? err.message : 'Could not save this job in the browser'
+      setGenerateError(message)
     })
   }
 
@@ -582,21 +588,9 @@ export function InfiniteCanvas({
     if (!jobReady) return
     const timer = window.setTimeout(() => {
       void persistRef.current()
-    }, 400)
+    }, 1500)
     return () => window.clearTimeout(timer)
   }, [jobReady, items, chainMap, flowTick])
-
-  useEffect(() => {
-    if (!jobReady) return
-    const flush = () => {
-      void persistRef.current()
-    }
-    window.addEventListener('pagehide', flush)
-    return () => {
-      window.removeEventListener('pagehide', flush)
-      flush()
-    }
-  }, [jobReady])
 
   useEffect(() => {
     void loadAssets().then(setAssets)
