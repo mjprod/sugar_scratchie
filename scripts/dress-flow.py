@@ -384,7 +384,13 @@ def run_model(
     for step in plan["steps"]:
         step_id = step["id"]
         inputs = results.get(step["from"], [])
-        done = [row for row in state["steps"].setdefault(step_id, []) if (ROOT / row["path"]).is_file()]
+        def row_kept(row: dict) -> bool:
+            if row.get("couple"):
+                return True
+            path = row.get("path")
+            return isinstance(path, str) and gallery_file(path).is_file()
+
+        done = [row for row in state["steps"].setdefault(step_id, []) if row_kept(row)]
         state["steps"][step_id] = done
         results[step_id] = [result_from_row(row) for row in done if "path" in row]
         if not inputs:
