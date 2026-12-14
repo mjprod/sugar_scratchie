@@ -1,0 +1,54 @@
+[
+  {
+    "id": "slot_01",
+    "label": "Photo 1",
+    "background": "/cards/leo_leite_nurse_test/photo-scratch/pending/slot_01_background_grok.jpg?v=1797208194",
+    "bikini": "/cards/leo_leite_nurse_test/photo-scratch/slot_01/bikini.png?v=1797209354",
+    "clothes": "/cards/leo_leite_nurse_test/photo-scratch/slot_01/clothes.png?v=1797209355",
+    "card_price": 10
+  },
+  {
+    "id": "slot_02",
+    "label": "Photo 2",
+    "background": "/cards/leo_leite_nurse_test/photo-scratch/pending/slot_02_background_seedream.jpg?v=1797208275"
+  },
+  {
+    "id": "slot_03",
+    "label": "Photo 3",
+    "background": "/cards/leo_leite_nurse_test/photo-scratch/pending/slot_03_background_grok.jpg?v=1797208288"
+  },
+  {
+    "id": "slot_04",
+    "label": "Photo 4",
+    "background": "/cards/leo_leite_nurse_test/photo-scratch/pending/slot_04_background_seedream.jpg?v=1797208373"
+  },
+  {
+    "id": "slot_05",
+    "label": "Photo 5"
+  },
+  {
+    "id": "slot_06",
+    "label": "Photo 6",
+    "background": "/cards/leo_leite_nurse_test/photo-scratch/pending/slot_06_background_grok.jpg?v=1797208435"
+  },
+  {
+    "id": "slot_07",
+    "label": "Photo 7",
+    "background": "/cards/leo_leite_nurse_test/photo-scratch/pending/slot_07_background_grok.jpg?v=1797208483"
+  },
+  {
+    "id": "slot_08",
+    "label": "Photo 8",
+    "background": "/cards/leo_leite_nurse_test/photo-scratch/pending/slot_08_background_grok.jpg?v=1797208576"
+  },
+  {
+    "id": "slot_09",
+    "label": "Photo 9",
+    "background": "/cards/leo_leite_nurse_test/photo-scratch/pending/slot_09_background_grok.jpg?v=1797208631"
+  },
+  {
+    "id": "slot_10",
+    "label": "Photo 10",
+    "background": "/cards/leo_leite_nurse_test/photo-scratch/pending/slot_10_background_grok.jpg?v=1797208675"
+  }
+]

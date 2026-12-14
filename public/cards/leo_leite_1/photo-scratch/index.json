@@ -1,0 +1,55 @@
+[
+  {
+    "id": "slot_01",
+    "label": "Photo 1",
+    "pending_bg": "/cards/leo_leite_1/photo-scratch/pending/slot_01_background_grok.jpg",
+    "pending_bg_choices": [
+      {
+        "model": "grok-imagine",
+        "label": "Grok",
+        "src": "/cards/leo_leite_1/photo-scratch/pending/slot_01_background_grok.jpg"
+      },
+      {
+        "model": "seedream-v5-lite",
+        "label": "Seedream",
+        "src": "/cards/leo_leite_1/photo-scratch/pending/slot_01_background_seedream.jpg"
+      }
+    ]
+  },
+  {
+    "id": "slot_02",
+    "label": "Photo 2"
+  },
+  {
+    "id": "slot_03",
+    "label": "Photo 3"
+  },
+  {
+    "id": "slot_04",
+    "label": "Photo 4"
+  },
+  {
+    "id": "slot_05",
+    "label": "Photo 5"
+  },
+  {
+    "id": "slot_06",
+    "label": "Photo 6"
+  },
+  {
+    "id": "slot_07",
+    "label": "Photo 7"
+  },
+  {
+    "id": "slot_08",
+    "label": "Photo 8"
+  },
+  {
+    "id": "slot_09",
+    "label": "Photo 9"
+  },
+  {
+    "id": "slot_10",
+    "label": "Photo 10"
+  }
+]
