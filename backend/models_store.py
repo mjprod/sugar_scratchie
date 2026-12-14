@@ -322,6 +322,20 @@ def find_theme_avatars(model_dir: Path) -> dict[str, str]:
     return found
 
 
+def resolve_model_theme_movie_sticker(
+    model: ModelInfo,
+    theme_id: str,
+    *,
+    theme_movie_sticker: str | None,
+    theme_movie_sticker_poster: str | None,
+) -> tuple[str | None, str | None]:
+    """Player-facing clip: this girl's upload wins; otherwise the theme default."""
+    girl_clip = model.theme_movie_stickers.get(theme_id)
+    if girl_clip:
+        return girl_clip, model.theme_movie_sticker_posters.get(theme_id)
+    return theme_movie_sticker, theme_movie_sticker_poster
+
+
 def find_theme_movie_stickers(model_dir: Path) -> tuple[dict[str, str], dict[str, str]]:
     """theme_id → clip URL, theme_id → poster URL for this girl's movies."""
     clips: dict[str, str] = {}

@@ -17,7 +17,9 @@ from backend.models_store import (
     PROFILE_DRESS_2X_MAX_PX,
     PROFILE_DRESS_MAX_PX,
     MOVIE_STICKER_POSTER_MAX_PX,
+    ModelInfo,
     delete_model_theme_movie_sticker,
+    resolve_model_theme_movie_sticker,
     upload_model_avatar,
     upload_model_poster,
     upload_model_profile_dress,
@@ -150,6 +152,51 @@ def test_theme_avatar_upload_is_resized_webp(db_session, model):
     assert _path(info.theme_avatars["police"]) == f"/models/{model_id}/themes/police/avatar.webp"
     with Image.open(models_dir / model_id / "themes" / "police" / "avatar.webp") as img:
         assert img.size == (AVATAR_MAX_PX, AVATAR_MAX_PX)
+
+
+def test_resolve_model_theme_movie_sticker_prefers_girl_then_theme():
+    girl_clip = "/models/a/themes/police/movie-sticker.mp4"
+    girl_poster = "/models/a/themes/police/movie-sticker-poster.webp"
+    theme_clip = "/themes/police/movie-sticker.mp4"
+    theme_poster = "/themes/police/movie-sticker-poster.webp"
+    with_girl = ModelInfo(
+        id="a",
+        label="A",
+        theme_movie_stickers={"police": girl_clip},
+        theme_movie_sticker_posters={"police": girl_poster},
+    )
+    clip, poster = resolve_model_theme_movie_sticker(
+        with_girl,
+        "police",
+        theme_movie_sticker=theme_clip,
+        theme_movie_sticker_poster=theme_poster,
+    )
+    assert clip == girl_clip
+    assert poster == girl_poster
+
+    clip_only = ModelInfo(
+        id="a",
+        label="A",
+        theme_movie_stickers={"police": girl_clip},
+    )
+    clip, poster = resolve_model_theme_movie_sticker(
+        clip_only,
+        "police",
+        theme_movie_sticker=theme_clip,
+        theme_movie_sticker_poster=theme_poster,
+    )
+    assert clip == girl_clip
+    assert poster is None
+
+    fallback = ModelInfo(id="a", label="A")
+    clip, poster = resolve_model_theme_movie_sticker(
+        fallback,
+        "police",
+        theme_movie_sticker=theme_clip,
+        theme_movie_sticker_poster=theme_poster,
+    )
+    assert clip == theme_clip
+    assert poster == theme_poster
 
 
 def test_theme_movie_sticker_is_per_girl(db_session, model):

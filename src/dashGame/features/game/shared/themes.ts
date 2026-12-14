@@ -51,12 +51,14 @@ function normalizeThemeMedia(theme: ThemeInfo): ThemeInfo {
 }
 
 /** Themes plus the game-wide default music URL (read-only, shared across callers). */
-export function fetchThemeCatalog(): Promise<ThemeCatalog> {
-  return cachedRequest('/api/themes', CATALOG_TTL_MS, async () => {
+export function fetchThemeCatalog(modelId?: string | null): Promise<ThemeCatalog> {
+  const trimmed = modelId?.trim() ?? ''
+  const path = trimmed
+    ? `/api/themes?model=${encodeURIComponent(trimmed)}`
+    : '/api/themes'
+  return cachedRequest(path, CATALOG_TTL_MS, async () => {
     try {
-      const data = await api<{ themes: ThemeInfo[]; default_bgm?: string | null }>(
-        '/api/themes',
-      )
+      const data = await api<{ themes: ThemeInfo[]; default_bgm?: string | null }>(path)
       const defaultBgm =
         typeof data.default_bgm === 'string'
           ? normalizeMediaUrl(data.default_bgm.trim())
@@ -74,6 +76,6 @@ export function fetchThemeCatalog(): Promise<ThemeCatalog> {
 }
 
 /** Themes list for motion intro clips (read-only, shared across callers). */
-export function fetchThemes(): Promise<ThemeInfo[]> {
-  return fetchThemeCatalog().then((catalog) => catalog.themes)
+export function fetchThemes(modelId?: string | null): Promise<ThemeInfo[]> {
+  return fetchThemeCatalog(modelId).then((catalog) => catalog.themes)
 }
