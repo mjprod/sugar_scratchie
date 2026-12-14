@@ -76,6 +76,8 @@ MOVIE_STICKER_STEM = "movie-sticker"
 MOVIE_STICKER_POSTER_STEM = "movie-sticker-poster"
 MOVIE_STICKER_EXTENSIONS = {".mp4"}
 MOVIE_STICKER_POSTER_MAX_PX = 1024
+MOVIE_STICKER_MAX_BYTES = 50 * 1024 * 1024
+_MOVIE_STICKER_READ_CHUNK = 1024 * 1024
 
 INFLUENCER_META_KEYS = (
     "influencerName",
@@ -1106,6 +1108,64 @@ def _drop_empty_theme_dir(theme_dir: Path) -> None:
         theme_dir.rmdir()
 
 
+def _looks_like_mp4(data: bytes) -> bool:
+    return len(data) >= 12 and data[4:8] == b"ftyp"
+
+
+async def _read_movie_sticker_upload(upload: UploadFile) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await upload.read(_MOVIE_STICKER_READ_CHUNK)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > MOVIE_STICKER_MAX_BYTES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Movie sticker must be at most {MOVIE_STICKER_MAX_BYTES // (1024 * 1024)} MB",
+            )
+        chunks.append(chunk)
+    data = b"".join(chunks)
+    if not data:
+        raise HTTPException(status_code=400, detail="Uploaded movie sticker is empty")
+    if not _looks_like_mp4(data):
+        raise HTTPException(status_code=400, detail="Movie sticker must be a valid MP4")
+    return data
+
+
+def _write_movie_sticker_atomically(theme_dir: Path, ext: str, data: bytes) -> None:
+    theme_dir.mkdir(parents=True, exist_ok=True)
+    dest = theme_dir / f"{MOVIE_STICKER_STEM}{ext}"
+    tmp = theme_dir / f"{MOVIE_STICKER_STEM}{ext}.tmp"
+    tmp.write_bytes(data)
+    tmp.replace(dest)
+    for other_ext in MOVIE_STICKER_EXTENSIONS:
+        if other_ext == ext:
+            continue
+        stale = theme_dir / f"{MOVIE_STICKER_STEM}{other_ext}"
+        if stale.is_file():
+            stale.unlink()
+
+
+def _clear_movie_sticker_poster_backup(models_dir: Path, model_id: str, theme_slug: str) -> None:
+    backup_dir = image_backup_dir(models_dir, model_id, "themes", theme_slug)
+    if not backup_dir.is_dir():
+        return
+    for ext in AVATAR_EXTENSIONS:
+        path = backup_dir / f"{MOVIE_STICKER_POSTER_STEM}{ext}"
+        if path.is_file():
+            path.unlink()
+
+
+def _model_theme_movie_clip_path(theme_dir: Path) -> Path | None:
+    for ext in MOVIE_STICKER_EXTENSIONS:
+        candidate = theme_dir / f"{MOVIE_STICKER_STEM}{ext}"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 async def upload_model_theme_movie_sticker(
     db: Session,
     models_dir: Path,
@@ -1114,19 +1174,16 @@ async def upload_model_theme_movie_sticker(
     upload: UploadFile,
 ) -> ModelInfo:
     row = _require_creator(db, model_id)
-    theme_dir, _slug = _model_theme_dir(models_dir, row, theme_id)
+    theme_dir, slug = _model_theme_dir(models_dir, row, theme_id)
     original = Path(upload.filename or "").name
     ext = Path(original).suffix.lower()
     if ext not in MOVIE_STICKER_EXTENSIONS:
         raise HTTPException(status_code=400, detail="Movie sticker must be an MP4")
-    data = await upload.read()
-    if not data:
-        raise HTTPException(status_code=400, detail="Uploaded movie sticker is empty")
-    theme_dir.mkdir(parents=True, exist_ok=True)
-    _unlink_stem(theme_dir, MOVIE_STICKER_STEM, MOVIE_STICKER_EXTENSIONS)
-    (theme_dir / f"{MOVIE_STICKER_STEM}{ext}").write_bytes(data)
+    data = await _read_movie_sticker_upload(upload)
+    _write_movie_sticker_atomically(theme_dir, ext, data)
     # The poster is a frame of this clip. A replacement clip needs a new frame.
     _unlink_stem(theme_dir, MOVIE_STICKER_POSTER_STEM, set(AVATAR_EXTENSIONS))
+    _clear_movie_sticker_poster_backup(models_dir, row.id, slug)
     return _row_to_info(row, models_dir)
 
 
