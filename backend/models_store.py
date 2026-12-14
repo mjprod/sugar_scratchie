@@ -1196,6 +1196,11 @@ async def upload_model_theme_movie_sticker_poster(
 ) -> ModelInfo:
     row = _require_creator(db, model_id)
     theme_dir, _slug = _model_theme_dir(models_dir, row, theme_id)
+    if _model_theme_movie_clip_path(theme_dir) is None:
+        raise HTTPException(
+            status_code=409,
+            detail="Upload the movie sticker clip before its poster frame",
+        )
     original = Path(upload.filename or "").name
     ext = Path(original).suffix.lower()
     if ext not in AVATAR_EXTENSIONS:
