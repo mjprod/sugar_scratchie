@@ -1,0 +1,16 @@
+{
+  "iou": 0.899,
+  "peek": 0.0038,
+  "edge_mae": 0.76,
+  "pose_ok": true,
+  "pose_mismatch": false,
+  "method": "orb-person (clothes\u2192bikini)+garment-composite",
+  "inliers": 216,
+  "scale": 0.9996,
+  "tx": 0.62,
+  "ty": -0.5,
+  "garment_composite": true,
+  "garment_px": 1031107,
+  "ai_relock": false,
+  "adjust_ok": false
+}
