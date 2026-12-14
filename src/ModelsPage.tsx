@@ -1450,6 +1450,14 @@ export function ModelsPage() {
       } catch (caught) {
         const detail = caught instanceof Error ? caught.message : String(caught);
         setError(`Movie sticker saved, but the poster was not stored. ${detail}`);
+        if (poster) {
+          setMovieStickerPreview((current) => {
+            if (current[previewKey] !== poster) return current;
+            const next = { ...current };
+            delete next[previewKey];
+            return next;
+          });
+        }
       }
     } finally {
       setBusy(false);
