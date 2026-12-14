@@ -73,6 +73,8 @@ import {
   cardStatusOf,
   influencerStatusOf,
   setPhotoScratchSlotStatus,
+  uploadModelThemeMovieSticker,
+  uploadModelThemeMovieStickerPoster,
   type CardPricing,
   type CardStatus,
   type InfluencerStatus,
@@ -86,8 +88,6 @@ import {
 import { CardPricingControl, CardTierBadge } from "./CardPricingControl";
 import {
   fetchThemes,
-  uploadThemeMovieSticker,
-  uploadThemeMovieStickerPoster,
   uploadThemePhotoSticker,
   uploadThemePoster,
   type ThemeInfo,
@@ -675,7 +675,10 @@ export function ModelsPage() {
   const [trailerPosterTargetId, setTrailerPosterTargetId] = useState("");
   const [motionPosterTargetId, setMotionPosterTargetId] = useState("");
   const [themePosterTargetId, setThemePosterTargetId] = useState("");
-  const [movieStickerTargetId, setMovieStickerTargetId] = useState("");
+  const [movieStickerTarget, setMovieStickerTarget] = useState<{
+    modelId: string;
+    themeId: string;
+  } | null>(null);
   const [photoStickerTargetId, setPhotoStickerTargetId] = useState("");
   const [themePosterPreview, setThemePosterPreview] = useState<Record<string, string>>({});
   const [movieStickerPreview, setMovieStickerPreview] = useState<Record<string, string>>({});
@@ -1324,20 +1327,21 @@ export function ModelsPage() {
     }
   }
 
-  async function handleMovieStickerUpload(themeId: string, file: File) {
+  async function handleMovieStickerUpload(modelId: string, themeId: string, file: File) {
+    const previewKey = movieStickerPreviewKey(modelId, themeId);
     setBusy(true);
     setError("");
     const poster = await captureVideoFirstFrame(file).catch(() => null);
-    if (poster) setMovieStickerPreview((current) => ({ ...current, [themeId]: poster }));
+    if (poster) setMovieStickerPreview((current) => ({ ...current, [previewKey]: poster }));
     try {
       try {
-        await uploadThemeMovieSticker(themeId, file);
+        await uploadModelThemeMovieSticker(modelId, themeId, file);
       } catch (caught) {
         if (poster) {
           setMovieStickerPreview((current) => {
-            if (current[themeId] !== poster) return current;
+            if (current[previewKey] !== poster) return current;
             const next = { ...current };
-            delete next[themeId];
+            delete next[previewKey];
             return next;
           });
         }
@@ -1354,7 +1358,8 @@ export function ModelsPage() {
       }
 
       try {
-        await uploadThemeMovieStickerPoster(
+        await uploadModelThemeMovieStickerPoster(
+          modelId,
           themeId,
           dataUrlToFile(poster, "movie-sticker-poster.webp"),
         );
@@ -1672,7 +1677,7 @@ export function ModelsPage() {
                 themePosterInputRef.current?.click();
               }}
               onMovieStickerClick={(themeId) => {
-                setMovieStickerTargetId(themeId);
+                setMovieStickerTarget({ modelId: selectedModel.id, themeId });
                 movieStickerInputRef.current?.click();
               }}
               onPhotoStickerClick={(themeId) => {
@@ -2287,8 +2292,12 @@ export function ModelsPage() {
         onChange={(event) => {
           const file = event.currentTarget.files?.[0];
           event.currentTarget.value = "";
-          if (file && movieStickerTargetId) {
-            void handleMovieStickerUpload(movieStickerTargetId, file);
+          if (file && movieStickerTarget) {
+            void handleMovieStickerUpload(
+              movieStickerTarget.modelId,
+              movieStickerTarget.themeId,
+              file,
+            );
           }
         }}
       />
@@ -3918,8 +3927,8 @@ function ModelDetail({
                   : "";
                 const movieStickerSrc = themeId
                   ? stickerPreviewSrc(
-                      movieStickerPreview[themeId],
-                      themeRecord?.movie_sticker_poster,
+                      movieStickerPreview[movieStickerPreviewKey(model.id, themeId)],
+                      model.theme_movie_sticker_posters?.[themeId],
                     )
                   : "";
                 const photoStickerSrc = themeId
@@ -4210,6 +4219,10 @@ function StaticMotionThumb({ card }: { card: CardInfo }) {
       className="models-card-thumb models-card-thumb--empty models-card-thumb--static"
     />
   );
+}
+
+function movieStickerPreviewKey(modelId: string, themeId: string): string {
+  return `${modelId}:${themeId}`;
 }
 
 function stickerPreviewSrc(preview: string | undefined, saved: string | null | undefined): string {

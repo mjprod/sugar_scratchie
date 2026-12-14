@@ -154,6 +154,10 @@ export type ModelInfo = {
   created_at?: number | null;
   /** theme_id → public URL for model×theme collection avatar. */
   theme_avatars?: Record<string, string>;
+  /** theme_id → this girl's movie sticker mp4. */
+  theme_movie_stickers?: Record<string, string>;
+  /** theme_id → still grabbed from that girl's movie sticker. */
+  theme_movie_sticker_posters?: Record<string, string>;
   /** Invite-landing demo: scratch this model's card when the invitee has none. */
   defaultModal?: boolean;
   defaultModalCardId?: string | null;
@@ -385,6 +389,43 @@ export async function deleteModelThemeAvatar(
     `/api/models/${encodeURIComponent(modelId)}/themes/${encodeURIComponent(themeId)}/avatar`,
     { method: "DELETE" },
   );
+}
+
+async function uploadModelThemeFile(
+  modelId: string,
+  themeId: string,
+  path: string,
+  file: File,
+): Promise<ModelInfo> {
+  const form = new FormData();
+  form.append("file", file);
+  const response = await operatorFetch(
+    `/api/models/${encodeURIComponent(modelId)}/themes/${encodeURIComponent(themeId)}/${path}`,
+    { method: "POST", body: form },
+  );
+  if (!response.ok) {
+    const text = await response.text();
+    throw new Error(text || response.statusText);
+  }
+  return response.json() as Promise<ModelInfo>;
+}
+
+/** Uploads this girl's movie sticker. A new clip clears her previous poster frame. */
+export async function uploadModelThemeMovieSticker(
+  modelId: string,
+  themeId: string,
+  file: File,
+): Promise<ModelInfo> {
+  return uploadModelThemeFile(modelId, themeId, "movie-sticker", file);
+}
+
+/** Uploads the still grabbed from this girl's movie sticker. */
+export async function uploadModelThemeMovieStickerPoster(
+  modelId: string,
+  themeId: string,
+  file: File,
+): Promise<ModelInfo> {
+  return uploadModelThemeFile(modelId, themeId, "movie-sticker-poster", file);
 }
 
 export async function uploadCardTrailer(cardId: string, file: File): Promise<{

@@ -108,6 +108,7 @@ from backend.models_store import (
     delete_model,
     delete_model_flag_svg,
     delete_model_theme_avatar,
+    delete_model_theme_movie_sticker,
     ensure_models_bootstrapped,
     get_model,
     list_models,
@@ -119,6 +120,8 @@ from backend.models_store import (
     upload_model_profile_dress,
     upload_model_swipe_poster,
     upload_model_theme_avatar,
+    upload_model_theme_movie_sticker,
+    upload_model_theme_movie_sticker_poster,
     upload_model_video,
 )
 from backend.services.season_invites import (
@@ -1762,6 +1765,40 @@ def remove_model_theme_avatar(
     db: Annotated[Session, Depends(get_session)],
 ) -> dict:
     model = delete_model_theme_avatar(db, MODELS_DIR, model_id, theme_id)
+    return model.dict()
+
+
+@app.post("/api/models/{model_id}/themes/{theme_id}/movie-sticker")
+async def post_model_theme_movie_sticker(
+    model_id: str,
+    theme_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+) -> dict:
+    model = await upload_model_theme_movie_sticker(db, MODELS_DIR, model_id, theme_id, file)
+    return model.dict()
+
+
+@app.post("/api/models/{model_id}/themes/{theme_id}/movie-sticker-poster")
+async def post_model_theme_movie_sticker_poster(
+    model_id: str,
+    theme_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+) -> dict:
+    model = await upload_model_theme_movie_sticker_poster(
+        db, MODELS_DIR, model_id, theme_id, file
+    )
+    return model.dict()
+
+
+@app.delete("/api/models/{model_id}/themes/{theme_id}/movie-sticker")
+def remove_model_theme_movie_sticker(
+    model_id: str,
+    theme_id: str,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    model = delete_model_theme_movie_sticker(db, MODELS_DIR, model_id, theme_id)
     return model.dict()
 
 

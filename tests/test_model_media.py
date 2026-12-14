@@ -16,10 +16,14 @@ from backend.models_store import (
     MAIN_PICTURE_MAX_PX,
     PROFILE_DRESS_2X_MAX_PX,
     PROFILE_DRESS_MAX_PX,
+    MOVIE_STICKER_POSTER_MAX_PX,
+    delete_model_theme_movie_sticker,
     upload_model_avatar,
     upload_model_poster,
     upload_model_profile_dress,
     upload_model_theme_avatar,
+    upload_model_theme_movie_sticker,
+    upload_model_theme_movie_sticker_poster,
 )
 
 
@@ -146,6 +150,78 @@ def test_theme_avatar_upload_is_resized_webp(db_session, model):
     assert _path(info.theme_avatars["police"]) == f"/models/{model_id}/themes/police/avatar.webp"
     with Image.open(models_dir / model_id / "themes" / "police" / "avatar.webp") as img:
         assert img.size == (AVATAR_MAX_PX, AVATAR_MAX_PX)
+
+
+def test_theme_movie_sticker_is_per_girl(db_session, model):
+    model_id, models_dir = model
+    theme_dir = models_dir / model_id / "themes" / "police"
+    theme_dir.mkdir(parents=True)
+    (theme_dir / "avatar.webp").write_bytes(b"avatar")
+
+    info = asyncio.run(
+        upload_model_theme_movie_sticker(
+            db_session,
+            models_dir,
+            model_id,
+            "police",
+            _upload(b"her-clip", "movie.mp4"),
+        )
+    )
+
+    assert _path(info.theme_movie_stickers["police"]) == (
+        f"/models/{model_id}/themes/police/movie-sticker.mp4"
+    )
+    assert info.theme_movie_sticker_posters == {}
+    assert (theme_dir / "avatar.webp").read_bytes() == b"avatar"
+    assert (theme_dir / "movie-sticker.mp4").read_bytes() == b"her-clip"
+
+    info = asyncio.run(
+        upload_model_theme_movie_sticker_poster(
+            db_session,
+            models_dir,
+            model_id,
+            "police",
+            _upload(_png(2000, 3000), "frame.png"),
+        )
+    )
+    assert _path(info.theme_movie_sticker_posters["police"]) == (
+        f"/models/{model_id}/themes/police/movie-sticker-poster.webp"
+    )
+    with Image.open(theme_dir / "movie-sticker-poster.webp") as image:
+        assert image.format == "WEBP"
+        assert max(image.size) == MOVIE_STICKER_POSTER_MAX_PX
+
+    info = asyncio.run(
+        upload_model_theme_movie_sticker(
+            db_session,
+            models_dir,
+            model_id,
+            "police",
+            _upload(b"replacement", "movie.mp4"),
+        )
+    )
+    assert (theme_dir / "movie-sticker.mp4").read_bytes() == b"replacement"
+    assert info.theme_movie_sticker_posters == {}
+    assert not (theme_dir / "movie-sticker-poster.webp").exists()
+    assert (theme_dir / "avatar.webp").read_bytes() == b"avatar"
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            upload_model_theme_movie_sticker(
+                db_session,
+                models_dir,
+                model_id,
+                "police",
+                _upload(_png(32, 32), "still.png"),
+            )
+        )
+    assert exc.value.status_code == 400
+    assert (theme_dir / "movie-sticker.mp4").read_bytes() == b"replacement"
+
+    info = delete_model_theme_movie_sticker(db_session, models_dir, model_id, "police")
+    assert info.theme_movie_stickers == {}
+    assert (theme_dir / "avatar.webp").read_bytes() == b"avatar"
+    assert not (theme_dir / "movie-sticker.mp4").exists()
 
 
 def test_video_paired_poster_keeps_original_bytes(db_session, model):
