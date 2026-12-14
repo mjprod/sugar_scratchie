@@ -311,17 +311,34 @@ def _theme_dirs(model_dir: Path) -> list[Path]:
     )
 
 
-def find_theme_avatars(model_dir: Path) -> dict[str, str]:
-    """Discover per-theme avatars under models/{id}/themes/{theme_id}/avatar.*."""
-    found: dict[str, str] = {}
+def find_theme_assets(
+    model_dir: Path,
+) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
+    """One pass over models/{id}/themes/* for avatar, movie clip, and poster URLs."""
+    avatars: dict[str, str] = {}
+    clips: dict[str, str] = {}
+    posters: dict[str, str] = {}
     for theme_dir in _theme_dirs(model_dir):
         theme_id = theme_dir.name
+        prefix = f"models/{model_dir.name}/themes/{theme_id}"
         avatar = _find_image(theme_dir, "avatar")
         if avatar is not None:
-            found[theme_id] = _versioned_url(
-                avatar, f"models/{model_dir.name}/themes/{theme_id}/{avatar.name}"
-            )
-    return found
+            avatars[theme_id] = _versioned_url(avatar, f"{prefix}/{avatar.name}")
+        for ext in MOVIE_STICKER_EXTENSIONS:
+            candidate = theme_dir / f"{MOVIE_STICKER_STEM}{ext}"
+            if candidate.is_file():
+                clips[theme_id] = _versioned_url(candidate, f"{prefix}/{candidate.name}")
+                break
+        poster = _find_image(theme_dir, MOVIE_STICKER_POSTER_STEM)
+        if poster is not None:
+            posters[theme_id] = _versioned_url(poster, f"{prefix}/{poster.name}")
+    return avatars, clips, posters
+
+
+def find_theme_avatars(model_dir: Path) -> dict[str, str]:
+    """Discover per-theme avatars under models/{id}/themes/{theme_id}/avatar.*."""
+    avatars, _clips, _posters = find_theme_assets(model_dir)
+    return avatars
 
 
 def resolve_model_theme_movie_sticker(
@@ -340,19 +357,7 @@ def resolve_model_theme_movie_sticker(
 
 def find_theme_movie_stickers(model_dir: Path) -> tuple[dict[str, str], dict[str, str]]:
     """theme_id → clip URL, theme_id → poster URL for this girl's movies."""
-    clips: dict[str, str] = {}
-    posters: dict[str, str] = {}
-    for theme_dir in _theme_dirs(model_dir):
-        theme_id = theme_dir.name
-        prefix = f"models/{model_dir.name}/themes/{theme_id}"
-        for ext in MOVIE_STICKER_EXTENSIONS:
-            candidate = theme_dir / f"{MOVIE_STICKER_STEM}{ext}"
-            if candidate.is_file():
-                clips[theme_id] = _versioned_url(candidate, f"{prefix}/{candidate.name}")
-                break
-        poster = _find_image(theme_dir, MOVIE_STICKER_POSTER_STEM)
-        if poster is not None:
-            posters[theme_id] = _versioned_url(poster, f"{prefix}/{poster.name}")
+    _avatars, clips, posters = find_theme_assets(model_dir)
     return clips, posters
 
 
@@ -440,9 +445,10 @@ def _row_to_info(row: Creator, models_dir: Path) -> ModelInfo:
     model_dir = models_dir / row.id
     videos = find_model_videos(model_dir) if model_dir.is_dir() else {}
     posters = find_model_posters(model_dir) if model_dir.is_dir() else {}
-    movie_clips, movie_posters = (
-        find_theme_movie_stickers(model_dir) if model_dir.is_dir() else ({}, {})
-    )
+    if model_dir.is_dir():
+        theme_avatars, movie_clips, movie_posters = find_theme_assets(model_dir)
+    else:
+        theme_avatars, movie_clips, movie_posters = {}, {}, {}
     return ModelInfo(
         id=row.id,
         label=row.label,
@@ -475,7 +481,7 @@ def _row_to_info(row: Creator, models_dir: Path) -> ModelInfo:
         mainPictureUrl=posters.get("mainPictureUrl"),
         profileDressUrl=posters.get("profileDressUrl"),
         profileDress2xUrl=posters.get("profileDress2xUrl"),
-        theme_avatars=find_theme_avatars(model_dir) if model_dir.is_dir() else {},
+        theme_avatars=theme_avatars,
         theme_movie_stickers=movie_clips,
         theme_movie_sticker_posters=movie_posters,
         tags=_normalize_tags(row.tags),
