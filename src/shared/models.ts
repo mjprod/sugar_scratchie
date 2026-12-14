@@ -428,6 +428,17 @@ export async function uploadModelThemeMovieStickerPoster(
   return uploadModelThemeFile(modelId, themeId, "movie-sticker-poster", file);
 }
 
+/** Removes this girl's movie sticker clip and poster for one theme. */
+export async function deleteModelThemeMovieSticker(
+  modelId: string,
+  themeId: string,
+): Promise<ModelInfo> {
+  return api<ModelInfo>(
+    `/api/models/${encodeURIComponent(modelId)}/themes/${encodeURIComponent(themeId)}/movie-sticker`,
+    { method: "DELETE" },
+  );
+}
+
 export async function uploadCardTrailer(cardId: string, file: File): Promise<{
   id: string;
   trailer?: string | null;

@@ -4447,6 +4447,33 @@ dd {
   );
 }
 
+.models-theme-sticker-wrap {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.models-theme-sticker-remove {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 1px solid var(--gray-6);
+  border-radius: 999px;
+  background: var(--gray-1);
+  color: var(--gray-11);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.models-theme-sticker-remove:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
 .models-theme-sticker {
   appearance: none;
   display: block;
