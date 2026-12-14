@@ -4049,12 +4049,20 @@ function ModelDetail({
                 const girlMovieStickerPoster = themeId
                   ? model.theme_movie_sticker_posters?.[themeId]
                   : undefined;
+                const inheritedMovieStickerPoster = themeRecord?.movie_sticker_poster;
+                const movieStickerSavedPoster = girlMovieStickerPoster
+                  ? girlMovieStickerPoster
+                  : girlMovieStickerClip
+                    ? undefined
+                    : inheritedMovieStickerPoster;
                 const movieStickerSrc = themeId
                   ? stickerPreviewSrc(
                       movieStickerPreview[movieStickerPreviewKey(model.id, themeId)],
-                      model.theme_movie_sticker_posters?.[themeId],
+                      movieStickerSavedPoster,
                     )
                   : "";
+                const movieStickerMissingPoster =
+                  Boolean(girlMovieStickerClip) && !girlMovieStickerPoster && !movieStickerSrc;
                 const themeMovieStickerSrc = themeId
                   ? stickerPreviewSrc(
                       themeMovieStickerPreview[themeId],
@@ -4097,6 +4105,13 @@ function ModelDetail({
                             <ThemeStickerSlot
                               busy={busy}
                               label="girl movie sticker"
+                              hint={
+                                movieStickerMissingPoster
+                                  ? "Clip saved; poster missing"
+                                  : !girlMovieStickerClip && inheritedMovieStickerPoster
+                                    ? "Theme default"
+                                    : undefined
+                              }
                               src={movieStickerSrc}
                               onUpload={() => onMovieStickerClick(themeId)}
                               onRemove={
@@ -4378,18 +4393,24 @@ function stickerPreviewSrc(preview: string | undefined, saved: string | null | u
 function ThemeStickerSlot({
   busy,
   label,
+  hint,
   src,
   onUpload,
   onRemove,
 }: {
   busy: boolean;
   label: string;
+  hint?: string;
   src: string;
   onUpload: () => void;
   onRemove?: () => void;
 }) {
   const filled = Boolean(src);
-  const title = filled ? `Replace ${label}` : `Upload ${label}`;
+  const title = hint
+    ? `${hint}. ${filled ? `Replace ${label}` : `Upload ${label}`}`
+    : filled
+      ? `Replace ${label}`
+      : `Upload ${label}`;
   return (
     <span className="models-theme-sticker-wrap">
       <button
