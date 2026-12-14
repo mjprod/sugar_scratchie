@@ -234,7 +234,11 @@ import {
   setThemeIntroSound,
   unbindThemeIntroVideo,
 } from "../shared/media";
-import { THEME_INTROS_ENABLED, fetchThemes } from "../shared/themes";
+import {
+  THEME_INTROS_ENABLED,
+  fetchThemes,
+  indexThemeHandStartMedia,
+} from "../shared/themes";
 import { StageCoinCount } from "../StageCoinCount";
 import { DiamondLottie } from "@/components/ui/DiamondLottie";
 import { formatBalance } from "@/lib/formatBalance";
@@ -1694,6 +1698,8 @@ export function ScratchPrototype({
   const [showIntroCountdown, setShowIntroCountdown] = useState(false);
   /** Theme intro clip for the current Play/Continue visit (game mode only). */
   const [introVideoUrl, setIntroVideoUrl] = useState("");
+  /** Poster for the hand-start movie sticker clip (`<video poster>`). */
+  const [introPosterUrl, setIntroPosterUrl] = useState("");
   /** Intro owns the decoder; game clips stay unloaded while this is true. */
   const [introActive, setIntroActive] = useState(false);
   /** Overlay still covers the stage (playing, holding last frame, or fading). */
@@ -1731,6 +1737,10 @@ export function ScratchPrototype({
   const [handStartCountdownPending, setHandStartCountdownPending] =
     useState(false);
   const themeIntroByKeyRef = useRef<Map<string, string>>(new Map());
+  const themeMovieStickerByKeyRef = useRef<Map<string, string>>(new Map());
+  const themeMovieStickerPosterByKeyRef = useRef<Map<string, string>>(
+    new Map(),
+  );
   /** Lab skipToPlay never fetches themes — ready immediately. */
   const [themeIntrosReady, setThemeIntrosReady] = useState(() => skipToPlay);
   /** True once we've decided whether to show a hand-start intro (or skipped it). */
@@ -2382,6 +2392,7 @@ export function ScratchPrototype({
     setIntroCover(false);
     introCoverRef.current = false;
     setIntroVideoUrl("");
+    setIntroPosterUrl("");
   }
 
   function isBodyScratchLocked() {
@@ -2510,6 +2521,7 @@ export function ScratchPrototype({
     setIntroActive(false);
     introActiveRef.current = false;
     setIntroVideoUrl("");
+    setIntroPosterUrl("");
 
     if (options?.immediate || reduceMotion || !captured) {
       finishIntroCover();
@@ -2562,14 +2574,23 @@ export function ScratchPrototype({
       return;
     }
 
-    const url =
+    const lookupKey = themeKey.toLowerCase();
+    let url =
       THEME_INTROS_ENABLED && themeKey
-        ? (themeIntroByKeyRef.current.get(themeKey.toLowerCase()) ?? "")
+        ? (themeIntroByKeyRef.current.get(lookupKey) ?? "")
         : "";
+    let poster = "";
+    if (!url && themeKey) {
+      url = themeMovieStickerByKeyRef.current.get(lookupKey) ?? "";
+      poster =
+        themeMovieStickerPosterByKeyRef.current.get(lookupKey) ?? "";
+    }
+    setIntroPosterUrl(poster);
     // Always park game clips until intro/countdown finish — playlist used to
     // start with gameVideosReady=true and immediately dissolve the cover.
     setGameVideosReady(false);
     if (!url) {
+      setIntroPosterUrl("");
       // No theme clip — still run 3-2-1 so product play gets a countdown.
       setIntroVideoUrl("");
       setIntroActive(false);
@@ -2748,6 +2769,8 @@ export function ScratchPrototype({
       handCountdownDoneRef.current = true;
       setHandStartIntroResolved(true);
       themeIntroByKeyRef.current = new Map();
+      themeMovieStickerByKeyRef.current = new Map();
+      themeMovieStickerPosterByKeyRef.current = new Map();
       setThemeIntrosReady(true);
       return;
     }
@@ -2756,6 +2779,8 @@ export function ScratchPrototype({
     if (!gameMode && !activeModelId) {
       setThemeIntrosReady(false);
       themeIntroByKeyRef.current = new Map();
+      themeMovieStickerByKeyRef.current = new Map();
+      themeMovieStickerPosterByKeyRef.current = new Map();
       handStartIntroDoneRef.current = false;
       handCountdownDoneRef.current = false;
       setHandStartIntroResolved(true);
@@ -2765,29 +2790,23 @@ export function ScratchPrototype({
     handCountdownDoneRef.current = false;
     setHandStartIntroResolved(false);
     setHandStartResetEpoch((n) => n + 1);
-    if (!THEME_INTROS_ENABLED) {
-      themeIntroByKeyRef.current = new Map();
-      setThemeIntrosReady(true);
-      return;
-    }
     setThemeIntrosReady(false);
     let cancelled = false;
-    void fetchThemes()
+    const modelScope = activeModelId?.trim() || null;
+    void fetchThemes(modelScope)
       .then((themes) => {
         if (cancelled) return;
-        const map = new Map<string, string>();
-        for (const theme of themes) {
-          const url = theme.intro?.trim() || "";
-          if (!url) continue;
-          map.set(theme.id.toLowerCase(), url);
-          map.set(theme.label.toLowerCase(), url);
-        }
-        themeIntroByKeyRef.current = map;
+        const indexed = indexThemeHandStartMedia(themes);
+        themeIntroByKeyRef.current = indexed.intros;
+        themeMovieStickerByKeyRef.current = indexed.movieStickers;
+        themeMovieStickerPosterByKeyRef.current = indexed.movieStickerPosters;
         setThemeIntrosReady(true);
       })
       .catch(() => {
         if (cancelled) return;
         themeIntroByKeyRef.current = new Map();
+        themeMovieStickerByKeyRef.current = new Map();
+        themeMovieStickerPosterByKeyRef.current = new Map();
         setThemeIntrosReady(true);
       });
     return () => {
@@ -4357,7 +4376,10 @@ export function ScratchPrototype({
     (!introCover || introLeaving) &&
     !handStartCountdownPending &&
     (!gameMode || gameVideosReady);
-  const bgmSrc = useScratchBgmSrc(card ? themeKeyForCard(card) : "");
+  const bgmSrc = useScratchBgmSrc(
+    card ? themeKeyForCard(card) : "",
+    activeModelId,
+  );
   useMotionScratchBgm({
     warm:
       useBodySymbols &&
@@ -5929,6 +5951,7 @@ export function ScratchPrototype({
                     autoPlay
                     playsInline
                     preload="auto"
+                    poster={introPosterUrl || undefined}
                     src={introVideoUrl}
                     onEnded={() => dismissThemeIntro()}
                     onError={() => dismissThemeIntro({ immediate: true })}

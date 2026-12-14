@@ -108,6 +108,7 @@ from backend.models_store import (
     delete_model,
     delete_model_flag_svg,
     delete_model_theme_avatar,
+    delete_model_theme_movie_sticker,
     ensure_models_bootstrapped,
     get_model,
     list_models,
@@ -119,6 +120,8 @@ from backend.models_store import (
     upload_model_profile_dress,
     upload_model_swipe_poster,
     upload_model_theme_avatar,
+    upload_model_theme_movie_sticker,
+    upload_model_theme_movie_sticker_poster,
     upload_model_video,
 )
 from backend.services.season_invites import (
@@ -1765,6 +1768,42 @@ def remove_model_theme_avatar(
     return model.dict()
 
 
+@app.post("/api/models/{model_id}/themes/{theme_id}/movie-sticker")
+async def post_model_theme_movie_sticker(
+    model_id: str,
+    theme_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+) -> dict:
+    model = await upload_model_theme_movie_sticker(
+        db, MODELS_DIR, THEMES_DIR, model_id, theme_id, file
+    )
+    return model.dict()
+
+
+@app.post("/api/models/{model_id}/themes/{theme_id}/movie-sticker-poster")
+async def post_model_theme_movie_sticker_poster(
+    model_id: str,
+    theme_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+) -> dict:
+    model = await upload_model_theme_movie_sticker_poster(
+        db, MODELS_DIR, THEMES_DIR, model_id, theme_id, file
+    )
+    return model.dict()
+
+
+@app.delete("/api/models/{model_id}/themes/{theme_id}/movie-sticker")
+def remove_model_theme_movie_sticker(
+    model_id: str,
+    theme_id: str,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    model = delete_model_theme_movie_sticker(db, MODELS_DIR, THEMES_DIR, model_id, theme_id)
+    return model.dict()
+
+
 @app.get("/api/collection")
 def get_collection(
     request: Request,
@@ -2108,10 +2147,37 @@ def delete_gallery_dress(theme_id: str, image_id: str) -> dict:
 
 
 @app.get("/api/themes")
-def get_themes(db: Annotated[Session, Depends(get_session)]) -> dict:
+def get_themes(
+    db: Annotated[Session, Depends(get_session)],
+    model: str = "",
+) -> dict:
+    from backend.models_store import get_model, resolve_model_theme_movie_sticker
+
     themes = list_themes(db, THEMES_DIR, lotties_dir=LOTTIES_DIR)
+    model_info = None
+    filter_id = model.strip()
+    if filter_id:
+        try:
+            model_info = get_model(db, MODELS_DIR, filter_id)
+        except HTTPException:
+            model_info = None
+
+    theme_payload: list[dict] = []
+    for theme in themes:
+        payload = theme.dict()
+        if model_info is not None:
+            clip, poster = resolve_model_theme_movie_sticker(
+                model_info,
+                theme.id,
+                theme_movie_sticker=theme.movie_sticker,
+                theme_movie_sticker_poster=theme.movie_sticker_poster,
+            )
+            payload["movie_sticker"] = clip
+            payload["movie_sticker_poster"] = poster
+        theme_payload.append(payload)
+
     return {
-        "themes": [theme.dict() for theme in themes],
+        "themes": theme_payload,
         "default_bgm": find_default_bgm(PUBLIC),
     }
 

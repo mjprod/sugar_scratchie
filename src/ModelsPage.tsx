@@ -73,6 +73,9 @@ import {
   cardStatusOf,
   influencerStatusOf,
   setPhotoScratchSlotStatus,
+  deleteModelThemeMovieSticker,
+  uploadModelThemeMovieSticker,
+  uploadModelThemeMovieStickerPoster,
   type CardPricing,
   type CardStatus,
   type InfluencerStatus,
@@ -658,6 +661,7 @@ export function ModelsPage() {
   const trailerInputRef = useRef<HTMLInputElement>(null);
   const themePosterInputRef = useRef<HTMLInputElement>(null);
   const movieStickerInputRef = useRef<HTMLInputElement>(null);
+  const themeMovieStickerInputRef = useRef<HTMLInputElement>(null);
   const photoStickerInputRef = useRef<HTMLInputElement>(null);
   const flagInputRef = useRef<HTMLInputElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
@@ -675,10 +679,17 @@ export function ModelsPage() {
   const [trailerPosterTargetId, setTrailerPosterTargetId] = useState("");
   const [motionPosterTargetId, setMotionPosterTargetId] = useState("");
   const [themePosterTargetId, setThemePosterTargetId] = useState("");
-  const [movieStickerTargetId, setMovieStickerTargetId] = useState("");
+  const [movieStickerTarget, setMovieStickerTarget] = useState<{
+    modelId: string;
+    themeId: string;
+  } | null>(null);
   const [photoStickerTargetId, setPhotoStickerTargetId] = useState("");
   const [themePosterPreview, setThemePosterPreview] = useState<Record<string, string>>({});
   const [movieStickerPreview, setMovieStickerPreview] = useState<Record<string, string>>({});
+  const [themeMovieStickerPreview, setThemeMovieStickerPreview] = useState<Record<string, string>>(
+    {},
+  );
+  const [themeMovieStickerTargetId, setThemeMovieStickerTargetId] = useState("");
   const [photoStickerPreview, setPhotoStickerPreview] = useState<Record<string, string>>({});
   const [flagTargetId, setFlagTargetId] = useState("");
   const [videoTarget, setVideoTarget] = useState<{
@@ -1324,20 +1335,96 @@ export function ModelsPage() {
     }
   }
 
-  async function handleMovieStickerUpload(themeId: string, file: File) {
+  async function handleThemeMovieStickerUpload(themeId: string, file: File) {
     setBusy(true);
     setError("");
     const poster = await captureVideoFirstFrame(file).catch(() => null);
-    if (poster) setMovieStickerPreview((current) => ({ ...current, [themeId]: poster }));
+    if (poster) setThemeMovieStickerPreview((current) => ({ ...current, [themeId]: poster }));
     try {
       try {
         await uploadThemeMovieSticker(themeId, file);
       } catch (caught) {
         if (poster) {
-          setMovieStickerPreview((current) => {
+          setThemeMovieStickerPreview((current) => {
             if (current[themeId] !== poster) return current;
             const next = { ...current };
             delete next[themeId];
+            return next;
+          });
+        }
+        setError(caught instanceof Error ? caught.message : String(caught));
+        return;
+      }
+
+      await refresh().catch(() => undefined);
+      if (!poster) {
+        setError("Theme movie sticker saved, but a poster frame could not be generated.");
+        return;
+      }
+
+      try {
+        await uploadThemeMovieStickerPoster(
+          themeId,
+          dataUrlToFile(poster, "movie-sticker-poster.webp"),
+        );
+        await refresh();
+      } catch (caught) {
+        const detail = caught instanceof Error ? caught.message : String(caught);
+        setError(`Theme movie sticker saved, but the poster was not stored. ${detail}`);
+        setThemeMovieStickerPreview((current) => {
+          if (current[themeId] !== poster) return current;
+          const next = { ...current };
+          delete next[themeId];
+          return next;
+        });
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleMovieStickerDelete(modelId: string, themeId: string) {
+    if (
+      !window.confirm(
+        "Remove this girl's movie sticker for this theme? Players will fall back to the theme default.",
+      )
+    ) {
+      return;
+    }
+    const previewKey = movieStickerPreviewKey(modelId, themeId);
+    setBusy(true);
+    setError("");
+    try {
+      await deleteModelThemeMovieSticker(modelId, themeId);
+      setMovieStickerPreview((current) => {
+        if (!current[previewKey]) return current;
+        const next = { ...current };
+        delete next[previewKey];
+        return next;
+      });
+      await refresh();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleMovieStickerUpload(modelId: string, themeId: string, file: File) {
+    const previewKey = movieStickerPreviewKey(modelId, themeId);
+    setBusy(true);
+    setError("");
+    const poster = await captureVideoFirstFrame(file).catch(() => null);
+    if (poster) setMovieStickerPreview((current) => ({ ...current, [previewKey]: poster }));
+    try {
+      try {
+        await uploadModelThemeMovieSticker(modelId, themeId, file);
+      } catch (caught) {
+        if (poster) {
+          setMovieStickerPreview((current) => {
+            if (current[previewKey] !== poster) return current;
+            const next = { ...current };
+            delete next[previewKey];
             return next;
           });
         }
@@ -1354,7 +1441,8 @@ export function ModelsPage() {
       }
 
       try {
-        await uploadThemeMovieStickerPoster(
+        await uploadModelThemeMovieStickerPoster(
+          modelId,
           themeId,
           dataUrlToFile(poster, "movie-sticker-poster.webp"),
         );
@@ -1362,6 +1450,14 @@ export function ModelsPage() {
       } catch (caught) {
         const detail = caught instanceof Error ? caught.message : String(caught);
         setError(`Movie sticker saved, but the poster was not stored. ${detail}`);
+        if (poster) {
+          setMovieStickerPreview((current) => {
+            if (current[previewKey] !== poster) return current;
+            const next = { ...current };
+            delete next[previewKey];
+            return next;
+          });
+        }
       }
     } finally {
       setBusy(false);
@@ -1672,8 +1768,15 @@ export function ModelsPage() {
                 themePosterInputRef.current?.click();
               }}
               onMovieStickerClick={(themeId) => {
-                setMovieStickerTargetId(themeId);
+                setMovieStickerTarget({ modelId: selectedModel.id, themeId });
                 movieStickerInputRef.current?.click();
+              }}
+              onThemeMovieStickerClick={(themeId) => {
+                setThemeMovieStickerTargetId(themeId);
+                themeMovieStickerInputRef.current?.click();
+              }}
+              onMovieStickerDelete={(modelId, themeId) => {
+                void handleMovieStickerDelete(modelId, themeId);
               }}
               onPhotoStickerClick={(themeId) => {
                 setPhotoStickerTargetId(themeId);
@@ -1681,6 +1784,7 @@ export function ModelsPage() {
               }}
               themePosterPreview={themePosterPreview}
               movieStickerPreview={movieStickerPreview}
+              themeMovieStickerPreview={themeMovieStickerPreview}
               photoStickerPreview={photoStickerPreview}
               onFlagClick={() => {
                 setFlagTargetId(selectedModel.id);
@@ -2280,6 +2384,19 @@ export function ModelsPage() {
         }}
       />
       <input
+        ref={themeMovieStickerInputRef}
+        accept="video/mp4,.mp4"
+        hidden
+        type="file"
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = "";
+          if (file && themeMovieStickerTargetId) {
+            void handleThemeMovieStickerUpload(themeMovieStickerTargetId, file);
+          }
+        }}
+      />
+      <input
         ref={movieStickerInputRef}
         accept="video/mp4,.mp4"
         hidden
@@ -2287,8 +2404,12 @@ export function ModelsPage() {
         onChange={(event) => {
           const file = event.currentTarget.files?.[0];
           event.currentTarget.value = "";
-          if (file && movieStickerTargetId) {
-            void handleMovieStickerUpload(movieStickerTargetId, file);
+          if (file && movieStickerTarget) {
+            void handleMovieStickerUpload(
+              movieStickerTarget.modelId,
+              movieStickerTarget.themeId,
+              file,
+            );
           }
         }}
       />
@@ -3192,6 +3313,7 @@ function ModelDetail({
   themeCatalog,
   themePosterPreview,
   movieStickerPreview,
+  themeMovieStickerPreview,
   photoStickerPreview,
   videoPosters,
   onAssignCard,
@@ -3204,6 +3326,8 @@ function ModelDetail({
   onGenerateMotionPoster,
   onThemePosterClick,
   onMovieStickerClick,
+  onThemeMovieStickerClick,
+  onMovieStickerDelete,
   onPhotoStickerClick,
   onCancelCreateCard,
   onCancelRename,
@@ -3268,6 +3392,7 @@ function ModelDetail({
   themeCatalog: ThemeInfo[];
   themePosterPreview: Record<string, string>;
   movieStickerPreview: Record<string, string>;
+  themeMovieStickerPreview: Record<string, string>;
   photoStickerPreview: Record<string, string>;
   videoPosters: Record<string, string>;
   onAssignCard: (cardId: string, modelId: string) => void;
@@ -3280,6 +3405,8 @@ function ModelDetail({
   onGenerateMotionPoster: (cardId: string, motionUrl: string) => void;
   onThemePosterClick: (themeId: string) => void;
   onMovieStickerClick: (themeId: string) => void;
+  onThemeMovieStickerClick: (themeId: string) => void;
+  onMovieStickerDelete: (modelId: string, themeId: string) => void;
   onPhotoStickerClick: (themeId: string) => void;
   onCancelCreateCard: () => void;
   onCancelRename: () => void;
@@ -3916,9 +4043,32 @@ function ModelDetail({
                 const themePosterUrl = themeId
                   ? themePosterPreview[themeId] || savedPoster
                   : "";
+                const girlMovieStickerClip = themeId
+                  ? model.theme_movie_stickers?.[themeId]
+                  : undefined;
+                const girlMovieStickerPoster = themeId
+                  ? model.theme_movie_sticker_posters?.[themeId]
+                  : undefined;
+                const inheritedMovieStickerClip = themeRecord?.movie_sticker;
+                const inheritedMovieStickerPoster = themeRecord?.movie_sticker_poster;
+                const inheritedMovieSticker =
+                  inheritedMovieStickerClip || inheritedMovieStickerPoster;
+                const movieStickerSavedPoster = girlMovieStickerPoster
+                  ? girlMovieStickerPoster
+                  : girlMovieStickerClip
+                    ? undefined
+                    : inheritedMovieStickerPoster;
                 const movieStickerSrc = themeId
                   ? stickerPreviewSrc(
-                      movieStickerPreview[themeId],
+                      movieStickerPreview[movieStickerPreviewKey(model.id, themeId)],
+                      movieStickerSavedPoster,
+                    )
+                  : "";
+                const movieStickerMissingPoster =
+                  Boolean(girlMovieStickerClip) && !girlMovieStickerPoster && !movieStickerSrc;
+                const themeMovieStickerSrc = themeId
+                  ? stickerPreviewSrc(
+                      themeMovieStickerPreview[themeId],
                       themeRecord?.movie_sticker_poster,
                     )
                   : "";
@@ -3957,9 +4107,31 @@ function ModelDetail({
                           {themeId ? (
                             <ThemeStickerSlot
                               busy={busy}
-                              label="movie sticker"
+                              label="girl movie sticker"
+                              hint={
+                                movieStickerMissingPoster
+                                  ? "Clip saved; poster missing"
+                                  : !girlMovieStickerClip &&
+                                      !girlMovieStickerPoster &&
+                                      inheritedMovieSticker
+                                    ? "Theme default"
+                                    : undefined
+                              }
                               src={movieStickerSrc}
                               onUpload={() => onMovieStickerClick(themeId)}
+                              onRemove={
+                                girlMovieStickerClip || girlMovieStickerPoster
+                                  ? () => onMovieStickerDelete(model.id, themeId)
+                                  : undefined
+                              }
+                            />
+                          ) : null}
+                          {themeId ? (
+                            <ThemeStickerSlot
+                              busy={busy}
+                              label="theme movie sticker"
+                              src={themeMovieStickerSrc}
+                              onUpload={() => onThemeMovieStickerClick(themeId)}
                             />
                           ) : null}
                           {themeId ? (
@@ -4212,6 +4384,10 @@ function StaticMotionThumb({ card }: { card: CardInfo }) {
   );
 }
 
+function movieStickerPreviewKey(modelId: string, themeId: string): string {
+  return `${modelId}:${themeId}`;
+}
+
 function stickerPreviewSrc(preview: string | undefined, saved: string | null | undefined): string {
   const raw = preview || saved?.trim() || "";
   if (!raw) return "";
@@ -4222,32 +4398,55 @@ function stickerPreviewSrc(preview: string | undefined, saved: string | null | u
 function ThemeStickerSlot({
   busy,
   label,
+  hint,
   src,
   onUpload,
+  onRemove,
 }: {
   busy: boolean;
   label: string;
+  hint?: string;
   src: string;
   onUpload: () => void;
+  onRemove?: () => void;
 }) {
   const filled = Boolean(src);
+  const title = hint
+    ? `${hint}. ${filled ? `Replace ${label}` : `Upload ${label}`}`
+    : filled
+      ? `Replace ${label}`
+      : `Upload ${label}`;
   return (
-    <button
-      type="button"
-      className={filled ? "models-theme-sticker is-filled" : "models-theme-sticker"}
-      disabled={busy}
-      aria-label={filled ? `Replace ${label}` : `Upload ${label}`}
-      title={filled ? `Replace ${label}` : `Upload ${label}`}
-      onClick={onUpload}
-    >
-      {filled ? (
-        <img alt="" src={src} />
-      ) : (
-        <span className="models-theme-sticker-empty">
-          <Upload size={12} strokeWidth={2} />
-        </span>
-      )}
-    </button>
+    <span className="models-theme-sticker-wrap">
+      <button
+        type="button"
+        className={filled ? "models-theme-sticker is-filled" : "models-theme-sticker"}
+        disabled={busy}
+        aria-label={filled ? `Replace ${label}` : `Upload ${label}`}
+        title={title}
+        onClick={onUpload}
+      >
+        {filled ? (
+          <img alt="" src={src} />
+        ) : (
+          <span className="models-theme-sticker-empty">
+            <Upload size={12} strokeWidth={2} />
+          </span>
+        )}
+      </button>
+      {onRemove ? (
+        <button
+          type="button"
+          className="models-theme-sticker-remove"
+          disabled={busy}
+          aria-label={`Remove ${label}`}
+          title={`Remove ${label}`}
+          onClick={onRemove}
+        >
+          ×
+        </button>
+      ) : null}
+    </span>
   );
 }
 

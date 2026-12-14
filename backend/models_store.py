@@ -71,6 +71,14 @@ POSTER_MAX_PX: dict[str, int] = {
 # Still image paired with swipe motion video (discovery/admin poster).
 SWIPE_POSTER_STEM = "swipe-poster"
 
+# Per girl × theme movie sticker. The theme clip is only a fallback.
+MOVIE_STICKER_STEM = "movie-sticker"
+MOVIE_STICKER_POSTER_STEM = "movie-sticker-poster"
+MOVIE_STICKER_EXTENSIONS = {".mp4"}
+MOVIE_STICKER_POSTER_MAX_PX = 1024
+MOVIE_STICKER_MAX_BYTES = 50 * 1024 * 1024
+_MOVIE_STICKER_READ_CHUNK = 1024 * 1024
+
 INFLUENCER_META_KEYS = (
     "influencerName",
     "influencerCity",
@@ -156,6 +164,9 @@ class ModelInfo(BaseModel):
     profileDress2xUrl: str | None = None
     # theme_id → public URL for model×theme collection avatar.
     theme_avatars: dict[str, str] = Field(default_factory=dict)
+    # theme_id → this girl's movie sticker clip and its first-frame still.
+    theme_movie_stickers: dict[str, str] = Field(default_factory=dict)
+    theme_movie_sticker_posters: dict[str, str] = Field(default_factory=dict)
     tags: list[str] = Field(default_factory=list)
     # Invite-landing demo flag + which of this model's cards the scratch plays.
     defaultModal: bool = False
@@ -289,22 +300,77 @@ def find_avatar(model_dir: Path) -> str | None:
     return _versioned_url(found, f"models/{model_dir.name}/{found.name}")
 
 
-def find_theme_avatars(model_dir: Path) -> dict[str, str]:
-    """Discover per-theme avatars under models/{id}/themes/{theme_id}/avatar.*."""
+def _theme_dirs(model_dir: Path) -> list[Path]:
     themes_root = model_dir / "themes"
     if not themes_root.is_dir():
-        return {}
-    found: dict[str, str] = {}
-    for theme_dir in sorted(path for path in themes_root.iterdir() if path.is_dir()):
+        return []
+    return sorted(
+        path
+        for path in themes_root.iterdir()
+        if path.is_dir() and MODEL_ID_PATTERN.match(path.name)
+    )
+
+
+def find_theme_assets(
+    model_dir: Path,
+) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
+    """One pass over models/{id}/themes/* for avatar, movie clip, and poster URLs."""
+    avatars: dict[str, str] = {}
+    clips: dict[str, str] = {}
+    posters: dict[str, str] = {}
+    for theme_dir in _theme_dirs(model_dir):
         theme_id = theme_dir.name
-        if not MODEL_ID_PATTERN.match(theme_id):
-            continue
+        prefix = f"models/{model_dir.name}/themes/{theme_id}"
         avatar = _find_image(theme_dir, "avatar")
         if avatar is not None:
-            found[theme_id] = _versioned_url(
-                avatar, f"models/{model_dir.name}/themes/{theme_id}/{avatar.name}"
-            )
-    return found
+            avatars[theme_id] = _versioned_url(avatar, f"{prefix}/{avatar.name}")
+        for ext in MOVIE_STICKER_EXTENSIONS:
+            candidate = theme_dir / f"{MOVIE_STICKER_STEM}{ext}"
+            if candidate.is_file():
+                clips[theme_id] = _versioned_url(candidate, f"{prefix}/{candidate.name}")
+                break
+        poster = _find_image(theme_dir, MOVIE_STICKER_POSTER_STEM)
+        if poster is not None:
+            posters[theme_id] = _versioned_url(poster, f"{prefix}/{poster.name}")
+    return avatars, clips, posters
+
+
+def find_theme_avatars(model_dir: Path) -> dict[str, str]:
+    """Discover per-theme avatars under models/{id}/themes/{theme_id}/avatar.*."""
+    avatars, _clips, _posters = find_theme_assets(model_dir)
+    return avatars
+
+
+def resolve_model_theme_movie_sticker(
+    model: ModelInfo,
+    theme_id: str,
+    *,
+    theme_movie_sticker: str | None,
+    theme_movie_sticker_poster: str | None,
+) -> tuple[str | None, str | None]:
+    """Player-facing clip: this girl's upload wins; otherwise the theme default."""
+    girl_clip = model.theme_movie_stickers.get(theme_id)
+    if girl_clip:
+        return girl_clip, model.theme_movie_sticker_posters.get(theme_id)
+    return theme_movie_sticker, theme_movie_sticker_poster
+
+
+def find_theme_movie_stickers(model_dir: Path) -> tuple[dict[str, str], dict[str, str]]:
+    """theme_id → clip URL, theme_id → poster URL for this girl's movies."""
+    _avatars, clips, posters = find_theme_assets(model_dir)
+    return clips, posters
+
+
+def _unlink_stem(directory: Path, stem: str, extensions: set[str]) -> bool:
+    if not directory.is_dir():
+        return False
+    removed = False
+    for ext in extensions:
+        path = directory / f"{stem}{ext}"
+        if path.is_file():
+            path.unlink()
+            removed = True
+    return removed
 
 
 def find_flag_svg(model_dir: Path) -> str | None:
@@ -379,6 +445,10 @@ def _row_to_info(row: Creator, models_dir: Path) -> ModelInfo:
     model_dir = models_dir / row.id
     videos = find_model_videos(model_dir) if model_dir.is_dir() else {}
     posters = find_model_posters(model_dir) if model_dir.is_dir() else {}
+    if model_dir.is_dir():
+        theme_avatars, movie_clips, movie_posters = find_theme_assets(model_dir)
+    else:
+        theme_avatars, movie_clips, movie_posters = {}, {}, {}
     return ModelInfo(
         id=row.id,
         label=row.label,
@@ -411,7 +481,9 @@ def _row_to_info(row: Creator, models_dir: Path) -> ModelInfo:
         mainPictureUrl=posters.get("mainPictureUrl"),
         profileDressUrl=posters.get("profileDressUrl"),
         profileDress2xUrl=posters.get("profileDress2xUrl"),
-        theme_avatars=find_theme_avatars(model_dir) if model_dir.is_dir() else {},
+        theme_avatars=theme_avatars,
+        theme_movie_stickers=movie_clips,
+        theme_movie_sticker_posters=movie_posters,
         tags=_normalize_tags(row.tags),
         defaultModal=bool(row.default_modal),
         defaultModalCardId=row.default_modal_card_id,
@@ -1029,6 +1101,158 @@ async def upload_model_theme_avatar(
         AVATAR_MAX_PX,
         backup=image_backup_dir(models_dir, row.id, "themes", slug) / f"avatar{ext}",
     )
+    return _row_to_info(row, models_dir)
+
+
+def _model_theme_dir(models_dir: Path, row: Creator, theme_id: str) -> tuple[Path, str]:
+    slug = safe_model_id(theme_id)
+    return models_dir / row.id / "themes" / slug, slug
+
+
+def _require_catalog_theme(db: Session, themes_dir: Path, theme_id: str):
+    from backend.themes_store import get_theme
+
+    return get_theme(db, themes_dir, theme_id)
+
+
+def _drop_empty_theme_dir(theme_dir: Path) -> None:
+    if theme_dir.is_dir() and not any(theme_dir.iterdir()):
+        theme_dir.rmdir()
+
+
+def _looks_like_mp4(data: bytes) -> bool:
+    return len(data) >= 12 and data[4:8] == b"ftyp"
+
+
+async def _read_movie_sticker_upload(upload: UploadFile) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await upload.read(_MOVIE_STICKER_READ_CHUNK)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > MOVIE_STICKER_MAX_BYTES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Movie sticker must be at most {MOVIE_STICKER_MAX_BYTES // (1024 * 1024)} MB",
+            )
+        chunks.append(chunk)
+    data = b"".join(chunks)
+    if not data:
+        raise HTTPException(status_code=400, detail="Uploaded movie sticker is empty")
+    if not _looks_like_mp4(data):
+        raise HTTPException(status_code=400, detail="Movie sticker must be a valid MP4")
+    return data
+
+
+def _write_movie_sticker_atomically(theme_dir: Path, ext: str, data: bytes) -> None:
+    theme_dir.mkdir(parents=True, exist_ok=True)
+    dest = theme_dir / f"{MOVIE_STICKER_STEM}{ext}"
+    tmp = theme_dir / f"{MOVIE_STICKER_STEM}{ext}.tmp"
+    tmp.write_bytes(data)
+    tmp.replace(dest)
+    for other_ext in MOVIE_STICKER_EXTENSIONS:
+        if other_ext == ext:
+            continue
+        stale = theme_dir / f"{MOVIE_STICKER_STEM}{other_ext}"
+        if stale.is_file():
+            stale.unlink()
+
+
+def _clear_movie_sticker_poster_backup(models_dir: Path, model_id: str, theme_slug: str) -> None:
+    backup_dir = image_backup_dir(models_dir, model_id, "themes", theme_slug)
+    if not backup_dir.is_dir():
+        return
+    for ext in AVATAR_EXTENSIONS:
+        path = backup_dir / f"{MOVIE_STICKER_POSTER_STEM}{ext}"
+        if path.is_file():
+            path.unlink()
+
+
+def _model_theme_movie_clip_path(theme_dir: Path) -> Path | None:
+    for ext in MOVIE_STICKER_EXTENSIONS:
+        candidate = theme_dir / f"{MOVIE_STICKER_STEM}{ext}"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+async def upload_model_theme_movie_sticker(
+    db: Session,
+    models_dir: Path,
+    themes_dir: Path,
+    model_id: str,
+    theme_id: str,
+    upload: UploadFile,
+) -> ModelInfo:
+    row = _require_creator(db, model_id)
+    theme = _require_catalog_theme(db, themes_dir, theme_id)
+    theme_dir, slug = _model_theme_dir(models_dir, row, theme.id)
+    original = Path(upload.filename or "").name
+    ext = Path(original).suffix.lower()
+    if ext not in MOVIE_STICKER_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Movie sticker must be an MP4")
+    data = await _read_movie_sticker_upload(upload)
+    _write_movie_sticker_atomically(theme_dir, ext, data)
+    # The poster is a frame of this clip. A replacement clip needs a new frame.
+    _unlink_stem(theme_dir, MOVIE_STICKER_POSTER_STEM, set(AVATAR_EXTENSIONS))
+    _clear_movie_sticker_poster_backup(models_dir, row.id, slug)
+    return _row_to_info(row, models_dir)
+
+
+async def upload_model_theme_movie_sticker_poster(
+    db: Session,
+    models_dir: Path,
+    themes_dir: Path,
+    model_id: str,
+    theme_id: str,
+    upload: UploadFile,
+) -> ModelInfo:
+    row = _require_creator(db, model_id)
+    theme = _require_catalog_theme(db, themes_dir, theme_id)
+    theme_dir, _slug = _model_theme_dir(models_dir, row, theme.id)
+    if _model_theme_movie_clip_path(theme_dir) is None:
+        raise HTTPException(
+            status_code=409,
+            detail="Upload the movie sticker clip before its poster frame",
+        )
+    original = Path(upload.filename or "").name
+    ext = Path(original).suffix.lower()
+    if ext not in AVATAR_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Movie sticker poster must be JPG, PNG, or WebP")
+    data = await upload.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="Uploaded movie sticker poster is empty")
+    write_optimized_still(
+        theme_dir,
+        MOVIE_STICKER_POSTER_STEM,
+        data,
+        MOVIE_STICKER_POSTER_MAX_PX,
+        backup=image_backup_dir(models_dir, row.id, "themes", theme_dir.name)
+        / f"{MOVIE_STICKER_POSTER_STEM}{ext}",
+    )
+    return _row_to_info(row, models_dir)
+
+
+def delete_model_theme_movie_sticker(
+    db: Session,
+    models_dir: Path,
+    themes_dir: Path,
+    model_id: str,
+    theme_id: str,
+) -> ModelInfo:
+    row = _require_creator(db, model_id)
+    theme = _require_catalog_theme(db, themes_dir, theme_id)
+    theme_dir, slug = _model_theme_dir(models_dir, row, theme.id)
+    removed_clip = _unlink_stem(theme_dir, MOVIE_STICKER_STEM, MOVIE_STICKER_EXTENSIONS)
+    removed_poster = _unlink_stem(theme_dir, MOVIE_STICKER_POSTER_STEM, set(AVATAR_EXTENSIONS))
+    if not (removed_clip or removed_poster):
+        raise HTTPException(
+            status_code=404,
+            detail=f"Movie sticker not found for model {row.id} / theme {slug}",
+        )
+    _drop_empty_theme_dir(theme_dir)
     return _row_to_info(row, models_dir)
 
 

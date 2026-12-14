@@ -51,12 +51,14 @@ function normalizeThemeMedia(theme: ThemeInfo): ThemeInfo {
 }
 
 /** Themes plus the game-wide default music URL (read-only, shared across callers). */
-export function fetchThemeCatalog(): Promise<ThemeCatalog> {
-  return cachedRequest('/api/themes', CATALOG_TTL_MS, async () => {
+export function fetchThemeCatalog(modelId?: string | null): Promise<ThemeCatalog> {
+  const trimmed = modelId?.trim() ?? ''
+  const path = trimmed
+    ? `/api/themes?model=${encodeURIComponent(trimmed)}`
+    : '/api/themes'
+  return cachedRequest(path, CATALOG_TTL_MS, async () => {
     try {
-      const data = await api<{ themes: ThemeInfo[]; default_bgm?: string | null }>(
-        '/api/themes',
-      )
+      const data = await api<{ themes: ThemeInfo[]; default_bgm?: string | null }>(path)
       const defaultBgm =
         typeof data.default_bgm === 'string'
           ? normalizeMediaUrl(data.default_bgm.trim())
@@ -74,6 +76,36 @@ export function fetchThemeCatalog(): Promise<ThemeCatalog> {
 }
 
 /** Themes list for motion intro clips (read-only, shared across callers). */
-export function fetchThemes(): Promise<ThemeInfo[]> {
-  return fetchThemeCatalog().then((catalog) => catalog.themes)
+export function fetchThemes(modelId?: string | null): Promise<ThemeInfo[]> {
+  return fetchThemeCatalog(modelId).then((catalog) => catalog.themes)
+}
+
+/** Lowercased theme id/label → intro clip, movie sticker clip, or poster URL. */
+export function indexThemeHandStartMedia(themes: ThemeInfo[]): {
+  intros: Map<string, string>
+  movieStickers: Map<string, string>
+  movieStickerPosters: Map<string, string>
+} {
+  const intros = new Map<string, string>()
+  const movieStickers = new Map<string, string>()
+  const movieStickerPosters = new Map<string, string>()
+  for (const theme of themes) {
+    const id = theme.id.trim().toLowerCase()
+    const label = theme.label.trim().toLowerCase()
+    const keys = id ? [id] : []
+    if (label && label !== id) keys.push(label)
+    const intro = theme.intro?.trim() || ''
+    if (intro) {
+      for (const key of keys) intros.set(key, intro)
+    }
+    const sticker = theme.movie_sticker?.trim() || ''
+    if (sticker) {
+      for (const key of keys) movieStickers.set(key, sticker)
+    }
+    const poster = theme.movie_sticker_poster?.trim() || ''
+    if (poster) {
+      for (const key of keys) movieStickerPosters.set(key, poster)
+    }
+  }
+  return { intros, movieStickers, movieStickerPosters }
 }

@@ -7,7 +7,12 @@ from pathlib import Path
 
 from backend.cards import CardInfo, public_url
 from backend.cards_store import list_cards_standalone
-from backend.models_store import PLAYER_MODEL_STATUSES, ModelInfo, list_models_standalone
+from backend.models_store import (
+    PLAYER_MODEL_STATUSES,
+    ModelInfo,
+    list_models_standalone,
+    resolve_model_theme_movie_sticker,
+)
 from backend.photo_scratch_store import PhotoScratchCardInfo
 from backend.themes_store import list_themes_standalone, resolve_theme_id_standalone
 
@@ -256,6 +261,17 @@ def build_collection_catalog(
             if theme_id:
                 avatar_url = model.theme_avatars.get(theme_id, "")
             theme_info = themes_info.get(theme_id) if theme_id else None
+            movie_clip_url: str | None = None
+            movie_poster_url: str | None = None
+            if theme_id and theme_info is not None:
+                resolved_clip, resolved_poster = resolve_model_theme_movie_sticker(
+                    model,
+                    theme_id,
+                    theme_movie_sticker=theme_info.movie_sticker,
+                    theme_movie_sticker_poster=theme_info.movie_sticker_poster,
+                )
+                movie_clip_url = _normalize_media_url(resolved_clip) or None
+                movie_poster_url = _normalize_media_url(resolved_poster) or None
 
             photo_entries = [
                 {
@@ -302,6 +318,8 @@ def build_collection_catalog(
                             "cardOverlayColorEnd": theme_info.cardOverlayColorEnd if theme_info else None,
                             "cardLightColor1": theme_info.cardLightColor1 if theme_info else None,
                             "cardLightColor2": theme_info.cardLightColor2 if theme_info else None,
+                            "movieStickerUrl": movie_clip_url,
+                            "movieStickerPosterUrl": movie_poster_url,
                             "cards": group_cards,
                             # Photos for this theme sit beside motion cards, not nested under them.
                             "photoCards": photo_entries if offset == 0 else [],
@@ -321,6 +339,8 @@ def build_collection_catalog(
                         "cardOverlayColorEnd": theme_info.cardOverlayColorEnd if theme_info else None,
                         "cardLightColor1": theme_info.cardLightColor1 if theme_info else None,
                         "cardLightColor2": theme_info.cardLightColor2 if theme_info else None,
+                        "movieStickerUrl": movie_clip_url,
+                        "movieStickerPosterUrl": movie_poster_url,
                         "cards": [],
                         "photoCards": photo_entries,
                     }
