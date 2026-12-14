@@ -20,9 +20,11 @@ from backend.models_store import (
     MAIN_PICTURE_MAX_PX,
     PROFILE_DRESS_2X_MAX_PX,
     PROFILE_DRESS_MAX_PX,
+    MOVIE_STICKER_MAX_BYTES,
     MOVIE_STICKER_POSTER_MAX_PX,
     ModelInfo,
     delete_model_theme_movie_sticker,
+    get_model,
     resolve_model_theme_movie_sticker,
     upload_model_avatar,
     upload_model_poster,
@@ -283,6 +285,186 @@ def test_theme_movie_sticker_is_per_girl(db_session, model):
     assert info.theme_movie_stickers == {}
     assert (theme_dir / "avatar.webp").read_bytes() == b"avatar"
     assert not (theme_dir / "movie-sticker.mp4").exists()
+
+
+def test_theme_movie_sticker_isolated_between_girls(db_session, tmp_path: Path):
+    model_a = f"test_sticker_a_{uuid.uuid4().hex[:6]}"
+    model_b = f"test_sticker_b_{uuid.uuid4().hex[:6]}"
+    models_dir = tmp_path / "public" / "models"
+    db_session.add(Creator(id=model_a, label="A"))
+    db_session.add(Creator(id=model_b, label="B"))
+    db_session.flush()
+
+    asyncio.run(
+        upload_model_theme_movie_sticker(
+            db_session,
+            models_dir,
+            THEMES_DIR,
+            model_a,
+            "police",
+            _upload(_minimal_mp4(b"girl-a"), "movie.mp4"),
+        )
+    )
+    asyncio.run(
+        upload_model_theme_movie_sticker(
+            db_session,
+            models_dir,
+            THEMES_DIR,
+            model_b,
+            "police",
+            _upload(_minimal_mp4(b"girl-b"), "movie.mp4"),
+        )
+    )
+
+    info_a = get_model(db_session, models_dir, model_a)
+    info_b = get_model(db_session, models_dir, model_b)
+    assert _path(info_a.theme_movie_stickers["police"]).startswith(f"/models/{model_a}/")
+    assert _path(info_b.theme_movie_stickers["police"]).startswith(f"/models/{model_b}/")
+    assert (
+        models_dir / model_a / "themes" / "police" / "movie-sticker.mp4"
+    ).read_bytes() != (
+        models_dir / model_b / "themes" / "police" / "movie-sticker.mp4"
+    ).read_bytes()
+
+
+def test_theme_movie_sticker_poster_without_clip_is_rejected(db_session, model):
+    model_id, models_dir = model
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            upload_model_theme_movie_sticker_poster(
+                db_session,
+                models_dir,
+                THEMES_DIR,
+                model_id,
+                "police",
+                _upload(_png(64, 64), "frame.png"),
+            )
+        )
+
+    assert exc.value.status_code == 409
+
+
+def test_theme_movie_sticker_rejects_invalid_mp4(db_session, model):
+    model_id, models_dir = model
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            upload_model_theme_movie_sticker(
+                db_session,
+                models_dir,
+                THEMES_DIR,
+                model_id,
+                "police",
+                _upload(b"not-an-mp4", "movie.mp4"),
+            )
+        )
+
+    assert exc.value.status_code == 400
+    assert not (models_dir / model_id / "themes" / "police" / "movie-sticker.mp4").exists()
+
+
+def test_theme_movie_sticker_rejects_oversized_clip(db_session, model):
+    model_id, models_dir = model
+    payload = _minimal_mp4(b"x" * (MOVIE_STICKER_MAX_BYTES + 1))
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            upload_model_theme_movie_sticker(
+                db_session,
+                models_dir,
+                THEMES_DIR,
+                model_id,
+                "police",
+                _upload(payload, "movie.mp4"),
+            )
+        )
+
+    assert exc.value.status_code == 400
+
+
+def test_theme_movie_sticker_unknown_theme_is_rejected(db_session, model):
+    model_id, models_dir = model
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            upload_model_theme_movie_sticker(
+                db_session,
+                models_dir,
+                THEMES_DIR,
+                model_id,
+                "totally_not_a_theme",
+                _upload(_minimal_mp4(b"x"), "movie.mp4"),
+            )
+        )
+
+    assert exc.value.status_code == 404
+
+
+def test_delete_theme_movie_sticker_404_when_missing(db_session, model):
+    model_id, models_dir = model
+
+    with pytest.raises(HTTPException) as exc:
+        delete_model_theme_movie_sticker(db_session, models_dir, THEMES_DIR, model_id, "police")
+
+    assert exc.value.status_code == 404
+
+
+def test_model_theme_movie_sticker_routes_require_operator(client, model):
+    model_id, _models_dir = model
+    clip = _minimal_mp4(b"clip")
+
+    sticker = client.post(
+        f"/api/models/{model_id}/themes/police/movie-sticker",
+        files={"file": ("clip.mp4", clip, "video/mp4")},
+    )
+    assert sticker.status_code == 401
+
+    poster = client.post(
+        f"/api/models/{model_id}/themes/police/movie-sticker-poster",
+        files={"file": ("frame.png", _png(32, 32), "image/png")},
+    )
+    assert poster.status_code == 401
+
+    deleted = client.delete(f"/api/models/{model_id}/themes/police/movie-sticker")
+    assert deleted.status_code == 401
+
+
+def test_model_theme_movie_sticker_model_info_keys(client, dashboard_headers, model):
+    model_id, _models_dir = model
+    clip = _minimal_mp4(b"clip")
+
+    response = client.post(
+        f"/api/models/{model_id}/themes/police/movie-sticker",
+        headers=dashboard_headers,
+        files={"file": ("clip.mp4", clip, "video/mp4")},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert "theme_movie_stickers" in body
+    assert "theme_movie_sticker_posters" in body
+    assert body["theme_movie_stickers"].get("police")
+
+
+def test_api_themes_model_query_resolves_girl_movie_sticker(
+    client, dashboard_headers, model
+):
+    model_id, _models_dir = model
+    girl_clip = _minimal_mp4(b"girl-clip")
+    client.post(
+        f"/api/models/{model_id}/themes/police/movie-sticker",
+        headers=dashboard_headers,
+        files={"file": ("clip.mp4", girl_clip, "video/mp4")},
+    )
+
+    catalog = client.get(f"/api/themes?model={model_id}")
+    assert catalog.status_code == 200
+    police = next(theme for theme in catalog.json()["themes"] if theme["id"] == "police")
+    assert police["movie_sticker"].startswith(f"/models/{model_id}/")
+
+    other = client.get("/api/themes")
+    police_default = next(theme for theme in other.json()["themes"] if theme["id"] == "police")
+    assert police_default["movie_sticker"].startswith("/themes/police/")
 
 
 def test_video_paired_poster_keeps_original_bytes(db_session, model):
