@@ -410,8 +410,8 @@ def test_delete_theme_movie_sticker_404_when_missing(db_session, model):
     assert exc.value.status_code == 404
 
 
-def test_model_theme_movie_sticker_routes_require_operator(client, model):
-    model_id, _models_dir = model
+def test_model_theme_movie_sticker_routes_require_operator(client):
+    model_id = "julianaval"
     clip = _minimal_mp4(b"clip")
 
     sticker = client.post(
@@ -430,12 +430,38 @@ def test_model_theme_movie_sticker_routes_require_operator(client, model):
     assert deleted.status_code == 401
 
 
-def test_model_theme_movie_sticker_model_info_keys(client, dashboard_headers, model):
-    model_id, _models_dir = model
-    clip = _minimal_mp4(b"clip")
+def test_model_theme_movie_sticker_model_info_keys(
+    client, dashboard_headers, monkeypatch, tmp_path
+):
+    import backend.app as app_module
 
+    models_dir = tmp_path / "public" / "models"
+    themes_dir = tmp_path / "public" / "themes"
+    monkeypatch.setattr(app_module, "MODELS_DIR", models_dir)
+    monkeypatch.setattr(app_module, "THEMES_DIR", themes_dir)
+
+    theme_id = f"st_{uuid.uuid4().hex[:8]}"
+    model_id = f"m_{uuid.uuid4().hex[:8]}"
+    assert (
+        client.post(
+            "/api/themes",
+            json={"id": theme_id, "label": "Sticker test"},
+            headers=dashboard_headers,
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/models",
+            json={"id": model_id, "label": model_id},
+            headers=dashboard_headers,
+        ).status_code
+        == 200
+    )
+
+    clip = _minimal_mp4(b"clip")
     response = client.post(
-        f"/api/models/{model_id}/themes/police/movie-sticker",
+        f"/api/models/{model_id}/themes/{theme_id}/movie-sticker",
         headers=dashboard_headers,
         files={"file": ("clip.mp4", clip, "video/mp4")},
     )
@@ -443,28 +469,68 @@ def test_model_theme_movie_sticker_model_info_keys(client, dashboard_headers, mo
     body = response.json()
     assert "theme_movie_stickers" in body
     assert "theme_movie_sticker_posters" in body
-    assert body["theme_movie_stickers"].get("police")
+    assert body["theme_movie_stickers"].get(theme_id)
+
+    client.delete(
+        f"/api/models/{model_id}/themes/{theme_id}/movie-sticker",
+        headers=dashboard_headers,
+    )
 
 
 def test_api_themes_model_query_resolves_girl_movie_sticker(
-    client, dashboard_headers, model
+    client, dashboard_headers, monkeypatch, tmp_path
 ):
-    model_id, _models_dir = model
+    import backend.app as app_module
+
+    models_dir = tmp_path / "public" / "models"
+    themes_dir = tmp_path / "public" / "themes"
+    monkeypatch.setattr(app_module, "MODELS_DIR", models_dir)
+    monkeypatch.setattr(app_module, "THEMES_DIR", themes_dir)
+
+    theme_id = f"st_{uuid.uuid4().hex[:8]}"
+    model_id = f"m_{uuid.uuid4().hex[:8]}"
+    assert (
+        client.post(
+            "/api/themes",
+            json={"id": theme_id, "label": "Resolver test"},
+            headers=dashboard_headers,
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/models",
+            json={"id": model_id, "label": model_id},
+            headers=dashboard_headers,
+        ).status_code
+        == 200
+    )
+
+    theme_dir = themes_dir / theme_id
+    theme_dir.mkdir(parents=True)
+    (theme_dir / "movie-sticker.mp4").write_bytes(_minimal_mp4(b"theme-default"))
+
     girl_clip = _minimal_mp4(b"girl-clip")
-    client.post(
-        f"/api/models/{model_id}/themes/police/movie-sticker",
+    upload = client.post(
+        f"/api/models/{model_id}/themes/{theme_id}/movie-sticker",
         headers=dashboard_headers,
         files={"file": ("clip.mp4", girl_clip, "video/mp4")},
     )
+    assert upload.status_code == 200
 
     catalog = client.get(f"/api/themes?model={model_id}")
     assert catalog.status_code == 200
-    police = next(theme for theme in catalog.json()["themes"] if theme["id"] == "police")
-    assert police["movie_sticker"].startswith(f"/models/{model_id}/")
+    themed = next(theme for theme in catalog.json()["themes"] if theme["id"] == theme_id)
+    assert themed["movie_sticker"].startswith(f"/models/{model_id}/")
 
     other = client.get("/api/themes")
-    police_default = next(theme for theme in other.json()["themes"] if theme["id"] == "police")
-    assert police_default["movie_sticker"].startswith("/themes/police/")
+    theme_default = next(theme for theme in other.json()["themes"] if theme["id"] == theme_id)
+    assert theme_default["movie_sticker"].startswith(f"/themes/{theme_id}/")
+
+    client.delete(
+        f"/api/models/{model_id}/themes/{theme_id}/movie-sticker",
+        headers=dashboard_headers,
+    )
 
 
 def test_video_paired_poster_keeps_original_bytes(db_session, model):
