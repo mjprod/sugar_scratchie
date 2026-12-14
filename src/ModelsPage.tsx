@@ -4049,7 +4049,10 @@ function ModelDetail({
                 const girlMovieStickerPoster = themeId
                   ? model.theme_movie_sticker_posters?.[themeId]
                   : undefined;
+                const inheritedMovieStickerClip = themeRecord?.movie_sticker;
                 const inheritedMovieStickerPoster = themeRecord?.movie_sticker_poster;
+                const inheritedMovieSticker =
+                  inheritedMovieStickerClip || inheritedMovieStickerPoster;
                 const movieStickerSavedPoster = girlMovieStickerPoster
                   ? girlMovieStickerPoster
                   : girlMovieStickerClip
@@ -4108,7 +4111,9 @@ function ModelDetail({
                               hint={
                                 movieStickerMissingPoster
                                   ? "Clip saved; poster missing"
-                                  : !girlMovieStickerClip && inheritedMovieStickerPoster
+                                  : !girlMovieStickerClip &&
+                                      !girlMovieStickerPoster &&
+                                      inheritedMovieSticker
                                     ? "Theme default"
                                     : undefined
                               }
