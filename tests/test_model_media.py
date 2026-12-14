@@ -10,6 +10,10 @@ from fastapi import HTTPException, UploadFile
 from PIL import Image
 
 from backend.db.models import Creator
+
+ROOT = Path(__file__).resolve().parents[1]
+THEMES_DIR = ROOT / "public" / "themes"
+
 from backend.models_store import (
     AVATAR_MAX_PX,
     COVER_MAX_PX,
@@ -51,6 +55,10 @@ def _path(url: str | None) -> str:
 
 def _upload(data: bytes, filename: str) -> UploadFile:
     return UploadFile(file=io.BytesIO(data), filename=filename)
+
+
+def _minimal_mp4(payload: bytes = b"") -> bytes:
+    return b"\x00\x00\x00\x1cftypisom\x00\x00\x02\x00isomiso2" + payload
 
 
 @pytest.fixture
@@ -209,9 +217,10 @@ def test_theme_movie_sticker_is_per_girl(db_session, model):
         upload_model_theme_movie_sticker(
             db_session,
             models_dir,
+            THEMES_DIR,
             model_id,
             "police",
-            _upload(b"her-clip", "movie.mp4"),
+            _upload(_minimal_mp4(b"her-clip"), "movie.mp4"),
         )
     )
 
@@ -220,12 +229,13 @@ def test_theme_movie_sticker_is_per_girl(db_session, model):
     )
     assert info.theme_movie_sticker_posters == {}
     assert (theme_dir / "avatar.webp").read_bytes() == b"avatar"
-    assert (theme_dir / "movie-sticker.mp4").read_bytes() == b"her-clip"
+    assert (theme_dir / "movie-sticker.mp4").read_bytes() == _minimal_mp4(b"her-clip")
 
     info = asyncio.run(
         upload_model_theme_movie_sticker_poster(
             db_session,
             models_dir,
+            THEMES_DIR,
             model_id,
             "police",
             _upload(_png(2000, 3000), "frame.png"),
@@ -242,12 +252,13 @@ def test_theme_movie_sticker_is_per_girl(db_session, model):
         upload_model_theme_movie_sticker(
             db_session,
             models_dir,
+            THEMES_DIR,
             model_id,
             "police",
-            _upload(b"replacement", "movie.mp4"),
+            _upload(_minimal_mp4(b"replacement"), "movie.mp4"),
         )
     )
-    assert (theme_dir / "movie-sticker.mp4").read_bytes() == b"replacement"
+    assert (theme_dir / "movie-sticker.mp4").read_bytes() == _minimal_mp4(b"replacement")
     assert info.theme_movie_sticker_posters == {}
     assert not (theme_dir / "movie-sticker-poster.webp").exists()
     assert (theme_dir / "avatar.webp").read_bytes() == b"avatar"
@@ -257,15 +268,18 @@ def test_theme_movie_sticker_is_per_girl(db_session, model):
             upload_model_theme_movie_sticker(
                 db_session,
                 models_dir,
+                THEMES_DIR,
                 model_id,
                 "police",
                 _upload(_png(32, 32), "still.png"),
             )
         )
     assert exc.value.status_code == 400
-    assert (theme_dir / "movie-sticker.mp4").read_bytes() == b"replacement"
+    assert (theme_dir / "movie-sticker.mp4").read_bytes() == _minimal_mp4(b"replacement")
 
-    info = delete_model_theme_movie_sticker(db_session, models_dir, model_id, "police")
+    info = delete_model_theme_movie_sticker(
+        db_session, models_dir, THEMES_DIR, model_id, "police"
+    )
     assert info.theme_movie_stickers == {}
     assert (theme_dir / "avatar.webp").read_bytes() == b"avatar"
     assert not (theme_dir / "movie-sticker.mp4").exists()

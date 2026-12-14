@@ -1775,7 +1775,9 @@ async def post_model_theme_movie_sticker(
     db: Annotated[Session, Depends(get_session)],
     file: UploadFile = File(...),
 ) -> dict:
-    model = await upload_model_theme_movie_sticker(db, MODELS_DIR, model_id, theme_id, file)
+    model = await upload_model_theme_movie_sticker(
+        db, MODELS_DIR, THEMES_DIR, model_id, theme_id, file
+    )
     return model.dict()
 
 
@@ -1787,7 +1789,7 @@ async def post_model_theme_movie_sticker_poster(
     file: UploadFile = File(...),
 ) -> dict:
     model = await upload_model_theme_movie_sticker_poster(
-        db, MODELS_DIR, model_id, theme_id, file
+        db, MODELS_DIR, THEMES_DIR, model_id, theme_id, file
     )
     return model.dict()
 
@@ -1798,7 +1800,7 @@ def remove_model_theme_movie_sticker(
     theme_id: str,
     db: Annotated[Session, Depends(get_session)],
 ) -> dict:
-    model = delete_model_theme_movie_sticker(db, MODELS_DIR, model_id, theme_id)
+    model = delete_model_theme_movie_sticker(db, MODELS_DIR, THEMES_DIR, model_id, theme_id)
     return model.dict()
 
 

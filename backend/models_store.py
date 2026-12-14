@@ -1103,6 +1103,12 @@ def _model_theme_dir(models_dir: Path, row: Creator, theme_id: str) -> tuple[Pat
     return models_dir / row.id / "themes" / slug, slug
 
 
+def _require_catalog_theme(db: Session, themes_dir: Path, theme_id: str):
+    from backend.themes_store import get_theme
+
+    return get_theme(db, themes_dir, theme_id)
+
+
 def _drop_empty_theme_dir(theme_dir: Path) -> None:
     if theme_dir.is_dir() and not any(theme_dir.iterdir()):
         theme_dir.rmdir()
@@ -1169,12 +1175,14 @@ def _model_theme_movie_clip_path(theme_dir: Path) -> Path | None:
 async def upload_model_theme_movie_sticker(
     db: Session,
     models_dir: Path,
+    themes_dir: Path,
     model_id: str,
     theme_id: str,
     upload: UploadFile,
 ) -> ModelInfo:
     row = _require_creator(db, model_id)
-    theme_dir, slug = _model_theme_dir(models_dir, row, theme_id)
+    theme = _require_catalog_theme(db, themes_dir, theme_id)
+    theme_dir, slug = _model_theme_dir(models_dir, row, theme.id)
     original = Path(upload.filename or "").name
     ext = Path(original).suffix.lower()
     if ext not in MOVIE_STICKER_EXTENSIONS:
@@ -1190,12 +1198,14 @@ async def upload_model_theme_movie_sticker(
 async def upload_model_theme_movie_sticker_poster(
     db: Session,
     models_dir: Path,
+    themes_dir: Path,
     model_id: str,
     theme_id: str,
     upload: UploadFile,
 ) -> ModelInfo:
     row = _require_creator(db, model_id)
-    theme_dir, _slug = _model_theme_dir(models_dir, row, theme_id)
+    theme = _require_catalog_theme(db, themes_dir, theme_id)
+    theme_dir, _slug = _model_theme_dir(models_dir, row, theme.id)
     if _model_theme_movie_clip_path(theme_dir) is None:
         raise HTTPException(
             status_code=409,
@@ -1222,11 +1232,13 @@ async def upload_model_theme_movie_sticker_poster(
 def delete_model_theme_movie_sticker(
     db: Session,
     models_dir: Path,
+    themes_dir: Path,
     model_id: str,
     theme_id: str,
 ) -> ModelInfo:
     row = _require_creator(db, model_id)
-    theme_dir, slug = _model_theme_dir(models_dir, row, theme_id)
+    theme = _require_catalog_theme(db, themes_dir, theme_id)
+    theme_dir, slug = _model_theme_dir(models_dir, row, theme.id)
     removed_clip = _unlink_stem(theme_dir, MOVIE_STICKER_STEM, MOVIE_STICKER_EXTENSIONS)
     removed_poster = _unlink_stem(theme_dir, MOVIE_STICKER_POSTER_STEM, set(AVATAR_EXTENSIONS))
     if not (removed_clip or removed_poster):
