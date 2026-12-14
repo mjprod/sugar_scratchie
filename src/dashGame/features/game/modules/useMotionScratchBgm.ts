@@ -30,11 +30,15 @@ function themeBgmUrl(catalog: ThemeCatalog | null, themeKey: string): string | n
 }
 
 /** Catalog default, or the theme track when this card's theme has one. */
-export function useScratchBgmSrc(themeKey: string): string {
+export function useScratchBgmSrc(
+  themeKey: string,
+  modelId?: string | null,
+): string {
   const [catalog, setCatalog] = useState<ThemeCatalog | null>(null);
+  const modelKey = modelId?.trim() ?? "";
   useEffect(() => {
     let cancelled = false;
-    void fetchThemeCatalog()
+    void fetchThemeCatalog(modelKey || null)
       .then((next) => {
         if (!cancelled) setCatalog(next);
       })
@@ -44,7 +48,7 @@ export function useScratchBgmSrc(themeKey: string): string {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [modelKey]);
   return resolveMotionScratchBgmSrc(
     themeKey,
     themeBgmUrl(catalog, themeKey),
