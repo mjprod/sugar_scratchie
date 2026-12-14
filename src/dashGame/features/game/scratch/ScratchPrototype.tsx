@@ -1737,10 +1737,9 @@ export function ScratchPrototype({
   const [handStartCountdownPending, setHandStartCountdownPending] =
     useState(false);
   const themeIntroByKeyRef = useRef<Map<string, string>>(new Map());
-  const themeMovieStickerByKeyRef = useRef<Map<string, string>>(new Map());
-  const themeMovieStickerPosterByKeyRef = useRef<Map<string, string>>(
-    new Map(),
-  );
+  const themeMovieStickerByKeyRef = useRef<
+    Map<string, { clip: string; poster: string }>
+  >(new Map());
   /** Lab skipToPlay never fetches themes — ready immediately. */
   const [themeIntrosReady, setThemeIntrosReady] = useState(() => skipToPlay);
   /** True once we've decided whether to show a hand-start intro (or skipped it). */
@@ -2581,9 +2580,9 @@ export function ScratchPrototype({
         : "";
     let poster = "";
     if (!url && themeKey) {
-      url = themeMovieStickerByKeyRef.current.get(lookupKey) ?? "";
-      poster =
-        themeMovieStickerPosterByKeyRef.current.get(lookupKey) ?? "";
+      const sticker = themeMovieStickerByKeyRef.current.get(lookupKey);
+      url = sticker?.clip ?? "";
+      poster = sticker?.poster ?? "";
     }
     setIntroPosterUrl(poster);
     // Always park game clips until intro/countdown finish — playlist used to
@@ -2770,7 +2769,6 @@ export function ScratchPrototype({
       setHandStartIntroResolved(true);
       themeIntroByKeyRef.current = new Map();
       themeMovieStickerByKeyRef.current = new Map();
-      themeMovieStickerPosterByKeyRef.current = new Map();
       setThemeIntrosReady(true);
       return;
     }
@@ -2780,7 +2778,6 @@ export function ScratchPrototype({
       setThemeIntrosReady(false);
       themeIntroByKeyRef.current = new Map();
       themeMovieStickerByKeyRef.current = new Map();
-      themeMovieStickerPosterByKeyRef.current = new Map();
       handStartIntroDoneRef.current = false;
       handCountdownDoneRef.current = false;
       setHandStartIntroResolved(true);
@@ -2799,14 +2796,12 @@ export function ScratchPrototype({
         const indexed = indexThemeHandStartMedia(themes);
         themeIntroByKeyRef.current = indexed.intros;
         themeMovieStickerByKeyRef.current = indexed.movieStickers;
-        themeMovieStickerPosterByKeyRef.current = indexed.movieStickerPosters;
         setThemeIntrosReady(true);
       })
       .catch(() => {
         if (cancelled) return;
         themeIntroByKeyRef.current = new Map();
         themeMovieStickerByKeyRef.current = new Map();
-        themeMovieStickerPosterByKeyRef.current = new Map();
         setThemeIntrosReady(true);
       });
     return () => {
