@@ -308,6 +308,16 @@ function pictureChoiceFromArtifact(path: string): number | null {
   return match ? Number(match[1]) : null;
 }
 
+function apiErrorText(text: string): string {
+  try {
+    const body = JSON.parse(text) as { detail?: unknown };
+    if (typeof body.detail === "string" && body.detail.trim()) return body.detail;
+  } catch {
+    // Response was not JSON.
+  }
+  return text.trim() || "Something went wrong.";
+}
+
 const IMAGE_TOKEN_HELP =
   "@image1 is the main photo, @image2 is the bikini, @image3 is the picture you picked, @image4 is the theme uniform.";
 
@@ -316,6 +326,7 @@ function PicturePromptFields({
   modelLabel,
   overlapPrompt,
   overlapEnabled,
+  disabled = false,
   onPromptsChange,
   onOverlapPromptChange,
   onOverlapEnabledChange,
@@ -324,6 +335,7 @@ function PicturePromptFields({
   modelLabel: string;
   overlapPrompt: string;
   overlapEnabled: boolean;
+  disabled?: boolean;
   onPromptsChange: (next: PicturePrompts) => void;
   onOverlapPromptChange: (next: string) => void;
   onOverlapEnabledChange: (next: boolean) => void;
@@ -338,6 +350,7 @@ function PicturePromptFields({
       </Text>
       <Field label="Prompt">
         <TextArea
+          disabled={disabled}
           rows={8}
           value={prompts[0] ?? ""}
           onChange={(event) => {
@@ -349,12 +362,14 @@ function PicturePromptFields({
       <label className="checkbox-label">
         <Checkbox
           checked={overlapEnabled}
+          disabled={disabled}
           onCheckedChange={(checked) => onOverlapEnabledChange(checked === true)}
         />
         Overlap prompt
       </label>
       <Field label="OVERLAP PROMPT">
         <TextArea
+          disabled={disabled}
           rows={6}
           value={overlapPrompt}
           placeholder="Type the text to send when Overlap prompt is on"
@@ -2840,6 +2855,10 @@ export function RunMode(props: RunModeProps) {
   const [cardMediaRevision, setCardMediaRevision] = useState(0);
   const [manualDress, setManualDress] = useState("");
   const [manualPicture, setManualPicture] = useState("");
+  const [useOwnPicture, setUseOwnPicture] = useState(false);
+  const [pictureImportNote, setPictureImportNote] = useState<{ ok: boolean; text: string } | null>(
+    null,
+  );
   const [showMeshAdvanced, setShowMeshAdvanced] = useState(false);
   const [compareTracker, setCompareTracker] = useState<MeshTracker>("cotracker");
   const [themes, setThemes] = useState<ThemeInfo[]>([]);
@@ -2918,6 +2937,8 @@ export function RunMode(props: RunModeProps) {
   const handledMeshJobId = useRef("");
   // Tracks which card async flow-state fetches belong to.
   const desiredFlowCardIdRef = useRef(cardId.trim());
+  const ownPictureManualRef = useRef(false);
+  const syncedPictureUploadedRef = useRef<boolean | null>(null);
   // Bumped when the operator approves or rejects, so an older state fetch
   // cannot paint the clip as still waiting and ask for a second approval.
   const flowStateEpochRef = useRef(0);
@@ -3102,6 +3123,7 @@ export function RunMode(props: RunModeProps) {
     ((stepJob?.status === "running" || stepJob?.status === "queued") && !staleRunningStep) ||
     meshCandidateRunning ||
     flowBusy;
+  const ownPictureControlsDisabled = jobBusy || effectiveRunningStep === "picture";
 
   const firstActionStep = useMemo(() => {
     if (!flowState) return flow.pipeline[0] ?? null;
@@ -3215,10 +3237,38 @@ export function RunMode(props: RunModeProps) {
     overlapPromptEnabled,
   });
 
+  const flowStateForCard =
+    flowState && flowState.card_id === cardId.trim() ? flowState : null;
+  useEffect(() => {
+    ownPictureManualRef.current = false;
+    syncedPictureUploadedRef.current = null;
+    setPictureImportNote(null);
+  }, [cardId]);
+  useEffect(() => {
+    const id = cardId.trim();
+    if (!flowState || flowState.card_id !== id) {
+      // Stale or not-yet-loaded state: keep AI picture off until we know this card.
+      syncedPictureUploadedRef.current = null;
+      setUseOwnPicture(true);
+      return;
+    }
+    const uploaded = Boolean(flowState.picture_uploaded);
+    const prevUploaded = syncedPictureUploadedRef.current;
+    if (prevUploaded !== uploaded) {
+      syncedPictureUploadedRef.current = uploaded;
+      ownPictureManualRef.current = false;
+      setUseOwnPicture(uploaded);
+      return;
+    }
+    if (!ownPictureManualRef.current) {
+      setUseOwnPicture(uploaded);
+    }
+  }, [cardId, flowState?.card_id, flowState?.picture_uploaded]);
+
   const pictureApiReady = kleinSource ? kleinReady : canUseSourceAi;
   const stepApiReady =
     actionStep === "picture"
-      ? pictureApiReady
+      ? pictureApiReady && !useOwnPicture
       : actionStep === "background"
         ? canUseBackgroundVideo
         : actionStep === "dress"
@@ -3330,6 +3380,7 @@ export function RunMode(props: RunModeProps) {
     if (!id || !canImportManualPicture) return;
     setImportBusy(true);
     onError("");
+    setPictureImportNote(null);
     try {
       const next = await api<VideoFlowState>(
         `/api/video-flow/${encodeURIComponent(id)}/import-picture`,
@@ -3339,10 +3390,22 @@ export function RunMode(props: RunModeProps) {
         },
       );
       applyFlowState(next);
+      ownPictureManualRef.current = false;
+      syncedPictureUploadedRef.current = true;
+      setUseOwnPicture(true);
       setManualPicture("");
+      setCardMediaRevision(Date.now());
+      setPictureImportNote({
+        ok: true,
+        text: "Picture added. Click Use this picture on it below to approve it.",
+      });
       await onRefreshAssets();
     } catch (caught) {
-      onError(caught instanceof Error ? caught.message : String(caught));
+      const message = caught instanceof Error ? caught.message : String(caught);
+      onError(message);
+      setPictureImportNote({ ok: false, text: apiErrorText(message) });
+      ownPictureManualRef.current = false;
+      setUseOwnPicture(Boolean(flowStateForCard?.picture_uploaded));
     } finally {
       setImportBusy(false);
     }
@@ -3892,15 +3955,35 @@ export function RunMode(props: RunModeProps) {
               modelLabel={sourceImageLabel}
               overlapPrompt={overlapPrompt}
               overlapEnabled={overlapPromptEnabled}
+              disabled={useOwnPicture}
               onPromptsChange={onPicturePromptsChange}
               onOverlapPromptChange={onOverlapPromptChange}
               onOverlapEnabledChange={onOverlapPromptEnabledChange}
             />
-            <PromptSaveRow dirty={promptsDirty} saving={draftSaving} onSave={onSaveDraft} />
+            {useOwnPicture && !promptsDirty ? (
+              <Text color="orange" size="2">
+                AI picture is off because you chose your own picture. Untick{" "}
+                <strong>Use my own picture</strong> below to make one with {sourceImageLabel}.
+              </Text>
+            ) : null}
+            {(!useOwnPicture || promptsDirty) ? (
+              <PromptSaveRow dirty={promptsDirty} saving={draftSaving} onSave={onSaveDraft} />
+            ) : null}
             <Separator size="4" />
             <Heading as="h3" size="3">
               Or add your own picture
             </Heading>
+            <label className="checkbox-label">
+              <Checkbox
+                checked={useOwnPicture}
+                disabled={ownPictureControlsDisabled}
+                onCheckedChange={(checked) => {
+                  ownPictureManualRef.current = true;
+                  setUseOwnPicture(checked === true);
+                }}
+              />
+              Use my own picture (turns off the AI picture)
+            </label>
             <Text color="gray" size="2">
               Use a still you already have instead of generating one. It shows up
               below — click <strong>Use this picture</strong> to approve it. Adding a picture
@@ -3909,13 +3992,23 @@ export function RunMode(props: RunModeProps) {
             <Field label="Picture">
               <FilePathPicker
                 accept="image/*"
+                disabled={ownPictureControlsDisabled}
                 placeholder="Pick a picture or paste a path"
                 preview="image"
                 previewLabel="Your picture"
                 previewSize="compact"
                 previewZoomable
                 value={manualPicture}
-                onChange={setManualPicture}
+                onChange={(next) => {
+                  setManualPicture(next);
+                  if (next.trim()) {
+                    ownPictureManualRef.current = true;
+                    setUseOwnPicture(true);
+                    return;
+                  }
+                  ownPictureManualRef.current = false;
+                  setUseOwnPicture(Boolean(flowStateForCard?.picture_uploaded));
+                }}
                 onError={onError}
               />
             </Field>
@@ -3935,6 +4028,11 @@ export function RunMode(props: RunModeProps) {
                 </Text>
               ) : null}
             </Flex>
+            {pictureImportNote ? (
+              <Callout.Root color={pictureImportNote.ok ? "green" : "red"}>
+                <Callout.Text>{pictureImportNote.text}</Callout.Text>
+              </Callout.Root>
+            ) : null}
             {flowState?.steps.picture?.status === "approved" &&
             !(flowState.steps.picture.artifacts ?? []).some(Boolean) ? (
               <Callout.Root color="blue">
@@ -4617,7 +4715,11 @@ export function RunMode(props: RunModeProps) {
           ) : null}
 
           {activeNode !== "source" && actionStatus === "failed" && actionStep ? (
-            <Button disabled={jobBusy} type="button" onClick={() => void runStep(actionStep, true)}>
+            <Button
+              disabled={jobBusy || (actionStep === "picture" && useOwnPicture)}
+              type="button"
+              onClick={() => void runStep(actionStep, true)}
+            >
               Retry
             </Button>
           ) : null}
