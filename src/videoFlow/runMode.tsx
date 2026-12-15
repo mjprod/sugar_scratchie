@@ -3234,10 +3234,17 @@ export function RunMode(props: RunModeProps) {
     overlapPromptEnabled,
   });
 
-  const pictureUploaded = Boolean(flowState?.picture_uploaded);
+  const flowStateForCard =
+    flowState && flowState.card_id === cardId.trim() ? flowState : null;
   useEffect(() => {
-    setUseOwnPicture(pictureUploaded);
-  }, [cardId, pictureUploaded]);
+    const id = cardId.trim();
+    if (!flowState || flowState.card_id !== id) {
+      // Stale or not-yet-loaded state: keep AI picture off until we know this card.
+      setUseOwnPicture(true);
+      return;
+    }
+    setUseOwnPicture(Boolean(flowState.picture_uploaded));
+  }, [cardId, flowState]);
   useEffect(() => {
     setPictureImportNote(null);
   }, [cardId]);
