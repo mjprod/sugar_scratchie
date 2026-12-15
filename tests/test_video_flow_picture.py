@@ -936,6 +936,7 @@ def test_preview_outside_video_flow_work_dir_is_not_forced_no_store(
     from backend.app import ROOT
 
     sidecar = ROOT / ".tmp" / f"preview-cache-{card_id}.png"
+    sidecar.parent.mkdir(parents=True, exist_ok=True)
     sidecar.write_bytes(b"png")
     try:
         rel = sidecar.relative_to(ROOT).as_posix()
