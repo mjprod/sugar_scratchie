@@ -247,6 +247,7 @@ export function MediaPreview({
 
 export function FilePathPicker({
   accept,
+  disabled = false,
   onChange,
   onError,
   placeholder,
@@ -257,6 +258,7 @@ export function FilePathPicker({
   value,
 }: {
   accept?: string;
+  disabled?: boolean;
   onChange: (value: string) => void;
   onError: (message: string) => void;
   placeholder?: string;
@@ -287,13 +289,14 @@ export function FilePathPicker({
     <Flex direction="column" gap="2">
       <Flex gap="2">
         <TextField.Root
+          disabled={disabled}
           placeholder={placeholder ?? "Path or URL"}
           style={{ flex: 1 }}
           value={value}
           onChange={(event) => onChange(event.currentTarget.value)}
         />
         <Button
-          disabled={isUploading}
+          disabled={disabled || isUploading}
           type="button"
           variant="soft"
           onClick={() => inputRef.current?.click()}
@@ -306,6 +309,7 @@ export function FilePathPicker({
         ref={inputRef}
         accept={accept}
         className="visually-hidden"
+        disabled={disabled}
         type="file"
         onChange={(event) => {
           void handleFile(event.currentTarget.files?.[0]);
@@ -319,7 +323,7 @@ export function FilePathPicker({
           type={preview}
           value={value}
           zoomable={previewZoomable && preview === "image"}
-          onDelete={() => onChange("")}
+          onDelete={disabled ? undefined : () => onChange("")}
         />
       ) : null}
     </Flex>

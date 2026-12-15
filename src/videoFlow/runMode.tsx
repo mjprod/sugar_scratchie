@@ -3121,6 +3121,7 @@ export function RunMode(props: RunModeProps) {
     ((stepJob?.status === "running" || stepJob?.status === "queued") && !staleRunningStep) ||
     meshCandidateRunning ||
     flowBusy;
+  const ownPictureControlsDisabled = jobBusy || effectiveRunningStep === "picture";
 
   const firstActionStep = useMemo(() => {
     if (!flowState) return flow.pipeline[0] ?? null;
@@ -3954,6 +3955,7 @@ export function RunMode(props: RunModeProps) {
             <label className="checkbox-label">
               <Checkbox
                 checked={useOwnPicture}
+                disabled={ownPictureControlsDisabled}
                 onCheckedChange={(checked) => setUseOwnPicture(checked === true)}
               />
               Use my own picture (turns off the AI picture)
@@ -3966,6 +3968,7 @@ export function RunMode(props: RunModeProps) {
             <Field label="Picture">
               <FilePathPicker
                 accept="image/*"
+                disabled={ownPictureControlsDisabled}
                 placeholder="Pick a picture or paste a path"
                 preview="image"
                 previewLabel="Your picture"
