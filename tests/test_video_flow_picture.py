@@ -918,3 +918,30 @@ def test_background_enqueue_checks_main_picture_when_image_is_blank(
     )
     assert response.status_code == 400, response.text
     assert "Remake Create picture" in response.json()["detail"]
+
+
+def test_preview_video_flow_stills_send_no_store(client, card_id: str) -> None:
+    work = work_dir(card_id)
+    (work / "picture-1.png").write_bytes(b"png")
+
+    rel = f".tmp/video-flow/{card_id}/picture-1.png"
+    response = client.get(f"/api/files/preview?path={rel}")
+    assert response.status_code == 200, response.text
+    assert response.headers.get("cache-control") == "no-store, max-age=0"
+
+
+def test_preview_outside_video_flow_work_dir_is_not_forced_no_store(
+    client, card_id: str
+) -> None:
+    from backend.app import ROOT
+
+    sidecar = ROOT / ".tmp" / f"preview-cache-{card_id}.png"
+    sidecar.write_bytes(b"png")
+    try:
+        rel = sidecar.relative_to(ROOT).as_posix()
+        response = client.get(f"/api/files/preview?path={rel}")
+        assert response.status_code == 200, response.text
+        cache = (response.headers.get("cache-control") or "").lower()
+        assert "no-store" not in cache
+    finally:
+        sidecar.unlink(missing_ok=True)
