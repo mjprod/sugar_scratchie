@@ -3386,6 +3386,7 @@ export function RunMode(props: RunModeProps) {
       const message = caught instanceof Error ? caught.message : String(caught);
       onError(message);
       setPictureImportNote({ ok: false, text: apiErrorText(message) });
+      setUseOwnPicture(Boolean(flowStateForCard?.picture_uploaded));
     } finally {
       setImportBusy(false);
     }
@@ -3977,7 +3978,11 @@ export function RunMode(props: RunModeProps) {
                 value={manualPicture}
                 onChange={(next) => {
                   setManualPicture(next);
-                  if (next.trim()) setUseOwnPicture(true);
+                  if (next.trim()) {
+                    setUseOwnPicture(true);
+                    return;
+                  }
+                  setUseOwnPicture(Boolean(flowStateForCard?.picture_uploaded));
                 }}
                 onError={onError}
               />
