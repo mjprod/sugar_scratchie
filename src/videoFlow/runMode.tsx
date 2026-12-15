@@ -3941,14 +3941,15 @@ export function RunMode(props: RunModeProps) {
               onOverlapPromptChange={onOverlapPromptChange}
               onOverlapEnabledChange={onOverlapPromptEnabledChange}
             />
-            {useOwnPicture ? (
+            {useOwnPicture && !promptsDirty ? (
               <Text color="orange" size="2">
                 AI picture is off because you chose your own picture. Untick{" "}
                 <strong>Use my own picture</strong> below to make one with {sourceImageLabel}.
               </Text>
-            ) : (
+            ) : null}
+            {(!useOwnPicture || promptsDirty) ? (
               <PromptSaveRow dirty={promptsDirty} saving={draftSaving} onSave={onSaveDraft} />
-            )}
+            ) : null}
             <Separator size="4" />
             <Heading as="h3" size="3">
               Or add your own picture
