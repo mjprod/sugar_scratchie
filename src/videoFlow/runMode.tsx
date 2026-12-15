@@ -2937,6 +2937,8 @@ export function RunMode(props: RunModeProps) {
   const handledMeshJobId = useRef("");
   // Tracks which card async flow-state fetches belong to.
   const desiredFlowCardIdRef = useRef(cardId.trim());
+  const ownPictureManualRef = useRef(false);
+  const syncedPictureUploadedRef = useRef<boolean | null>(null);
   // Bumped when the operator approves or rejects, so an older state fetch
   // cannot paint the clip as still waiting and ask for a second approval.
   const flowStateEpochRef = useRef(0);
@@ -3238,17 +3240,30 @@ export function RunMode(props: RunModeProps) {
   const flowStateForCard =
     flowState && flowState.card_id === cardId.trim() ? flowState : null;
   useEffect(() => {
+    ownPictureManualRef.current = false;
+    syncedPictureUploadedRef.current = null;
+    setPictureImportNote(null);
+  }, [cardId]);
+  useEffect(() => {
     const id = cardId.trim();
     if (!flowState || flowState.card_id !== id) {
       // Stale or not-yet-loaded state: keep AI picture off until we know this card.
+      syncedPictureUploadedRef.current = null;
       setUseOwnPicture(true);
       return;
     }
-    setUseOwnPicture(Boolean(flowState.picture_uploaded));
-  }, [cardId, flowState]);
-  useEffect(() => {
-    setPictureImportNote(null);
-  }, [cardId]);
+    const uploaded = Boolean(flowState.picture_uploaded);
+    const prevUploaded = syncedPictureUploadedRef.current;
+    if (prevUploaded !== uploaded) {
+      syncedPictureUploadedRef.current = uploaded;
+      ownPictureManualRef.current = false;
+      setUseOwnPicture(uploaded);
+      return;
+    }
+    if (!ownPictureManualRef.current) {
+      setUseOwnPicture(uploaded);
+    }
+  }, [cardId, flowState?.card_id, flowState?.picture_uploaded]);
 
   const pictureApiReady = kleinSource ? kleinReady : canUseSourceAi;
   const stepApiReady =
@@ -3386,6 +3401,7 @@ export function RunMode(props: RunModeProps) {
       const message = caught instanceof Error ? caught.message : String(caught);
       onError(message);
       setPictureImportNote({ ok: false, text: apiErrorText(message) });
+      ownPictureManualRef.current = false;
       setUseOwnPicture(Boolean(flowStateForCard?.picture_uploaded));
     } finally {
       setImportBusy(false);
@@ -3958,7 +3974,10 @@ export function RunMode(props: RunModeProps) {
               <Checkbox
                 checked={useOwnPicture}
                 disabled={ownPictureControlsDisabled}
-                onCheckedChange={(checked) => setUseOwnPicture(checked === true)}
+                onCheckedChange={(checked) => {
+                  ownPictureManualRef.current = true;
+                  setUseOwnPicture(checked === true);
+                }}
               />
               Use my own picture (turns off the AI picture)
             </label>
@@ -3980,9 +3999,11 @@ export function RunMode(props: RunModeProps) {
                 onChange={(next) => {
                   setManualPicture(next);
                   if (next.trim()) {
+                    ownPictureManualRef.current = true;
                     setUseOwnPicture(true);
                     return;
                   }
+                  ownPictureManualRef.current = false;
                   setUseOwnPicture(Boolean(flowStateForCard?.picture_uploaded));
                 }}
                 onError={onError}
