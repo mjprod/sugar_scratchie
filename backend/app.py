@@ -2606,10 +2606,12 @@ def preview_file(path: str) -> FileResponse:
     target = workspace_path(path, must_exist=True)
     if not target.is_file():
         raise HTTPException(status_code=404, detail=f"File not found: {path}")
-    # Work-dir clips are rewritten in place — never let the browser keep a stale frame.
+    # Work-dir clips and stills (picture-N.png) are rewritten in place — never
+    # let the browser keep a stale frame.
+    in_flow_work = (ROOT / ".tmp" / "video-flow") in target.parents
     headers = (
         {"Cache-Control": "no-store, max-age=0"}
-        if target.suffix.lower() in {".mp4", ".webm", ".mov"}
+        if in_flow_work or target.suffix.lower() in {".mp4", ".webm", ".mov"}
         else None
     )
     return FileResponse(target, headers=headers)
