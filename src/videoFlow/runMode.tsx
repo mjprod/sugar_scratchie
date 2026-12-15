@@ -3390,6 +3390,9 @@ export function RunMode(props: RunModeProps) {
         },
       );
       applyFlowState(next);
+      ownPictureManualRef.current = false;
+      syncedPictureUploadedRef.current = true;
+      setUseOwnPicture(true);
       setManualPicture("");
       setCardMediaRevision(Date.now());
       setPictureImportNote({
