@@ -335,6 +335,7 @@ export function PictureFlowPage() {
   const flowState = useVideoFlowState({
     disableBackgroundRefresh: true,
     disableDraftAutosave: true,
+    preserveCardQuery: true,
   });
   const queryCard = useMemo(() => readQuery("card"), []);
   const flowCardId = flowState.cardId.trim();

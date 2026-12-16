@@ -757,7 +757,9 @@ export function useVideoFlowState(options: UseVideoFlowStateOptions = {}) {
           // an older card from a stale URL. Keep the girl that card belongs to.
           const listed = list.find((entry) => entry.card_id === bootCard);
           keepModel(listed?.draft?.model_id?.trim() || bootModel);
-          params.delete("card");
+          if (!optionsRef.current.preserveCardQuery) {
+            params.delete("card");
+          }
           const query = params.toString();
           window.history.replaceState(
             null,
