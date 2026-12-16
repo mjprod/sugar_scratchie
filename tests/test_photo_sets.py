@@ -275,6 +275,54 @@ def test_deleted_photo_set_is_not_recreated(db_session, tmp_path):
     assert exc.value.status_code == 404
 
 
+def test_legacy_workshop_urls_use_card_path(db_session, tmp_path):
+    model_id, theme_id = _model_and_theme(db_session)
+    root = tmp_path.resolve()
+    set_id = f"{model_id}_urls"
+    sets_dir = root / "public" / "photo-scratch"
+    legacy = root / "public" / "cards" / set_id / "photo-scratch"
+    slot_dir = legacy / "slot_01"
+    slot_dir.mkdir(parents=True)
+    (slot_dir / "mesh.json").write_text("{}")
+    (legacy / "index.json").write_text("[]")
+
+    url = photo_scratch_slot_mesh_url(sets_dir, set_id, "slot_01")
+    assert f"/cards/{set_id}/photo-scratch/" in url
+
+
+def test_migration_index_rewrite_is_per_set(db_session, tmp_path):
+    model_id, theme_id = _model_and_theme(db_session)
+    root = tmp_path.resolve()
+    moved_id = f"{model_id}_moved"
+    stuck_id = f"{model_id}_stuck"
+    db_session.add(MotionCard(id=moved_id, label="Moved", model_id=model_id, theme_id=theme_id))
+    db_session.add(MotionCard(id=stuck_id, label="Stuck", model_id=model_id, theme_id=theme_id))
+    db_session.flush()
+    moved_legacy = root / "public" / "cards" / moved_id / "photo-scratch"
+    stuck_legacy = root / "public" / "cards" / stuck_id / "photo-scratch"
+    moved_legacy.mkdir(parents=True)
+    stuck_legacy.mkdir(parents=True)
+    (root / "public" / "photo-scratch" / stuck_id).mkdir(parents=True)
+    catalog = root / "public" / "photo-scratch" / "index.json"
+    moved_url = f"/cards/{moved_id}/photo-scratch/slot_01/bg.jpg"
+    stuck_url = f"/cards/{stuck_id}/photo-scratch/slot_01/bg.jpg"
+    catalog.write_text(
+        json.dumps(
+            [
+                {"id": f"{moved_id}_slot_01", "background": moved_url},
+                {"id": f"{stuck_id}_slot_01", "background": stuck_url},
+            ]
+        )
+    )
+
+    migrate_motion_card_workshops(db_session, root)
+
+    entries = json.loads(catalog.read_text())
+    by_id = {entry["id"]: entry["background"] for entry in entries}
+    assert by_id[f"{moved_id}_slot_01"] == f"/photo-scratch/{moved_id}/slot_01/bg.jpg"
+    assert by_id[f"{stuck_id}_slot_01"] == stuck_url
+
+
 def test_photo_set_published_count_is_published_only(db_session, tmp_path):
     model_id, theme_id = _model_and_theme(db_session)
     set_id = f"{model_id}_counts"

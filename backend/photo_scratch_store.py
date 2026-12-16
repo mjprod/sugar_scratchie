@@ -127,6 +127,22 @@ def _park_workshop_dir(path: Path) -> Path:
     return parked
 
 
+_MIGRATION_LOCK_KEY = "photo_workshop_migration_lock"
+
+
+def _release_photo_workshop_migration_lock(session: Session) -> None:
+    handle = session.info.pop(_MIGRATION_LOCK_KEY, None)
+    if handle is None:
+        return
+    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    handle.close()
+
+
+def release_photo_workshop_migration_lock(session: Session) -> None:
+    """Drop the startup migration lock after the boot transaction commits or rolls back."""
+    _release_photo_workshop_migration_lock(session)
+
+
 def _deleted_photo_sets_path(root: Path) -> Path:
     return root / ".tmp" / "deleted_photo_sets.json"
 
