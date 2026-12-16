@@ -474,9 +474,7 @@ export function PictureFlowPage() {
     };
   }, [modelForMotion, openCardMatchesFlowDraft]);
 
-  const panelImage = openCardMatchesFlowDraft
-    ? flowState.image
-    : modelMainImage || flowState.image;
+  const panelImage = openCardMatchesFlowDraft ? flowState.image : modelMainImage;
   const panelBikini = openCardMatchesFlowDraft ? flowState.bikiniImage : "";
   const panelUniform = openCardMatchesFlowDraft ? flowState.dressReferenceImage : "";
   const panelTheme = openCardMatchesFlowDraft ? flowState.theme : "";
