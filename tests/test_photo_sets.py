@@ -253,6 +253,28 @@ def test_ensure_photo_set_does_not_hide_legacy_workshop(db_session, tmp_path):
     assert slots[0].background
 
 
+def test_deleted_photo_set_can_be_recreated_explicitly(
+    sets_client, db_session, root, dashboard_headers
+):
+    model_id, theme_id = _model_and_theme(db_session)
+    set_id = f"{model_id}_reborn"
+    db_session.add(
+        PhotoSet(id=set_id, label="Old", model_id=model_id, theme_id=theme_id)
+    )
+    db_session.flush()
+    delete_photo_set(db_session, root, set_id)
+    db_session.commit()
+
+    created = sets_client.post(
+        "/api/photo-sets",
+        json={"model_id": model_id, "theme_id": theme_id, "id": set_id},
+        headers=dashboard_headers,
+    )
+    assert created.status_code == 200, created.text
+    detail = sets_client.get(f"/api/photo-sets/{set_id}")
+    assert detail.status_code == 200, detail.text
+
+
 def test_deleted_photo_set_is_not_recreated(db_session, tmp_path):
     model_id, theme_id = _model_and_theme(db_session)
     root = tmp_path.resolve()
@@ -308,16 +330,21 @@ def test_migration_index_rewrite_is_per_set(db_session, tmp_path):
     stuck_url = f"/cards/{stuck_id}/photo-scratch/slot_01/bg.jpg"
     catalog.write_text(
         json.dumps(
-            [
-                {"id": f"{moved_id}_slot_01", "background": moved_url},
-                {"id": f"{stuck_id}_slot_01", "background": stuck_url},
-            ]
+            {
+                "cards": [
+                    {"id": f"{moved_id}_slot_01", "background": moved_url},
+                    {"id": f"{stuck_id}_slot_01", "background": stuck_url},
+                ]
+            }
         )
     )
 
     migrate_motion_card_workshops(db_session, root)
 
-    entries = json.loads(catalog.read_text())
+    catalog_data = json.loads(catalog.read_text())
+    entries = (
+        catalog_data["cards"] if isinstance(catalog_data, dict) else catalog_data
+    )
     by_id = {entry["id"]: entry["background"] for entry in entries}
     assert by_id[f"{moved_id}_slot_01"] == f"/photo-scratch/{moved_id}/slot_01/bg.jpg"
     assert by_id[f"{stuck_id}_slot_01"] == stuck_url

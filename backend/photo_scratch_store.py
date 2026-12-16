@@ -160,6 +160,18 @@ def _load_deleted_photo_set_ids(root: Path) -> set[str]:
     return {str(item).strip() for item in data if str(item).strip()}
 
 
+def _clear_deleted_photo_set(root: Path, set_id: str) -> None:
+    path = _deleted_photo_sets_path(root)
+    deleted = _load_deleted_photo_set_ids(root)
+    if set_id not in deleted:
+        return
+    deleted.remove(set_id)
+    if deleted:
+        path.write_text(json.dumps(sorted(deleted), indent=2) + "\n")
+    elif path.is_file():
+        path.unlink(missing_ok=True)
+
+
 def _record_deleted_photo_set(root: Path, set_id: str) -> None:
     path = _deleted_photo_sets_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -319,6 +331,49 @@ def _read_legacy_index(root: Path) -> list[dict]:
     if not isinstance(data, dict) or not isinstance(data.get("cards"), list):
         return []
     return [entry for entry in data["cards"] if isinstance(entry, dict)]
+
+
+def _rewrite_catalog_index_file(index: Path, url_rewrite_set_ids: set[str]) -> bool:
+    """Rewrite legacy workshop URLs in catalog entries for the given set ids."""
+    if not url_rewrite_set_ids:
+        return False
+    try:
+        data = json.loads(index.read_text())
+    except (OSError, ValueError):
+        return False
+    entries: list[dict] | None = None
+    envelope: dict | None = None
+    if isinstance(data, list):
+        entries = [entry for entry in data if isinstance(entry, dict)]
+    elif isinstance(data, dict) and isinstance(data.get("cards"), list):
+        envelope = data
+        entries = [entry for entry in data["cards"] if isinstance(entry, dict)]
+    if entries is None:
+        return False
+    changed = False
+    for entry in entries:
+        entry_id = _optional_str(entry.get("id"))
+        parsed = _parse_published_id(entry_id) if entry_id else None
+        entry_set_id = parsed[0] if parsed else None
+        if entry_set_id not in url_rewrite_set_ids:
+            continue
+        blob = json.dumps(entry, sort_keys=True)
+        updated_blob = rewrite_legacy_workshop_urls(blob)
+        if updated_blob == blob:
+            continue
+        refreshed = json.loads(updated_blob)
+        if isinstance(refreshed, dict):
+            entry.clear()
+            entry.update(refreshed)
+            changed = True
+    if not changed:
+        return False
+    if envelope is not None:
+        envelope["cards"] = entries
+        index.write_text(json.dumps(envelope, indent=2) + "\n")
+    else:
+        index.write_text(json.dumps(entries, indent=2) + "\n")
+    return True
 
 
 def _row_to_info(row: PhotoScratchCard, themes_dir: Path) -> PhotoScratchCardInfo:
@@ -488,22 +543,22 @@ def require_photo_set(db: Session, set_id: str) -> PhotoSet:
 
 def ensure_photo_set_for_workshop(db: Session, root: Path, set_id: str) -> PhotoSet:
     """Ensure a catalog row exists for an on-disk workshop (motion card, Video Flow, migration)."""
-    if _is_photo_set_deleted(root, set_id):
-        raise HTTPException(status_code=404, detail=f"Photo set not found: {set_id}")
     row = db.get(PhotoSet, set_id)
     if row is not None:
         return row
+    if _is_photo_set_deleted(root, set_id):
+        raise HTTPException(status_code=404, detail=f"Photo set not found: {set_id}")
     _relocate_legacy_workshop(root, set_id)
     label, model_id, theme_id = _legacy_set_details(db, root, set_id)
     return ensure_photo_set(db, root, set_id, label=label, model_id=model_id, theme_id=theme_id)
 
 
 def require_or_ensure_photo_set(db: Session, root: Path, set_id: str) -> PhotoSet:
-    if _is_photo_set_deleted(root, set_id):
-        raise HTTPException(status_code=404, detail=f"Photo set not found: {set_id}")
     row = db.get(PhotoSet, set_id)
     if row is not None:
         return row
+    if _is_photo_set_deleted(root, set_id):
+        raise HTTPException(status_code=404, detail=f"Photo set not found: {set_id}")
     cards_dir = root / "public" / "cards"
     sets_home = photo_sets_dir(root) / set_id
     legacy = cards_dir / set_id / "photo-scratch"
@@ -561,6 +616,7 @@ def create_photo_set(db: Session, root: Path, request: CreatePhotoSetRequest) ->
     )
     db.add(row)
     db.flush()
+    _clear_deleted_photo_set(root, set_id)
     (photo_sets_dir(root) / set_id).mkdir(parents=True, exist_ok=True)
     return _set_info(row, root, 0)
 
@@ -873,32 +929,8 @@ def migrate_motion_card_workshops(
         db.flush()
 
         index = _index_path(root)
-        if index.is_file() and url_rewrite_set_ids:
-            try:
-                entries = json.loads(index.read_text())
-            except (OSError, ValueError):
-                entries = None
-            if isinstance(entries, list):
-                changed = False
-                for entry in entries:
-                    if not isinstance(entry, dict):
-                        continue
-                    entry_id = _optional_str(entry.get("id"))
-                    parsed = _parse_published_id(entry_id) if entry_id else None
-                    entry_set_id = parsed[0] if parsed else None
-                    if entry_set_id not in url_rewrite_set_ids:
-                        continue
-                    blob = json.dumps(entry, sort_keys=True)
-                    updated_blob = rewrite_legacy_workshop_urls(blob)
-                    if updated_blob == blob:
-                        continue
-                    refreshed = json.loads(updated_blob)
-                    if isinstance(refreshed, dict):
-                        entry.clear()
-                        entry.update(refreshed)
-                        changed = True
-                if changed:
-                    index.write_text(json.dumps(entries, indent=2) + "\n")
+        if index.is_file():
+            _rewrite_catalog_index_file(index, url_rewrite_set_ids)
     except Exception:
         _release_photo_workshop_migration_lock(db)
         raise
