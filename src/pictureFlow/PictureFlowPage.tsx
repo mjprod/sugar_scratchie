@@ -332,7 +332,10 @@ async function autoSaveRandomSymbols(
 
 /** Prep screen: Video Flow pipeline boxes + detail screen on the right. */
 export function PictureFlowPage() {
-  const flowState = useVideoFlowState();
+  const flowState = useVideoFlowState({
+    disableBackgroundRefresh: true,
+    disableDraftAutosave: true,
+  });
   const queryCard = useMemo(() => readQuery("card"), []);
   const flowCardId = flowState.cardId.trim();
   const modelForMotion = flowState.modelId.trim() || readQuery("model");

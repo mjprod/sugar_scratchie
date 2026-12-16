@@ -166,7 +166,18 @@ function draftPayload(
   };
 }
 
-export function useVideoFlowState() {
+export type UseVideoFlowStateOptions = {
+  /** Picture Flow: skip /api/jobs polling and background /api/health refresh. */
+  disableBackgroundRefresh?: boolean;
+  /** Picture Flow: skip localStorage + server draft autosave. */
+  disableDraftAutosave?: boolean;
+  /** Keep ?card= in the URL on boot (shareable Picture Flow links). */
+  preserveCardQuery?: boolean;
+};
+
+export function useVideoFlowState(options: UseVideoFlowStateOptions = {}) {
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
   const storedFlow = readStoredFlowJson();
   const initialFlow = storedFlow
     ? parseVideoFlowJson(stringifyVideoFlowJson(storedFlow))
@@ -692,6 +703,7 @@ export function useVideoFlowState() {
   );
 
   useEffect(() => {
+    if (optionsRef.current.disableBackgroundRefresh) return;
     // Health is fetched once, retried until the backend answers (it may still
     // be starting up), and re-checked when the window regains focus.
     let healthLoaded = false;
@@ -1003,6 +1015,7 @@ export function useVideoFlowState() {
   }, [image]);
 
   useEffect(() => {
+    if (optionsRef.current.disableDraftAutosave) return;
     if (bootPendingRef.current) return;
     const id = cardId.trim();
     if (!id) return;
