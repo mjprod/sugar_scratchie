@@ -828,25 +828,34 @@ def delete_model(
 
     row = _require_creator(db, model_id)
     slug = row.id
-    for card_id in _linked_card_ids(root, cards_dir, mesh_dir, slug):
+    linked_card_ids = _linked_card_ids(root, cards_dir, mesh_dir, slug)
+
+    def _owned_set_id(set_id: str) -> bool:
+        photo_set = db.get(PhotoSet, set_id)
+        if photo_set is None:
+            return False
+        return photo_set.model_id in (None, slug)
+
+    set_ids: set[str] = set(
+        db.scalars(select(PhotoSet.id).where(PhotoSet.model_id == slug)).all()
+    )
+    for card_id in linked_card_ids:
+        if _owned_set_id(card_id):
+            set_ids.add(card_id)
+    for set_id in db.scalars(
+        select(PhotoScratchCard.set_id)
+        .where(PhotoScratchCard.model_id == slug)
+        .distinct()
+    ).all():
+        if _owned_set_id(set_id):
+            set_ids.add(set_id)
+
+    for card_id in linked_card_ids:
         try:
             delete_card_standalone(root, cards_dir, mesh_dir, card_id)
         except HTTPException as exc:
             if exc.status_code != 404:
                 raise
-    set_ids: set[str] = set(
-        db.scalars(select(PhotoSet.id).where(PhotoSet.model_id == slug)).all()
-    )
-    set_ids.update(
-        db.scalars(
-            select(PhotoScratchCard.set_id)
-            .where(PhotoScratchCard.model_id == slug)
-            .distinct()
-        ).all()
-    )
-    for card_id in _linked_card_ids(root, cards_dir, mesh_dir, slug):
-        if db.get(PhotoSet, card_id) is not None:
-            set_ids.add(card_id)
     for set_id in set_ids:
         delete_photo_set(db, root, set_id)
     db.delete(row)
