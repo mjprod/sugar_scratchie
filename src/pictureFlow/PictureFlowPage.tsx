@@ -366,6 +366,8 @@ export function PictureFlowPage() {
   const openCardMatchesFlowDraft = Boolean(flowCardId) && flowCardId === cardId;
   const [modelMainImage, setModelMainImage] = useState("");
   const photosPanelRef = useRef<HTMLDivElement | null>(null);
+  /** Operator chose a motion card in the picker — boot must not override it. */
+  const userPickedMotionCardRef = useRef(false);
   const focusSlot = useMemo(() => readQuery("slot"), []);
   const autoStart = useMemo(() => readQuery("auto") === "1", []);
   const detailRef = useRef<HTMLElement | null>(null);
@@ -426,6 +428,7 @@ export function PictureFlowPage() {
     if (queryCard || !modelForMotion) {
       setModelMotionCards([]);
       setPickedCardId("");
+      userPickedMotionCardRef.current = false;
       setMotionLookup("idle");
       return;
     }
@@ -446,6 +449,9 @@ export function PictureFlowPage() {
         const cards = motionCardsForModel(modelForMotion, data);
         setModelMotionCards(cards);
         setPickedCardId((current) => {
+          if (userPickedMotionCardRef.current && current && cards.some((card) => card.id === current)) {
+            return current;
+          }
           if (flowCardId && cards.some((card) => card.id === flowCardId)) return flowCardId;
           if (current && cards.some((card) => card.id === current)) return current;
           return cards[0]?.id || "";
@@ -469,7 +475,9 @@ export function PictureFlowPage() {
 
   // Boot can set flowCardId after /api/assets returns — prefer that pick when valid.
   useEffect(() => {
-    if (queryCard || !flowCardId || modelMotionCards.length === 0) return;
+    if (queryCard || !flowCardId || modelMotionCards.length === 0 || userPickedMotionCardRef.current) {
+      return;
+    }
     setPickedCardId((current) => {
       if (current === flowCardId) return current;
       return modelMotionCards.some((card) => card.id === flowCardId) ? flowCardId : current;
@@ -957,7 +965,10 @@ export function PictureFlowPage() {
                   checked={card.id === cardId}
                   name="picture-flow-motion-card"
                   type="radio"
-                  onChange={() => setPickedCardId(card.id)}
+                  onChange={() => {
+                    userPickedMotionCardRef.current = true;
+                    setPickedCardId(card.id);
+                  }}
                 />
                 {card.label}
               </label>
