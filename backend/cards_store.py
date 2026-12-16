@@ -666,7 +666,11 @@ def delete_card(
     if mesh_path.is_file():
         mesh_path.unlink()
     if work_dir.exists():
-        shutil.rmtree(work_dir)
+        from backend.db.models import PhotoSet
+
+        # Migrated photo sets reuse the card id and still read Video Flow Setup paths.
+        if db.get(PhotoSet, card_id) is None:
+            shutil.rmtree(work_dir)
     write_cards_index(db, root, cards_dir, mesh_dir)
 
 

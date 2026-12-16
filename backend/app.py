@@ -206,6 +206,7 @@ from backend.photo_scratch_store import (
     list_photo_shelf,
     photo_sets_dir,
     published_slot_statuses,
+    require_or_ensure_photo_set,
     require_photo_set,
     set_published_card_price,
     set_published_card_status,
@@ -1117,7 +1118,7 @@ def _existing_photo_set(
 ) -> None:
     if not re.fullmatch(r"[a-z0-9_]+", set_id):
         raise HTTPException(status_code=400, detail="Invalid photo set id")
-    require_photo_set(db, set_id)
+    require_or_ensure_photo_set(db, ROOT, set_id)
 
 
 def _photo_slots_payload(db: Session, set_id: str, theme: str) -> list[dict]:

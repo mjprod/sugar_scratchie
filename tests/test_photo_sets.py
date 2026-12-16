@@ -10,7 +10,12 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from backend.db.models import Creator, MotionCard, PhotoScratchCard, PhotoSet, Theme
-from backend.photo_scratch_store import migrate_motion_card_workshops
+from backend.photo_scratch_store import (
+    delete_photo_set,
+    get_photo_set,
+    list_photo_sets,
+    migrate_motion_card_workshops,
+)
 
 
 @pytest.fixture
@@ -166,3 +171,89 @@ def test_startup_moves_motion_card_workshops_into_photo_sets(db_session, tmp_pat
     assert db_session.get(PhotoSet, orphan_id) is not None
 
     assert migrate_motion_card_workshops(db_session, root) == 0
+
+
+def test_delete_photo_set_keeps_files_on_rollback(db_session, tmp_path):
+    model_id, theme_id = _model_and_theme(db_session)
+    set_id = f"{model_id}_rollback"
+    root = tmp_path.resolve()
+    db_session.add(
+        PhotoSet(id=set_id, label="Rollback", model_id=model_id, theme_id=theme_id)
+    )
+    db_session.flush()
+    workshop = root / "public" / "photo-scratch" / set_id
+    workshop.mkdir(parents=True)
+    (workshop / "marker.txt").write_text("keep")
+
+    delete_photo_set(db_session, root, set_id)
+    assert not workshop.is_dir()
+    parked = next(workshop.parent.glob(f".{set_id}.*"))
+    assert (parked / "marker.txt").read_text() == "keep"
+
+    db_session.rollback()
+    assert workshop.is_dir()
+    assert (workshop / "marker.txt").read_text() == "keep"
+    assert db_session.get(PhotoSet, set_id) is not None
+
+
+def test_migration_skips_url_rewrite_when_workshop_not_moved(db_session, tmp_path):
+    model_id, theme_id = _model_and_theme(db_session)
+    root = tmp_path.resolve()
+    set_id = f"{model_id}_conflict"
+    db_session.add(MotionCard(id=set_id, label="Conflict", model_id=model_id, theme_id=theme_id))
+    db_session.flush()
+    legacy = root / "public" / "cards" / set_id / "photo-scratch"
+    legacy.mkdir(parents=True)
+    other = root / "public" / "photo-scratch" / set_id
+    other.mkdir(parents=True)
+    legacy_url = f"/cards/{set_id}/photo-scratch/slot_01/bg.jpg"
+    db_session.add(
+        PhotoScratchCard(
+            id=f"{set_id}_slot_01",
+            set_id=set_id,
+            slot_id="slot_01",
+            label="Photo",
+            model_id=model_id,
+            theme_id=theme_id,
+            background=legacy_url,
+            bikini="/b.jpg",
+            clothes="/c.jpg",
+            mesh="/m.json",
+        )
+    )
+    db_session.flush()
+
+    assert migrate_motion_card_workshops(db_session, root) == 0
+    row = db_session.get(PhotoScratchCard, f"{set_id}_slot_01")
+    assert row.background == legacy_url
+    assert legacy.is_dir()
+
+
+def test_photo_set_published_count_is_published_only(db_session, tmp_path):
+    model_id, theme_id = _model_and_theme(db_session)
+    set_id = f"{model_id}_counts"
+    root = tmp_path.resolve()
+    db_session.add(PhotoSet(id=set_id, label="Counts", model_id=model_id, theme_id=theme_id))
+    db_session.flush()
+    for slot, status in (("slot_01", "published"), ("slot_02", "unpublished")):
+        db_session.add(
+            PhotoScratchCard(
+                id=f"{set_id}_{slot}",
+                set_id=set_id,
+                slot_id=slot,
+                label="Photo",
+                model_id=model_id,
+                theme_id=theme_id,
+                background="/bg.png",
+                bikini="/bikini.png",
+                clothes="/clothes.png",
+                mesh="/mesh.json",
+                status=status,
+            )
+        )
+    db_session.flush()
+
+    info = get_photo_set(db_session, root, set_id)
+    assert info.published == 1
+    listed = next(entry for entry in list_photo_sets(db_session, root, model_id) if entry.id == set_id)
+    assert listed.published == 1

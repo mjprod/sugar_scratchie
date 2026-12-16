@@ -2178,6 +2178,19 @@ def run_generate_photo_scratch_layer(
     if layer_type not in PHOTO_SCRATCH_LAYER_NAMES:
         raise RuntimeError(f"Unknown photo-scratch layer: {layer_type}")
 
+    import backend.db.engine as db_engine
+    from backend.photo_scratch_store import ensure_photo_set_for_workshop
+
+    db_engine.get_engine()
+    assert db_engine.SessionLocal is not None
+    with db_engine.SessionLocal() as session:
+        try:
+            ensure_photo_set_for_workshop(session, ROOT, set_id)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+
     ai_provider = normalize_provider(provider)
     source_image_model = normalize_source_image_model(image_model, provider=provider)
 

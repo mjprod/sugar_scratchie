@@ -61,8 +61,26 @@ def downgrade() -> None:
         """
         ALTER TABLE photo_scratch_cards
             DROP CONSTRAINT IF EXISTS photo_scratch_cards_set_id_fkey;
-        DELETE FROM photo_scratch_cards AS photo
-        WHERE NOT EXISTS (SELECT 1 FROM cards WHERE cards.id = photo.set_id);
+        INSERT INTO cards (
+            id, label, model_id, theme_id, sort_order, photos, status,
+            price, tier, replay_price, max_win, created_at, updated_at
+        )
+        SELECT
+            ps.id,
+            ps.label,
+            ps.model_id,
+            ps.theme_id,
+            ps.sort_order,
+            '[]'::jsonb,
+            'unpublished',
+            0,
+            'standard',
+            0,
+            0,
+            ps.created_at,
+            ps.updated_at
+        FROM photo_sets AS ps
+        WHERE NOT EXISTS (SELECT 1 FROM cards WHERE cards.id = ps.id);
         ALTER INDEX photo_scratch_cards_set_idx RENAME TO photo_scratch_cards_card_idx;
         ALTER INDEX photo_scratch_cards_set_slot_uq RENAME TO photo_scratch_cards_card_slot_uq;
         ALTER TABLE photo_scratch_cards RENAME COLUMN set_id TO card_id;

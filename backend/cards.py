@@ -480,7 +480,14 @@ def optional_card_price(value: object) -> int | None:
 
 
 def _photo_scratch_dir(sets_dir: Path, set_id: str) -> Path:
-    return sets_dir / set_id
+    """Workshop root for one set (prefers photo-scratch/<id>, else legacy card folder)."""
+    new_home = sets_dir / set_id
+    if new_home.is_dir():
+        return new_home
+    legacy = _photo_scratch_root(sets_dir) / "public" / "cards" / set_id / "photo-scratch"
+    if legacy.is_dir():
+        return legacy
+    return new_home
 
 
 def _photo_scratch_index_path(sets_dir: Path, set_id: str) -> Path:

@@ -1,16 +1,19 @@
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
 import re
 import shutil
+import uuid
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, event, func, select
 from sqlalchemy.orm import Session
 
 from backend.cards import (
@@ -83,6 +86,54 @@ class UpdatePhotoSetRequest(BaseModel):
 
 def photo_sets_dir(root: Path) -> Path:
     return root / "public" / "photo-scratch"
+
+
+# Workshop files are removed only after the DB transaction commits (see delete_photo_set).
+_PHOTO_SET_FS_JOBS = "photo_set_fs_jobs"
+
+
+def _schedule_photo_set_fs(
+    db: Session,
+    *,
+    undo: Callable[[], None],
+    finish: Callable[[], None],
+) -> None:
+    jobs: list[tuple[Callable[[], None], Callable[[], None]]] = db.info.setdefault(
+        _PHOTO_SET_FS_JOBS, []
+    )
+    jobs.append((undo, finish))
+
+
+def _finish_photo_set_fs(session: Session) -> None:
+    jobs = session.info.pop(_PHOTO_SET_FS_JOBS, [])
+    for _undo, finish in jobs:
+        finish()
+
+
+def _undo_photo_set_fs(session: Session) -> None:
+    jobs = session.info.pop(_PHOTO_SET_FS_JOBS, [])
+    for undo, _finish in reversed(jobs):
+        undo()
+
+
+event.listen(Session, "after_commit", _finish_photo_set_fs)
+event.listen(Session, "after_rollback", _undo_photo_set_fs)
+
+
+def _park_workshop_dir(path: Path) -> Path:
+    parked = path.with_name(f".{path.name}.{uuid.uuid4().hex}")
+    path.rename(parked)
+    return parked
+
+
+def _photo_workshop_migration_lock(root: Path):
+    """Serialize startup workshop moves across workers (non-blocking for other work)."""
+    lock_dir = root / ".tmp"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = lock_dir / "photo_workshop_migration.lock"
+    handle = lock_path.open("a+")
+    fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    return handle
 
 
 def _media_public(value: str | None) -> str:
@@ -342,7 +393,10 @@ def list_photo_sets(db: Session, root: Path, model_id: str = "") -> list[PhotoSe
     published = dict(
         db.execute(
             select(PhotoScratchCard.set_id, func.count())
-            .where(PhotoScratchCard.set_id.in_([row.id for row in rows]))
+            .where(
+                PhotoScratchCard.set_id.in_([row.id for row in rows]),
+                PhotoScratchCard.status == "published",
+            )
             .group_by(PhotoScratchCard.set_id)
         ).all()
     ) if rows else {}
@@ -356,13 +410,39 @@ def require_photo_set(db: Session, set_id: str) -> PhotoSet:
     return row
 
 
+def ensure_photo_set_for_workshop(db: Session, root: Path, set_id: str) -> PhotoSet:
+    """Ensure a catalog row exists for an on-disk workshop (motion card, Video Flow, migration)."""
+    row = db.get(PhotoSet, set_id)
+    if row is not None:
+        return row
+    label, model_id, theme_id = _legacy_set_details(db, root, set_id)
+    return ensure_photo_set(db, root, set_id, label=label, model_id=model_id, theme_id=theme_id)
+
+
+def require_or_ensure_photo_set(db: Session, root: Path, set_id: str) -> PhotoSet:
+    row = db.get(PhotoSet, set_id)
+    if row is not None:
+        return row
+    cards_dir = root / "public" / "cards"
+    sets_home = photo_sets_dir(root) / set_id
+    legacy = cards_dir / set_id / "photo-scratch"
+    motion = db.get(MotionCard, set_id)
+    flow_draft = root / ".tmp" / "video-flow" / set_id
+    if motion is None and not sets_home.is_dir() and not legacy.is_dir() and not flow_draft.is_dir():
+        raise HTTPException(status_code=404, detail=f"Photo set not found: {set_id}")
+    return ensure_photo_set_for_workshop(db, root, set_id)
+
+
 def get_photo_set(db: Session, root: Path, set_id: str) -> PhotoSetInfo:
     row = require_photo_set(db, set_id)
     published = int(
         db.scalar(
             select(func.count())
             .select_from(PhotoScratchCard)
-            .where(PhotoScratchCard.set_id == set_id)
+            .where(
+                PhotoScratchCard.set_id == set_id,
+                PhotoScratchCard.status == "published",
+            )
         )
         or 0
     )
@@ -452,11 +532,24 @@ def update_photo_set(
 def delete_photo_set(db: Session, root: Path, set_id: str) -> None:
     """Remove the set, its published photos (FK cascade), and its workshop files."""
     row = require_photo_set(db, set_id)
+    folder = photo_sets_dir(root) / set_id
+    parked: Path | None = None
+    if folder.is_dir():
+        parked = _park_workshop_dir(folder)
     db.delete(row)
     db.flush()
-    folder = photo_sets_dir(root) / set_id
-    if folder.is_dir():
-        shutil.rmtree(folder)
+    if parked is None:
+        return
+
+    def undo() -> None:
+        if parked is not None and parked.is_dir() and not folder.is_dir():
+            parked.rename(folder)
+
+    def finish() -> None:
+        if parked is not None and parked.is_dir():
+            shutil.rmtree(parked, ignore_errors=True)
+
+    _schedule_photo_set_fs(db, undo=undo, finish=finish)
 
 
 # ── Published catalog ─────────────────────────────────────────────────────────
@@ -583,6 +676,17 @@ def _legacy_set_details(
     return label, str(draft.get("model_id") or "").strip() or None, theme_id
 
 
+def _workshop_urls_safe_to_rewrite(
+    cards_dir: Path, sets_dir: Path, set_id: str, *, migrated_here: bool
+) -> bool:
+    """True when stored URLs may point at photo-scratch/<id> instead of the card path."""
+    if migrated_here:
+        return True
+    legacy = cards_dir / set_id / "photo-scratch"
+    target = sets_dir / set_id
+    return target.is_dir() and not legacy.is_dir()
+
+
 def migrate_motion_card_workshops(db: Session, root: Path) -> int:
     """Move photo workshops out of motion card folders into photo sets.
 
@@ -592,49 +696,80 @@ def migrate_motion_card_workshops(db: Session, root: Path) -> int:
     cards_dir = root / "public" / "cards"
     sets_dir = photo_sets_dir(root)
     moved = 0
-    if cards_dir.is_dir():
-        for legacy in sorted(cards_dir.glob("*/photo-scratch")):
-            set_id = legacy.parent.name
-            if not legacy.is_dir() or not CARD_ID_PATTERN.fullmatch(set_id):
-                continue
-            target = sets_dir / set_id
-            if target.exists():
-                logger.warning(
-                    "Photo workshop %s not moved: %s already exists", legacy, target
+    url_rewrite_set_ids: set[str] = set()
+
+    lock = _photo_workshop_migration_lock(root)
+    try:
+        if cards_dir.is_dir():
+            for legacy in sorted(cards_dir.glob("*/photo-scratch")):
+                set_id = legacy.parent.name
+                if not legacy.is_dir() or not CARD_ID_PATTERN.fullmatch(set_id):
+                    continue
+                target = sets_dir / set_id
+                if target.exists():
+                    if legacy.is_dir():
+                        logger.warning(
+                            "Photo workshop %s not moved: %s already exists",
+                            legacy,
+                            target,
+                        )
+                        continue
+                    url_rewrite_set_ids.add(set_id)
+                    continue
+                sets_dir.mkdir(parents=True, exist_ok=True)
+                try:
+                    shutil.move(str(legacy), str(target))
+                except FileNotFoundError:
+                    if target.is_dir():
+                        url_rewrite_set_ids.add(set_id)
+                        continue
+                    raise
+                except OSError:
+                    if target.is_dir() and not legacy.is_dir():
+                        url_rewrite_set_ids.add(set_id)
+                        continue
+                    raise
+                _rewrite_json_files(target)
+                url_rewrite_set_ids.add(set_id)
+                moved += 1
+
+        # Also adopts folders moved by an earlier run that failed before its DB commit.
+        if sets_dir.is_dir():
+            for folder in sorted(sets_dir.iterdir()):
+                set_id = folder.name
+                if not folder.is_dir() or not CARD_ID_PATTERN.fullmatch(set_id):
+                    continue
+                if _workshop_urls_safe_to_rewrite(
+                    cards_dir, sets_dir, set_id, migrated_here=set_id in url_rewrite_set_ids
+                ):
+                    url_rewrite_set_ids.add(set_id)
+                if db.get(PhotoSet, set_id) is not None:
+                    continue
+                label, model_id, theme_id = _legacy_set_details(db, root, set_id)
+                ensure_photo_set(
+                    db, root, set_id, label=label, model_id=model_id, theme_id=theme_id
                 )
-                continue
-            sets_dir.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(legacy), str(target))
-            _rewrite_json_files(target)
-            moved += 1
 
-    # Also adopts folders moved by an earlier run that failed before its DB commit.
-    if sets_dir.is_dir():
-        for folder in sorted(sets_dir.iterdir()):
-            set_id = folder.name
-            if not folder.is_dir() or not CARD_ID_PATTERN.fullmatch(set_id):
+        for row in db.scalars(select(PhotoScratchCard)):
+            if row.set_id not in url_rewrite_set_ids:
                 continue
-            if db.get(PhotoSet, set_id) is not None:
-                continue
-            label, model_id, theme_id = _legacy_set_details(db, root, set_id)
-            ensure_photo_set(
-                db, root, set_id, label=label, model_id=model_id, theme_id=theme_id
-            )
+            for field in ("background", "bikini", "clothes", "mesh"):
+                value = getattr(row, field) or ""
+                updated = rewrite_legacy_workshop_urls(value)
+                if updated != value:
+                    setattr(row, field, updated)
+        db.flush()
 
-    for row in db.scalars(select(PhotoScratchCard)):
-        for field in ("background", "bikini", "clothes", "mesh"):
-            value = getattr(row, field) or ""
-            updated = rewrite_legacy_workshop_urls(value)
-            if updated != value:
-                setattr(row, field, updated)
-    db.flush()
+        index = _index_path(root)
+        if index.is_file() and url_rewrite_set_ids:
+            text = index.read_text()
+            updated = rewrite_legacy_workshop_urls(text)
+            if updated != text:
+                index.write_text(updated)
+    finally:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+        lock.close()
 
-    index = _index_path(root)
-    if index.is_file():
-        text = index.read_text()
-        updated = rewrite_legacy_workshop_urls(text)
-        if updated != text:
-            index.write_text(updated)
     if moved:
         logger.info("Moved %d photo workshop(s) out of motion card folders", moved)
     return moved
@@ -643,7 +778,13 @@ def migrate_motion_card_workshops(db: Session, root: Path) -> int:
 def ensure_photo_scratch_bootstrapped(
     db: Session, root: Path, *, migrate_workshops: bool = True
 ) -> list[PhotoScratchCardInfo]:
-    """Move legacy workshops into photo sets, then seed published rows from the legacy index."""
+    """Move legacy workshops into photo sets, then seed published rows from the legacy index.
+
+    Set ``PHOTO_WORKSHOP_MIGRATION=0`` to skip the move (pytest uses this so real
+    cards are not relocated). With migration off, workshop I/O still works via
+    ``public/cards/<id>/photo-scratch`` when the set folder is absent; URL rewrites
+    in Postgres are also skipped.
+    """
     if migrate_workshops:
         migrate_motion_card_workshops(db, root)
     if _row_count(db) == 0:
