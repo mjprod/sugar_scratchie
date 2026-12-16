@@ -350,24 +350,37 @@ export function PictureFlowPage() {
     preserveCardQuery: true,
   });
   // ?card= is the old name; Models and the gallery link sets by the same id.
-  const querySet = useMemo(() => readQuery("set") || readQuery("card"), []);
+  const initialQuerySet = useMemo(() => readQuery("set") || readQuery("card"), []);
   const flowCardId = flowState.cardId.trim();
   const [photoSets, setPhotoSets] = useState<PhotoSet[]>([]);
   const [themes, setThemes] = useState<ThemeInfo[]>([]);
   const [setsLookup, setSetsLookup] = useState<"loading" | "done">("loading");
   const [setsLookupError, setSetsLookupError] = useState("");
   const [setBusy, setSetBusy] = useState(false);
-  const [pickedSetId, setPickedSetId] = useState(querySet);
+  const [pickedSetId, setPickedSetId] = useState(initialQuerySet);
+  const setPickerBootstrappedRef = useRef(false);
   const setId = pickedSetId;
   const openSet = photoSets.find((set) => set.id === setId) ?? null;
   const modelId =
-    photoSets.find((set) => set.id === querySet)?.model_id ||
+    photoSets.find((set) => set.id === pickedSetId)?.model_id ||
+    photoSets.find((set) => set.id === initialQuerySet)?.model_id ||
     flowState.modelId.trim() ||
     readQuery("model");
-  const modelSets = useMemo(
-    () => photoSets.filter((set) => (set.model_id || "") === modelId),
-    [photoSets, modelId],
-  );
+  const modelSets = useMemo(() => {
+    const filtered = modelId
+      ? photoSets.filter((set) => (set.model_id || "") === modelId)
+      : photoSets;
+    const seen = new Set(filtered.map((set) => set.id));
+    for (const id of [pickedSetId, initialQuerySet]) {
+      if (!id || seen.has(id)) continue;
+      const row = photoSets.find((set) => set.id === id);
+      if (row) {
+        filtered.push(row);
+        seen.add(id);
+      }
+    }
+    return filtered;
+  }, [photoSets, modelId, pickedSetId, initialQuerySet]);
   // Sets made by Video Flow share the draft's id; reuse that draft's Setup references.
   const flowDraftMatchesSet = Boolean(flowCardId) && flowCardId === setId;
   const setThemeLabel = openSet?.theme_id
@@ -451,18 +464,23 @@ export function PictureFlowPage() {
 
   useEffect(() => {
     if (setsLookup !== "done") return;
-    if (querySet && modelSets.some((set) => set.id === querySet)) {
-      if (pickedSetId !== querySet) setPickedSetId(querySet);
+    if (!setPickerBootstrappedRef.current) {
+      setPickerBootstrappedRef.current = true;
+      const linked = initialQuerySet.trim();
+      if (linked && photoSets.some((set) => set.id === linked)) {
+        if (pickedSetId !== linked) setPickedSetId(linked);
+        return;
+      }
+    }
+    if (pickedSetId && photoSets.some((set) => set.id === pickedSetId)) {
       return;
     }
     if (modelSets.length === 0) {
-      if (pickedSetId) setPickedSetId("");
+      if (!setsLookupError && pickedSetId) setPickedSetId("");
       return;
     }
-    if (!setId || !modelSets.some((set) => set.id === setId)) {
-      setPickedSetId(modelSets[0]!.id);
-    }
-  }, [setsLookup, querySet, modelSets, setId, pickedSetId]);
+    setPickedSetId(modelSets[0]!.id);
+  }, [setsLookup, setsLookupError, initialQuerySet, photoSets, modelSets, pickedSetId]);
 
   function selectSet(nextId: string) {
     setPickedSetId(nextId);
