@@ -823,7 +823,7 @@ def delete_model(
     model_id: str,
 ) -> None:
     """Delete a model and recursively delete all of its motion cards and photo sets."""
-    from backend.db.models import PhotoSet
+    from backend.db.models import PhotoScratchCard, PhotoSet
     from backend.photo_scratch_store import delete_photo_set
 
     row = _require_creator(db, model_id)
@@ -834,7 +834,20 @@ def delete_model(
         except HTTPException as exc:
             if exc.status_code != 404:
                 raise
-    for set_id in db.scalars(select(PhotoSet.id).where(PhotoSet.model_id == slug)).all():
+    set_ids: set[str] = set(
+        db.scalars(select(PhotoSet.id).where(PhotoSet.model_id == slug)).all()
+    )
+    set_ids.update(
+        db.scalars(
+            select(PhotoScratchCard.set_id)
+            .where(PhotoScratchCard.model_id == slug)
+            .distinct()
+        ).all()
+    )
+    for card_id in _linked_card_ids(root, cards_dir, mesh_dir, slug):
+        if db.get(PhotoSet, card_id) is not None:
+            set_ids.add(card_id)
+    for set_id in set_ids:
         delete_photo_set(db, root, set_id)
     db.delete(row)
     db.flush()

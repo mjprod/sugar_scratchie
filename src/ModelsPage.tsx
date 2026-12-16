@@ -48,6 +48,7 @@ import {
   createMotionCardDraft,
   deleteCard,
   deleteModel,
+  fetchPhotoSets,
   deleteModelFlagSvg,
   fetchModels,
   photoScratchPlayHref,
@@ -1028,11 +1029,25 @@ export function ModelsPage() {
 
   async function handleDeleteModel(modelId: string) {
     const linked = cardsByModel.get(modelId) ?? [];
-    const cardNote =
-      linked.length > 0
-        ? ` This will also permanently delete ${linked.length} motion card${linked.length === 1 ? "" : "s"} (videos, mesh, video-flow) and all of her photo sets.`
-        : "";
-    if (!window.confirm(`Delete model “${modelId}”?${cardNote}`)) return;
+    let photoSetCount = 0;
+    try {
+      photoSetCount = (await fetchPhotoSets(modelId)).length;
+    } catch {
+      photoSetCount = 0;
+    }
+    const notes: string[] = [];
+    if (linked.length > 0) {
+      notes.push(
+        `permanently delete ${linked.length} motion card${linked.length === 1 ? "" : "s"} (videos, mesh, video-flow)`,
+      );
+    }
+    if (photoSetCount > 0) {
+      notes.push(
+        `delete ${photoSetCount} photo set${photoSetCount === 1 ? "" : "s"} (slots, workshop files, published photo games)`,
+      );
+    }
+    const extra = notes.length > 0 ? ` This will also ${notes.join(" and ")}.` : "";
+    if (!window.confirm(`Delete model “${modelId}”?${extra}`)) return;
     setBusy(true);
     setError("");
     try {
