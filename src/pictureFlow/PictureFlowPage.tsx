@@ -304,7 +304,7 @@ export function PictureFlowPage() {
   const [modelMotionCards, setModelMotionCards] = useState<ModelMotionCard[]>([]);
   const [pickedCardId, setPickedCardId] = useState("");
   const [motionLookup, setMotionLookup] = useState<"idle" | "loading" | "done">("idle");
-  const cardId = queryCard || flowCardId || pickedCardId;
+  const cardId = queryCard || pickedCardId || flowCardId;
   const photosPanelRef = useRef<HTMLDivElement | null>(null);
   const focusSlot = useMemo(() => readQuery("slot"), []);
   const autoStart = useMemo(() => readQuery("auto") === "1", []);
@@ -356,7 +356,7 @@ export function PictureFlowPage() {
   // Picture is opened with ?model= and no video-flow card. Those girls still
   // have motion clips on disk (demo_wg2_001, …). Show them instead of a blank page.
   useEffect(() => {
-    if (queryCard || flowCardId || !modelForMotion) {
+    if (queryCard || !modelForMotion) {
       setModelMotionCards([]);
       setPickedCardId("");
       setMotionLookup("idle");
@@ -372,9 +372,11 @@ export function PictureFlowPage() {
         if (cancelled) return;
         const cards = motionCardsForModel(modelForMotion, data);
         setModelMotionCards(cards);
-        setPickedCardId((current) =>
-          current && cards.some((card) => card.id === current) ? current : cards[0]?.id || "",
-        );
+        setPickedCardId((current) => {
+          if (current && cards.some((card) => card.id === current)) return current;
+          if (flowCardId && cards.some((card) => card.id === flowCardId)) return flowCardId;
+          return cards[0]?.id || "";
+        });
         setMotionLookup("done");
       })
       .catch(() => {
@@ -388,6 +390,8 @@ export function PictureFlowPage() {
       cancelled = true;
     };
   }, [modelForMotion, flowCardId, queryCard]);
+
+  const showMotionPicker = !queryCard && modelMotionCards.length > 0;
 
   // ?slot= from Models = edit one photo card. Otherwise workshop lists every ready slot.
   const singlePhotoMode = Boolean(focusSlot);
@@ -823,7 +827,7 @@ export function PictureFlowPage() {
       dressModelId={flowState.modelId}
       error={error || flowState.error}
       subtitle={
-        !queryCard && !flowCardId && modelMotionCards.length > 0
+        showMotionPicker
           ? `${modelForMotion} — ${modelMotionCards.length} motion ${modelMotionCards.length === 1 ? "card" : "cards"}. Pick one to build photo scratch layers.`
           : cardId
             ? singlePhotoMode && focusSlot
@@ -834,7 +838,7 @@ export function PictureFlowPage() {
       title={singlePhotoMode ? "Edit photo card" : "Photo scratch"}
       onRefresh={() => void refresh()}
     >
-      {modelMotionCards.length > 0 ? (
+      {showMotionPicker ? (
         <fieldset className="picture-flow-motion-cards">
           <legend>Cards for {modelForMotion}</legend>
           {modelMotionCards.map((card) => (
