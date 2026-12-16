@@ -508,6 +508,17 @@ def _photo_scratch_dir(sets_dir: Path, set_id: str) -> Path:
     return new_home
 
 
+def _photo_scratch_public_prefix(sets_dir: Path, set_id: str) -> str:
+    home = _photo_scratch_dir(sets_dir, set_id)
+    if home == _legacy_photo_scratch_dir(sets_dir, set_id):
+        return f"cards/{set_id}/photo-scratch"
+    return f"photo-scratch/{set_id}"
+
+
+def _photo_scratch_public_rel(sets_dir: Path, set_id: str, *parts: str) -> str:
+    return "/".join((_photo_scratch_public_prefix(sets_dir, set_id), *parts))
+
+
 def _photo_scratch_index_path(sets_dir: Path, set_id: str) -> Path:
     return _photo_scratch_dir(sets_dir, set_id) / "index.json"
 

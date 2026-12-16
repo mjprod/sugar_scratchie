@@ -10,7 +10,11 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from backend.db.models import Creator, MotionCard, PhotoScratchCard, PhotoSet, Theme
-from backend.cards import _photo_scratch_dir, list_photo_scratch_slots
+from backend.cards import (
+    _photo_scratch_dir,
+    list_photo_scratch_slots,
+    photo_scratch_slot_mesh_url,
+)
 from backend.photo_scratch_store import (
     delete_photo_set,
     ensure_photo_set,
@@ -247,6 +251,28 @@ def test_ensure_photo_set_does_not_hide_legacy_workshop(db_session, tmp_path):
     assert _photo_scratch_dir(sets_dir, set_id) == legacy
     slots = list_photo_scratch_slots(sets_dir, set_id)
     assert slots[0].background
+
+
+def test_deleted_photo_set_is_not_recreated(db_session, tmp_path):
+    model_id, theme_id = _model_and_theme(db_session)
+    root = tmp_path.resolve()
+    set_id = f"{model_id}_gone"
+    db_session.add(MotionCard(id=set_id, label="Card", model_id=model_id, theme_id=theme_id))
+    db_session.add(
+        PhotoSet(id=set_id, label="Photos", model_id=model_id, theme_id=theme_id)
+    )
+    db_session.flush()
+    workshop = root / "public" / "photo-scratch" / set_id
+    workshop.mkdir(parents=True)
+
+    delete_photo_set(db_session, root, set_id)
+    db_session.commit()
+
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as exc:
+        require_or_ensure_photo_set(db_session, root, set_id)
+    assert exc.value.status_code == 404
 
 
 def test_photo_set_published_count_is_published_only(db_session, tmp_path):
