@@ -1716,7 +1716,7 @@ export function PictureFlowPage() {
             theme={flowState.theme}
             uniformImage={flowState.dressReferenceImage}
             onError={setError}
-            onSlotsChange={setSlots}
+            onSlotsDirty={() => void refresh()}
           />
         </div>
       ) : null}

@@ -1443,7 +1443,7 @@ export function CardPhotosPanel({
   bikiniImage = "",
   uniformImage = "",
   onError,
-  onSlotsChange,
+  onSlotsDirty,
 }: {
   cardId: string;
   theme: string;
@@ -1452,13 +1452,14 @@ export function CardPhotosPanel({
   bikiniImage?: string;
   uniformImage?: string;
   onError: (message: string) => void;
-  onSlotsChange?: (slots: PhotoScratchSlot[]) => void;
+  /** Picture Flow workshop reloads slots itself — panel only signals edits. */
+  onSlotsDirty?: () => void;
 }) {
   const [slots, setSlots] = useState<PhotoScratchSlot[]>([]);
-  const onSlotsChangeRef = useRef(onSlotsChange);
-  onSlotsChangeRef.current = onSlotsChange;
+  const onSlotsDirtyRef = useRef(onSlotsDirty);
+  onSlotsDirtyRef.current = onSlotsDirty;
   useEffect(() => {
-    onSlotsChangeRef.current?.(slots);
+    onSlotsDirtyRef.current?.();
   }, [slots]);
   const [loading, setLoading] = useState(false);
   const [panelError, setPanelError] = useState("");
