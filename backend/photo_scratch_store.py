@@ -22,6 +22,7 @@ from backend.cards import (
     _slot_display_label,
     list_photo_scratch_thumb_urls,
     optional_card_price,
+    photo_scratch_workshop_has_content,
     photo_set_slot_counts,
     public_url,
     safe_card_id,
@@ -124,6 +125,34 @@ def _park_workshop_dir(path: Path) -> Path:
     parked = path.with_name(f".{path.name}.{uuid.uuid4().hex}")
     path.rename(parked)
     return parked
+
+
+def _relocate_legacy_workshop(root: Path, set_id: str) -> bool:
+    """Move a legacy card workshop into photo-scratch/<id> when safe. Returns True if moved."""
+    cards_dir = root / "public" / "cards"
+    sets_dir = photo_sets_dir(root)
+    legacy = cards_dir / set_id / "photo-scratch"
+    if not photo_scratch_workshop_has_content(legacy):
+        return False
+    target = sets_dir / set_id
+    if photo_scratch_workshop_has_content(target):
+        return False
+    lock = _photo_workshop_migration_lock(root)
+    try:
+        if not photo_scratch_workshop_has_content(legacy):
+            return False
+        target = sets_dir / set_id
+        if photo_scratch_workshop_has_content(target):
+            return False
+        if target.is_dir():
+            shutil.rmtree(target)
+        sets_dir.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(legacy), str(target))
+        _rewrite_json_files(target)
+        return True
+    finally:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+        lock.close()
 
 
 def _photo_workshop_migration_lock(root: Path):
@@ -415,6 +444,7 @@ def ensure_photo_set_for_workshop(db: Session, root: Path, set_id: str) -> Photo
     row = db.get(PhotoSet, set_id)
     if row is not None:
         return row
+    _relocate_legacy_workshop(root, set_id)
     label, model_id, theme_id = _legacy_set_details(db, root, set_id)
     return ensure_photo_set(db, root, set_id, label=label, model_id=model_id, theme_id=theme_id)
 
@@ -428,7 +458,12 @@ def require_or_ensure_photo_set(db: Session, root: Path, set_id: str) -> PhotoSe
     legacy = cards_dir / set_id / "photo-scratch"
     motion = db.get(MotionCard, set_id)
     flow_draft = root / ".tmp" / "video-flow" / set_id
-    if motion is None and not sets_home.is_dir() and not legacy.is_dir() and not flow_draft.is_dir():
+    has_workshop = (
+        photo_scratch_workshop_has_content(sets_home)
+        or photo_scratch_workshop_has_content(legacy)
+        or flow_draft.is_dir()
+    )
+    if motion is None and not has_workshop:
         raise HTTPException(status_code=404, detail=f"Photo set not found: {set_id}")
     return ensure_photo_set_for_workshop(db, root, set_id)
 
@@ -506,7 +541,10 @@ def ensure_photo_set(
     )
     db.add(row)
     db.flush()
-    (photo_sets_dir(root) / set_id).mkdir(parents=True, exist_ok=True)
+    workshop = photo_sets_dir(root) / set_id
+    legacy = root / "public" / "cards" / set_id / "photo-scratch"
+    if not workshop.is_dir() and not legacy.is_dir():
+        workshop.mkdir(parents=True, exist_ok=True)
     return row
 
 

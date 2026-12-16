@@ -479,12 +479,30 @@ def optional_card_price(value: object) -> int | None:
     return value
 
 
+def _legacy_photo_scratch_dir(sets_dir: Path, set_id: str) -> Path:
+    return _photo_scratch_root(sets_dir) / "public" / "cards" / set_id / "photo-scratch"
+
+
+def photo_scratch_workshop_has_content(path: Path) -> bool:
+    """True when a workshop folder exists and is not an empty mkdir placeholder."""
+    if not path.is_dir():
+        return False
+    try:
+        return any(path.iterdir())
+    except OSError:
+        return False
+
+
 def _photo_scratch_dir(sets_dir: Path, set_id: str) -> Path:
     """Workshop root for one set (prefers photo-scratch/<id>, else legacy card folder)."""
     new_home = sets_dir / set_id
-    if new_home.is_dir():
+    legacy = _legacy_photo_scratch_dir(sets_dir, set_id)
+    new_has = photo_scratch_workshop_has_content(new_home)
+    legacy_has = photo_scratch_workshop_has_content(legacy)
+    if legacy_has and not new_has:
+        return legacy
+    if new_has:
         return new_home
-    legacy = _photo_scratch_root(sets_dir) / "public" / "cards" / set_id / "photo-scratch"
     if legacy.is_dir():
         return legacy
     return new_home

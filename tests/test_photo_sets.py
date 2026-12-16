@@ -10,8 +10,10 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from backend.db.models import Creator, MotionCard, PhotoScratchCard, PhotoSet, Theme
+from backend.cards import _photo_scratch_dir, list_photo_scratch_slots
 from backend.photo_scratch_store import (
     delete_photo_set,
+    ensure_photo_set,
     get_photo_set,
     list_photo_sets,
     migrate_motion_card_workshops,
@@ -229,6 +231,21 @@ def test_migration_skips_url_rewrite_when_workshop_not_moved(db_session, tmp_pat
     row = db_session.get(PhotoScratchCard, f"{set_id}_slot_01")
     assert row.background == legacy_url
     assert legacy.is_dir()
+
+
+def test_ensure_photo_set_does_not_hide_legacy_workshop(db_session, tmp_path):
+    model_id, theme_id = _model_and_theme(db_session)
+    root = tmp_path.resolve()
+    set_id = f"{model_id}_legacy"
+    legacy = root / "public" / "cards" / set_id / "photo-scratch"
+    (legacy / "slot_01").mkdir(parents=True)
+    (legacy / "index.json").write_text(json.dumps([{"id": "slot_01", "background": "/bg.jpg"}]))
+
+    ensure_photo_set(db_session, root, set_id, label="Legacy", model_id=model_id, theme_id=theme_id)
+    sets_dir = root / "public" / "photo-scratch"
+    assert _photo_scratch_dir(sets_dir, set_id) == legacy
+    slots = list_photo_scratch_slots(sets_dir, set_id)
+    assert slots[0].background
 
 
 def test_photo_set_published_count_is_published_only(db_session, tmp_path):
