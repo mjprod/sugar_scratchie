@@ -414,10 +414,13 @@ export function PictureFlowPage() {
     try {
       const next = await fetchPhotoScratchSlots(id, panelTheme);
       if (id !== setId.trim()) return;
+      const recoverFromFetchError = silent && slotFetchFailedRef.current;
+      slotFetchFailedRef.current = false;
       setSlots(next);
-      if (!silent) setError("");
+      if (!silent || recoverFromFetchError) setError("");
     } catch (caught) {
       if (id !== setId.trim()) return;
+      slotFetchFailedRef.current = true;
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       if (!silent && id === setId.trim()) setLoading(false);
@@ -426,7 +429,7 @@ export function PictureFlowPage() {
 
   useEffect(() => {
     void refresh();
-  }, [setId]);
+  }, [setId, panelTheme]);
 
   async function loadPhotoSets() {
     try {
@@ -447,8 +450,19 @@ export function PictureFlowPage() {
   }, []);
 
   useEffect(() => {
-    if (!setId && modelSets.length > 0) setPickedSetId(modelSets[0]!.id);
-  }, [setId, modelSets]);
+    if (setsLookup !== "done") return;
+    if (querySet && modelSets.some((set) => set.id === querySet)) {
+      if (pickedSetId !== querySet) setPickedSetId(querySet);
+      return;
+    }
+    if (modelSets.length === 0) {
+      if (pickedSetId) setPickedSetId("");
+      return;
+    }
+    if (!setId || !modelSets.some((set) => set.id === setId)) {
+      setPickedSetId(modelSets[0]!.id);
+    }
+  }, [setsLookup, querySet, modelSets, setId, pickedSetId]);
 
   function selectSet(nextId: string) {
     setPickedSetId(nextId);
