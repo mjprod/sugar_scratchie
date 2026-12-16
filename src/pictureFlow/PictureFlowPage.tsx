@@ -424,8 +424,8 @@ export function PictureFlowPage() {
         const cards = motionCardsForModel(modelForMotion, data);
         setModelMotionCards(cards);
         setPickedCardId((current) => {
-          if (current && cards.some((card) => card.id === current)) return current;
           if (flowCardId && cards.some((card) => card.id === flowCardId)) return flowCardId;
+          if (current && cards.some((card) => card.id === current)) return current;
           return cards[0]?.id || "";
         });
         setMotionLookup("done");
@@ -444,6 +444,15 @@ export function PictureFlowPage() {
       cancelled = true;
     };
   }, [modelForMotion, flowCardId, queryCard]);
+
+  // Boot can set flowCardId after /api/assets returns — prefer that pick when valid.
+  useEffect(() => {
+    if (queryCard || !flowCardId || modelMotionCards.length === 0) return;
+    setPickedCardId((current) => {
+      if (current === flowCardId) return current;
+      return modelMotionCards.some((card) => card.id === flowCardId) ? flowCardId : current;
+    });
+  }, [flowCardId, modelMotionCards, queryCard]);
 
   const showMotionPicker = !queryCard && modelMotionCards.length > 0;
 
