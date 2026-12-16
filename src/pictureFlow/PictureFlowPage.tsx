@@ -304,6 +304,7 @@ export function PictureFlowPage() {
   const [modelMotionCards, setModelMotionCards] = useState<ModelMotionCard[]>([]);
   const [pickedCardId, setPickedCardId] = useState("");
   const [motionLookup, setMotionLookup] = useState<"idle" | "loading" | "done">("idle");
+  const [motionLookupError, setMotionLookupError] = useState("");
   const cardId = queryCard || pickedCardId || flowCardId;
   const photosPanelRef = useRef<HTMLDivElement | null>(null);
   const focusSlot = useMemo(() => readQuery("slot"), []);
@@ -364,6 +365,7 @@ export function PictureFlowPage() {
     }
     let cancelled = false;
     setMotionLookup("loading");
+    setMotionLookupError("");
     void api<{
       cards?: { id?: string; label?: string; model_id?: string | null }[];
       meshes?: { file?: string }[];
@@ -379,10 +381,13 @@ export function PictureFlowPage() {
         });
         setMotionLookup("done");
       })
-      .catch(() => {
+      .catch((caught: unknown) => {
         if (!cancelled) {
           setModelMotionCards([]);
           setPickedCardId("");
+          setMotionLookupError(
+            caught instanceof Error ? caught.message : String(caught),
+          );
           setMotionLookup("done");
         }
       });
@@ -865,10 +870,19 @@ export function PictureFlowPage() {
           ))}
         </fieldset>
       ) : null}
+      {motionLookupError ? (
+        <Callout.Root color="red" mb="3">
+          <Callout.Text>
+            Could not load motion cards for {modelForMotion}: {motionLookupError}
+          </Callout.Text>
+        </Callout.Root>
+      ) : null}
       {!cardId ? (
         <Text color="gray">
           {motionLookup === "loading" ? (
             `Loading cards for ${modelForMotion}…`
+          ) : motionLookupError ? (
+            "Retry by refreshing the page once the server is reachable."
           ) : (
             <>
               No card open
