@@ -32,7 +32,9 @@ import {
 } from "../shared/models";
 import { MaskEditor } from "../videoFlow/MaskEditor";
 import { PhotoScratchSymbolPicker } from "../videoFlow/PhotoScratchSymbolPicker";
-import { iconProps, MediaPreview } from "../videoFlow/ui";
+import { CardPhotosPanel } from "../videoFlow/runMode";
+import { iconProps, MediaPreview, previewSource } from "../videoFlow/ui";
+import { useVideoFlowState } from "../videoFlow/useVideoFlowState";
 import { VideoFlowShell } from "../videoFlow/VideoFlowShell";
 
 type StepId =
@@ -86,7 +88,7 @@ const STEPS: StepDef[] = [
     id: "layers",
     label: "Layers",
     subtitle: "Background + bikini + top",
-    blurb: "Approve background, bikini, and top in Video Flow first.",
+    blurb: "Approve background, bikini, and top in Photo Scratch cards below first.",
   },
   {
     id: "match",
@@ -132,6 +134,52 @@ const STEPS: StepDef[] = [
 function readQuery(name: string): string {
   if (typeof window === "undefined") return "";
   return new URLSearchParams(window.location.search).get(name)?.trim() || "";
+}
+
+type ModelMotionCard = {
+  id: string;
+  label: string;
+  video: string;
+};
+
+function motionCardLabel(modelId: string, cardId: string, fallback = ""): string {
+  const named = fallback.trim();
+  if (named) return named;
+  const prefix = `${modelId}_`;
+  const rest = cardId.startsWith(prefix) ? cardId.slice(prefix.length) : cardId;
+  return rest.replace(/_/g, " ");
+}
+
+/** Catalog rows for this girl, or on-disk motion cards named `{model}_…`. */
+function motionCardsForModel(
+  modelId: string,
+  data: {
+    cards?: { id?: string; label?: string; model_id?: string | null }[];
+    meshes?: { file?: string }[];
+  },
+): ModelMotionCard[] {
+  const catalog = (data.cards ?? []).filter(
+    (card) => (card.model_id || "").trim() === modelId && (card.id || "").trim(),
+  );
+  if (catalog.length > 0) {
+    return catalog.map((card) => {
+      const id = card.id!.trim();
+      return {
+        id,
+        label: motionCardLabel(modelId, id, card.label || ""),
+        video: `/cards/${id}/foreground.mp4`,
+      };
+    });
+  }
+  const prefix = `${modelId}_`;
+  const ids = (data.meshes ?? [])
+    .map((mesh) => (mesh.file || "").replace(/\.json$/i, "").trim())
+    .filter((id) => id === modelId || id.startsWith(prefix));
+  return [...new Set(ids)].map((id) => ({
+    id,
+    label: motionCardLabel(modelId, id),
+    video: `/cards/${id}/foreground.mp4`,
+  }));
 }
 
 function layersComplete(slot: PhotoScratchSlot): boolean {
@@ -249,7 +297,15 @@ async function autoSaveRandomSymbols(
 
 /** Prep screen: Video Flow pipeline boxes + detail screen on the right. */
 export function PictureFlowPage() {
-  const cardId = useMemo(() => readQuery("card"), []);
+  const flowState = useVideoFlowState();
+  const queryCard = useMemo(() => readQuery("card"), []);
+  const flowCardId = flowState.cardId.trim();
+  const modelForMotion = flowState.modelId.trim() || readQuery("model");
+  const [modelMotionCards, setModelMotionCards] = useState<ModelMotionCard[]>([]);
+  const [pickedCardId, setPickedCardId] = useState("");
+  const [motionLookup, setMotionLookup] = useState<"idle" | "loading" | "done">("idle");
+  const cardId = queryCard || flowCardId || pickedCardId;
+  const photosPanelRef = useRef<HTMLDivElement | null>(null);
   const focusSlot = useMemo(() => readQuery("slot"), []);
   const autoStart = useMemo(() => readQuery("auto") === "1", []);
   const detailRef = useRef<HTMLElement | null>(null);
@@ -296,6 +352,42 @@ export function PictureFlowPage() {
   useEffect(() => {
     void refresh();
   }, [cardId]);
+
+  // Picture is opened with ?model= and no video-flow card. Those girls still
+  // have motion clips on disk (demo_wg2_001, …). Show them instead of a blank page.
+  useEffect(() => {
+    if (queryCard || flowCardId || !modelForMotion) {
+      setModelMotionCards([]);
+      setPickedCardId("");
+      setMotionLookup("idle");
+      return;
+    }
+    let cancelled = false;
+    setMotionLookup("loading");
+    void api<{
+      cards?: { id?: string; label?: string; model_id?: string | null }[];
+      meshes?: { file?: string }[];
+    }>("/api/assets")
+      .then((data) => {
+        if (cancelled) return;
+        const cards = motionCardsForModel(modelForMotion, data);
+        setModelMotionCards(cards);
+        setPickedCardId((current) =>
+          current && cards.some((card) => card.id === current) ? current : cards[0]?.id || "",
+        );
+        setMotionLookup("done");
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setModelMotionCards([]);
+          setPickedCardId("");
+          setMotionLookup("done");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [modelForMotion, flowCardId, queryCard]);
 
   // ?slot= from Models = edit one photo card. Otherwise workshop lists every ready slot.
   const singlePhotoMode = Boolean(focusSlot);
@@ -721,22 +813,66 @@ export function PictureFlowPage() {
     void handleAutoApprove();
   }, [autoStart, loading, cardId, readySlots.length]);
 
+  function scrollToPhotosPanel() {
+    photosPanelRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
   return (
     <VideoFlowShell
       active="picture"
-      error={error}
+      dressModelId={flowState.modelId}
+      error={error || flowState.error}
       subtitle={
-        cardId
-          ? singlePhotoMode && focusSlot
-            ? `${photoSlotChipLabel({ id: focusSlot })} — layers → match → cutout → zoom → mesh → symbols → publish.`
-            : `Workshop for ${cardId} — layers → match → cutout → zoom → mesh → symbols → publish.`
-          : "Open a photo from Models, or from Video Flow after uploading layers."
+        !queryCard && !flowCardId && modelMotionCards.length > 0
+          ? `${modelForMotion} — ${modelMotionCards.length} motion ${modelMotionCards.length === 1 ? "card" : "cards"}. Pick one to build photo scratch layers.`
+          : cardId
+            ? singlePhotoMode && focusSlot
+              ? `${photoSlotChipLabel({ id: focusSlot })} — layers → match → cutout → zoom → mesh → symbols → publish.`
+              : `Workshop for ${cardId} — layers → match → cutout → zoom → mesh → symbols → publish.`
+            : "Open a card from Models to build photo scratch cards."
       }
       title={singlePhotoMode ? "Edit photo card" : "Photo scratch"}
       onRefresh={() => void refresh()}
     >
+      {modelMotionCards.length > 0 ? (
+        <fieldset className="picture-flow-motion-cards">
+          <legend>Cards for {modelForMotion}</legend>
+          {modelMotionCards.map((card) => (
+            <article key={card.id} className="picture-flow-motion-card">
+              <video
+                controls
+                height={249}
+                muted
+                playsInline
+                preload="metadata"
+                src={previewSource(card.video)}
+                width={140}
+              />
+              <label>
+                <input
+                  checked={card.id === cardId}
+                  name="picture-flow-motion-card"
+                  type="radio"
+                  onChange={() => setPickedCardId(card.id)}
+                />
+                {card.label}
+              </label>
+            </article>
+          ))}
+        </fieldset>
+      ) : null}
       {!cardId ? (
-        <Text color="gray">Missing ?card= in the URL.</Text>
+        <Text color="gray">
+          {motionLookup === "loading" ? (
+            `Loading cards for ${modelForMotion}…`
+          ) : (
+            <>
+              No card open
+              {modelForMotion ? ` for ${modelForMotion}` : ""} — open one from{" "}
+              <a href="/dashboard/models">Models</a> (Edit).
+            </>
+          )}
+        </Text>
       ) : loading ? (
         <Text color="gray">Loading photo cards…</Text>
       ) : readySlots.length === 0 ? (
@@ -747,12 +883,10 @@ export function PictureFlowPage() {
           <Text color="gray" size="2" mb="3">
             {singlePhotoMode
               ? "This photo id is missing layers or is not on this card."
-              : "Upload or generate background + bikini + top in Video Flow first, then open Picture Flow again."}
+              : "Upload or generate background + bikini + top in Photo Scratch cards below."}
           </Text>
-          <Button asChild>
-            <a href={`/dashboard/video-flow/run?card=${encodeURIComponent(cardId)}`}>
-              Open Video Flow
-            </a>
+          <Button type="button" onClick={scrollToPhotosPanel}>
+            Go to Photo Scratch cards
           </Button>
         </Card>
       ) : slot ? (
@@ -992,8 +1126,8 @@ export function PictureFlowPage() {
                   <Flex direction="column" gap="4">
                     <Callout.Root color="blue">
                       <Callout.Text>
-                        Layers are managed in Video Flow. Come back here after background, bikini,
-                        and top are approved.
+                        Layers are managed in Photo Scratch cards below. Come back here after
+                        background, bikini, and top are approved.
                       </Callout.Text>
                     </Callout.Root>
                     <Flex gap="2" wrap="wrap">
@@ -1407,12 +1541,8 @@ export function PictureFlowPage() {
                 </Flex>
                 <Flex gap="2" wrap="wrap">
                   {activeStep === "layers" ? (
-                    <Button asChild>
-                      <a
-                        href={`/dashboard/video-flow/run?card=${encodeURIComponent(cardId)}`}
-                      >
-                        Open Video Flow
-                      </a>
+                    <Button type="button" onClick={scrollToPhotosPanel}>
+                      Go to Photo Scratch cards
                     </Button>
                   ) : null}
 
@@ -1575,6 +1705,20 @@ export function PictureFlowPage() {
             </section>
           </div>
         </Flex>
+      ) : null}
+
+      {cardId ? (
+        <div ref={photosPanelRef} style={{ marginTop: "var(--space-4)" }}>
+          <CardPhotosPanel
+            bikiniImage={flowState.bikiniImage}
+            cardId={cardId}
+            image={flowState.image}
+            theme={flowState.theme}
+            uniformImage={flowState.dressReferenceImage}
+            onError={setError}
+            onSlotsChange={setSlots}
+          />
+        </div>
       ) : null}
     </VideoFlowShell>
   );

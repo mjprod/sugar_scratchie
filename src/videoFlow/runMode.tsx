@@ -1436,13 +1436,14 @@ async function handleClothesRef(image: string) {
   );
 }
 
-function CardPhotosPanel({
+export function CardPhotosPanel({
   cardId,
   theme,
   image,
   bikiniImage = "",
   uniformImage = "",
   onError,
+  onSlotsChange,
 }: {
   cardId: string;
   theme: string;
@@ -1451,8 +1452,14 @@ function CardPhotosPanel({
   bikiniImage?: string;
   uniformImage?: string;
   onError: (message: string) => void;
+  onSlotsChange?: (slots: PhotoScratchSlot[]) => void;
 }) {
   const [slots, setSlots] = useState<PhotoScratchSlot[]>([]);
+  const onSlotsChangeRef = useRef(onSlotsChange);
+  onSlotsChangeRef.current = onSlotsChange;
+  useEffect(() => {
+    if (slots.length > 0) onSlotsChangeRef.current?.(slots);
+  }, [slots]);
   const [loading, setLoading] = useState(false);
   const [panelError, setPanelError] = useState("");
   const [layerBusy] = useState(false);
@@ -4729,17 +4736,6 @@ export function RunMode(props: RunModeProps) {
       </div>
         </section>
       </div>
-
-      {cardId.trim() ? (
-        <CardPhotosPanel
-          bikiniImage={bikiniImage}
-          cardId={cardId.trim()}
-          image={image}
-          theme={theme}
-          uniformImage={dressReferenceImage}
-          onError={onError}
-        />
-      ) : null}
     </Flex>
   );
 }
