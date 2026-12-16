@@ -1029,11 +1029,18 @@ export function ModelsPage() {
 
   async function handleDeleteModel(modelId: string) {
     const linked = cardsByModel.get(modelId) ?? [];
+    const linkedCardIds = new Set(linked.map((card) => card.id));
     let photoSetCount = 0;
+    let photoSetCountUnknown = false;
     try {
-      photoSetCount = (await fetchPhotoSets(modelId)).length;
+      const sets = await fetchPhotoSets();
+      photoSetCount = sets.filter(
+        (set) =>
+          set.model_id === modelId ||
+          (!set.model_id && linkedCardIds.has(set.id)),
+      ).length;
     } catch {
-      photoSetCount = 0;
+      photoSetCountUnknown = true;
     }
     const notes: string[] = [];
     if (linked.length > 0) {
@@ -1041,7 +1048,9 @@ export function ModelsPage() {
         `permanently delete ${linked.length} motion card${linked.length === 1 ? "" : "s"} (videos, mesh, video-flow)`,
       );
     }
-    if (photoSetCount > 0) {
+    if (photoSetCountUnknown) {
+      notes.push("delete her photo sets (slots, workshop files, published photo games)");
+    } else if (photoSetCount > 0) {
       notes.push(
         `delete ${photoSetCount} photo set${photoSetCount === 1 ? "" : "s"} (slots, workshop files, published photo games)`,
       );
