@@ -180,7 +180,8 @@ def test_delete_photo_set_keeps_files_on_rollback(db_session, tmp_path):
     db_session.add(
         PhotoSet(id=set_id, label="Rollback", model_id=model_id, theme_id=theme_id)
     )
-    db_session.flush()
+    # Releases the fixture savepoint only; the rollback below then undoes just the delete.
+    db_session.commit()
     workshop = root / "public" / "photo-scratch" / set_id
     workshop.mkdir(parents=True)
     (workshop / "marker.txt").write_text("keep")
@@ -201,6 +202,7 @@ def test_migration_skips_url_rewrite_when_workshop_not_moved(db_session, tmp_pat
     root = tmp_path.resolve()
     set_id = f"{model_id}_conflict"
     db_session.add(MotionCard(id=set_id, label="Conflict", model_id=model_id, theme_id=theme_id))
+    db_session.add(PhotoSet(id=set_id, label="Conflict", model_id=model_id, theme_id=theme_id))
     db_session.flush()
     legacy = root / "public" / "cards" / set_id / "photo-scratch"
     legacy.mkdir(parents=True)
