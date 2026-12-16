@@ -212,8 +212,10 @@ function MotionCardPreview({ card }: { card: ModelMotionCard }) {
       src={videoSrc ? previewSource(card.video) : undefined}
       width={140}
       onError={() => setVideoFailed(true)}
+      onClick={loadVideo}
       onMouseEnter={loadVideo}
       onPlay={loadVideo}
+      onPointerDown={loadVideo}
     />
   );
 }
