@@ -794,7 +794,9 @@ def _workshop_urls_safe_to_rewrite(
     return target.is_dir() and not legacy.is_dir()
 
 
-def migrate_motion_card_workshops(db: Session, root: Path) -> int:
+def migrate_motion_card_workshops(
+    db: Session, root: Path, *, hold_migration_lock: bool = False
+) -> int:
     """Move photo workshops out of motion card folders into photo sets.
 
     public/cards/<id>/photo-scratch/ → public/photo-scratch/<id>/, with a photo set
@@ -806,6 +808,7 @@ def migrate_motion_card_workshops(db: Session, root: Path) -> int:
     url_rewrite_set_ids: set[str] = set()
 
     lock = _photo_workshop_migration_lock(root)
+    db.info[_MIGRATION_LOCK_KEY] = lock
     try:
         if cards_dir.is_dir():
             for legacy in sorted(cards_dir.glob("*/photo-scratch")):
@@ -850,6 +853,8 @@ def migrate_motion_card_workshops(db: Session, root: Path) -> int:
                     cards_dir, sets_dir, set_id, migrated_here=set_id in url_rewrite_set_ids
                 ):
                     url_rewrite_set_ids.add(set_id)
+                if _is_photo_set_deleted(root, set_id):
+                    continue
                 if db.get(PhotoSet, set_id) is not None:
                     continue
                 label, model_id, theme_id = _legacy_set_details(db, root, set_id)
@@ -869,13 +874,36 @@ def migrate_motion_card_workshops(db: Session, root: Path) -> int:
 
         index = _index_path(root)
         if index.is_file() and url_rewrite_set_ids:
-            text = index.read_text()
-            updated = rewrite_legacy_workshop_urls(text)
-            if updated != text:
-                index.write_text(updated)
-    finally:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
-        lock.close()
+            try:
+                entries = json.loads(index.read_text())
+            except (OSError, ValueError):
+                entries = None
+            if isinstance(entries, list):
+                changed = False
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    entry_id = _optional_str(entry.get("id"))
+                    parsed = _parse_published_id(entry_id) if entry_id else None
+                    entry_set_id = parsed[0] if parsed else None
+                    if entry_set_id not in url_rewrite_set_ids:
+                        continue
+                    blob = json.dumps(entry, sort_keys=True)
+                    updated_blob = rewrite_legacy_workshop_urls(blob)
+                    if updated_blob == blob:
+                        continue
+                    refreshed = json.loads(updated_blob)
+                    if isinstance(refreshed, dict):
+                        entry.clear()
+                        entry.update(refreshed)
+                        changed = True
+                if changed:
+                    index.write_text(json.dumps(entries, indent=2) + "\n")
+    except Exception:
+        _release_photo_workshop_migration_lock(db)
+        raise
+    if not hold_migration_lock:
+        _release_photo_workshop_migration_lock(db)
 
     if moved:
         logger.info("Moved %d photo workshop(s) out of motion card folders", moved)
@@ -893,7 +921,7 @@ def ensure_photo_scratch_bootstrapped(
     in Postgres are also skipped.
     """
     if migrate_workshops:
-        migrate_motion_card_workshops(db, root)
+        migrate_motion_card_workshops(db, root, hold_migration_lock=True)
     if _row_count(db) == 0:
         _import_legacy_index(db, root)
     write_photo_scratch_index(db, root)

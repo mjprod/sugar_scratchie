@@ -668,6 +668,9 @@ def ensure_indexes() -> None:
         session.rollback()
         raise
     finally:
+        from backend.photo_scratch_store import release_photo_workshop_migration_lock
+
+        release_photo_workshop_migration_lock(session)
         session.close()
 
 
