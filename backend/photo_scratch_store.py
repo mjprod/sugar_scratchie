@@ -472,6 +472,8 @@ def require_photo_set(db: Session, set_id: str) -> PhotoSet:
 
 def ensure_photo_set_for_workshop(db: Session, root: Path, set_id: str) -> PhotoSet:
     """Ensure a catalog row exists for an on-disk workshop (motion card, Video Flow, migration)."""
+    if _is_photo_set_deleted(root, set_id):
+        raise HTTPException(status_code=404, detail=f"Photo set not found: {set_id}")
     row = db.get(PhotoSet, set_id)
     if row is not None:
         return row
@@ -481,6 +483,8 @@ def ensure_photo_set_for_workshop(db: Session, root: Path, set_id: str) -> Photo
 
 
 def require_or_ensure_photo_set(db: Session, root: Path, set_id: str) -> PhotoSet:
+    if _is_photo_set_deleted(root, set_id):
+        raise HTTPException(status_code=404, detail=f"Photo set not found: {set_id}")
     row = db.get(PhotoSet, set_id)
     if row is not None:
         return row
@@ -601,24 +605,42 @@ def update_photo_set(
 def delete_photo_set(db: Session, root: Path, set_id: str) -> None:
     """Remove the set, its published photos (FK cascade), and its workshop files."""
     row = require_photo_set(db, set_id)
-    folder = photo_sets_dir(root) / set_id
-    parked: Path | None = None
-    if folder.is_dir():
-        parked = _park_workshop_dir(folder)
-    db.delete(row)
-    db.flush()
-    if parked is None:
-        return
+    folders = [
+        photo_sets_dir(root) / set_id,
+        root / "public" / "cards" / set_id / "photo-scratch",
+    ]
+    parked_pairs: list[tuple[Path, Path]] = []
 
-    def undo() -> None:
-        if parked is not None and parked.is_dir() and not folder.is_dir():
-            parked.rename(folder)
+    def undo_park() -> None:
+        for original, parked in reversed(parked_pairs):
+            if parked.is_dir() and not original.is_dir():
+                parked.rename(original)
+
+    for folder in folders:
+        if folder.is_dir():
+            parked_pairs.append((folder, _park_workshop_dir(folder)))
+
+    try:
+        db.delete(row)
+        db.flush()
+    except Exception:
+        undo_park()
+        raise
 
     def finish() -> None:
-        if parked is not None and parked.is_dir():
-            shutil.rmtree(parked, ignore_errors=True)
+        for _original, parked in parked_pairs:
+            if parked.is_dir():
+                shutil.rmtree(parked, ignore_errors=True)
+        _record_deleted_photo_set(root, set_id)
 
-    _schedule_photo_set_fs(db, undo=undo, finish=finish)
+    if parked_pairs:
+
+        def undo() -> None:
+            undo_park()
+
+        _schedule_photo_set_fs(db, undo=undo, finish=finish)
+    else:
+        _schedule_photo_set_fs(db, undo=lambda: None, finish=finish)
 
 
 # ── Published catalog ─────────────────────────────────────────────────────────
