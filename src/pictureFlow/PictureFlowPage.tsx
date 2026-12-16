@@ -20,6 +20,7 @@ import {
 import { api } from "../shared/api";
 import {
   cutoutPhotoScratchSlot,
+  fetchModelMainPicturePath,
   fetchPhotoScratchSlots,
   generatePhotoScratchSlotMesh,
   matchPhotoScratchSlot,
@@ -345,6 +346,8 @@ export function PictureFlowPage() {
   const [motionLookup, setMotionLookup] = useState<"idle" | "loading" | "done">("idle");
   const [motionLookupError, setMotionLookupError] = useState("");
   const cardId = queryCard || pickedCardId || flowCardId;
+  const openCardMatchesFlowDraft = Boolean(flowCardId) && flowCardId === cardId;
+  const [modelMainImage, setModelMainImage] = useState("");
   const photosPanelRef = useRef<HTMLDivElement | null>(null);
   const focusSlot = useMemo(() => readQuery("slot"), []);
   const autoStart = useMemo(() => readQuery("auto") === "1", []);
@@ -379,7 +382,10 @@ export function PictureFlowPage() {
     }
     setLoading(true);
     try {
-      const next = await fetchPhotoScratchSlots(cardId);
+      const next = await fetchPhotoScratchSlots(
+        cardId,
+        openCardMatchesFlowDraft ? flowState.theme : "",
+      );
       setSlots(next);
       setError("");
     } catch (caught) {
@@ -436,6 +442,31 @@ export function PictureFlowPage() {
   }, [modelForMotion, flowCardId, queryCard]);
 
   const showMotionPicker = !queryCard && modelMotionCards.length > 0;
+
+  useEffect(() => {
+    if (openCardMatchesFlowDraft || !modelForMotion.trim()) {
+      setModelMainImage("");
+      return;
+    }
+    let cancelled = false;
+    void fetchModelMainPicturePath(modelForMotion.trim())
+      .then((path) => {
+        if (!cancelled) setModelMainImage(path || "");
+      })
+      .catch(() => {
+        if (!cancelled) setModelMainImage("");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [modelForMotion, openCardMatchesFlowDraft]);
+
+  const panelImage = openCardMatchesFlowDraft
+    ? flowState.image
+    : modelMainImage || flowState.image;
+  const panelBikini = openCardMatchesFlowDraft ? flowState.bikiniImage : "";
+  const panelUniform = openCardMatchesFlowDraft ? flowState.dressReferenceImage : "";
+  const panelTheme = openCardMatchesFlowDraft ? flowState.theme : "";
 
   // ?slot= from Models = edit one photo card. Otherwise workshop lists every ready slot.
   const singlePhotoMode = Boolean(focusSlot);
@@ -1759,11 +1790,11 @@ export function PictureFlowPage() {
       {cardId ? (
         <div ref={photosPanelRef} style={{ marginTop: "var(--space-4)" }}>
           <CardPhotosPanel
-            bikiniImage={flowState.bikiniImage}
+            bikiniImage={panelBikini}
             cardId={cardId}
-            image={flowState.image}
-            theme={flowState.theme}
-            uniformImage={flowState.dressReferenceImage}
+            image={panelImage}
+            theme={panelTheme}
+            uniformImage={panelUniform}
             onError={setError}
             onSlotsDirty={() => void refresh()}
           />
