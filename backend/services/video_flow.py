@@ -2194,7 +2194,10 @@ def run_generate_photo_scratch_layer(
     ai_provider = normalize_provider(provider)
     source_image_model = normalize_source_image_model(image_model, provider=provider)
 
-    pending_dir = PHOTO_SETS_DIR / set_id / "pending"
+    from backend.cards import _photo_scratch_dir
+
+    workshop = _photo_scratch_dir(PHOTO_SETS_DIR, set_id)
+    pending_dir = workshop / "pending"
     pending_dir.mkdir(parents=True, exist_ok=True)
 
     theme_str = theme.strip()
