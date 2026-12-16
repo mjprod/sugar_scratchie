@@ -17,6 +17,7 @@ from backend.photo_scratch_store import (
     get_photo_set,
     list_photo_sets,
     migrate_motion_card_workshops,
+    require_or_ensure_photo_set,
 )
 
 

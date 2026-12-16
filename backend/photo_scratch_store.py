@@ -127,6 +127,37 @@ def _park_workshop_dir(path: Path) -> Path:
     return parked
 
 
+def _deleted_photo_sets_path(root: Path) -> Path:
+    return root / ".tmp" / "deleted_photo_sets.json"
+
+
+def _load_deleted_photo_set_ids(root: Path) -> set[str]:
+    path = _deleted_photo_sets_path(root)
+    if not path.is_file():
+        return set()
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return set()
+    if not isinstance(data, list):
+        return set()
+    return {str(item).strip() for item in data if str(item).strip()}
+
+
+def _record_deleted_photo_set(root: Path, set_id: str) -> None:
+    path = _deleted_photo_sets_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    deleted = _load_deleted_photo_set_ids(root)
+    if set_id in deleted:
+        return
+    deleted.add(set_id)
+    path.write_text(json.dumps(sorted(deleted), indent=2) + "\n")
+
+
+def _is_photo_set_deleted(root: Path, set_id: str) -> bool:
+    return set_id in _load_deleted_photo_set_ids(root)
+
+
 def _relocate_legacy_workshop(root: Path, set_id: str) -> bool:
     """Move a legacy card workshop into photo-scratch/<id> when safe. Returns True if moved."""
     cards_dir = root / "public" / "cards"
