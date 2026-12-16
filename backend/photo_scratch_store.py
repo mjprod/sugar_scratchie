@@ -147,7 +147,15 @@ def _deleted_photo_sets_path(root: Path) -> Path:
     return root / ".tmp" / "deleted_photo_sets.json"
 
 
-def _load_deleted_photo_set_ids(root: Path) -> set[str]:
+def _deleted_photo_sets_lock(root: Path):
+    lock_dir = root / ".tmp"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    handle = (lock_dir / "deleted_photo_sets.lock").open("a+")
+    fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    return handle
+
+
+def _read_deleted_photo_set_ids_file(root: Path) -> set[str]:
     path = _deleted_photo_sets_path(root)
     if not path.is_file():
         return set()
@@ -160,26 +168,48 @@ def _load_deleted_photo_set_ids(root: Path) -> set[str]:
     return {str(item).strip() for item in data if str(item).strip()}
 
 
-def _clear_deleted_photo_set(root: Path, set_id: str) -> None:
+def _write_deleted_photo_set_ids_file(root: Path, deleted: set[str]) -> None:
     path = _deleted_photo_sets_path(root)
-    deleted = _load_deleted_photo_set_ids(root)
-    if set_id not in deleted:
-        return
-    deleted.remove(set_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
     if deleted:
         path.write_text(json.dumps(sorted(deleted), indent=2) + "\n")
     elif path.is_file():
         path.unlink(missing_ok=True)
 
 
+def _load_deleted_photo_set_ids(root: Path) -> set[str]:
+    lock = _deleted_photo_sets_lock(root)
+    try:
+        return _read_deleted_photo_set_ids_file(root)
+    finally:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+        lock.close()
+
+
+def _clear_deleted_photo_set(root: Path, set_id: str) -> None:
+    lock = _deleted_photo_sets_lock(root)
+    try:
+        deleted = _read_deleted_photo_set_ids_file(root)
+        if set_id not in deleted:
+            return
+        deleted.remove(set_id)
+        _write_deleted_photo_set_ids_file(root, deleted)
+    finally:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+        lock.close()
+
+
 def _record_deleted_photo_set(root: Path, set_id: str) -> None:
-    path = _deleted_photo_sets_path(root)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    deleted = _load_deleted_photo_set_ids(root)
-    if set_id in deleted:
-        return
-    deleted.add(set_id)
-    path.write_text(json.dumps(sorted(deleted), indent=2) + "\n")
+    lock = _deleted_photo_sets_lock(root)
+    try:
+        deleted = _read_deleted_photo_set_ids_file(root)
+        if set_id in deleted:
+            return
+        deleted.add(set_id)
+        _write_deleted_photo_set_ids_file(root, deleted)
+    finally:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+        lock.close()
 
 
 def _is_photo_set_deleted(root: Path, set_id: str) -> bool:
@@ -614,10 +644,26 @@ def create_photo_set(db: Session, root: Path, request: CreatePhotoSetRequest) ->
         created_at=now,
         updated_at=now,
     )
+    tombstoned = set_id in _load_deleted_photo_set_ids(root)
     db.add(row)
     db.flush()
-    _clear_deleted_photo_set(root, set_id)
-    (photo_sets_dir(root) / set_id).mkdir(parents=True, exist_ok=True)
+    workshop = photo_sets_dir(root) / set_id
+    created_workshop = False
+    if not workshop.is_dir():
+        workshop.mkdir(parents=True, exist_ok=True)
+        created_workshop = True
+
+    def undo_create() -> None:
+        if tombstoned:
+            _record_deleted_photo_set(root, set_id)
+        if created_workshop and workshop.is_dir():
+            shutil.rmtree(workshop, ignore_errors=True)
+
+    def finish_create() -> None:
+        if tombstoned:
+            _clear_deleted_photo_set(root, set_id)
+
+    _schedule_photo_set_fs(db, undo=undo_create, finish=finish_create)
     return _set_info(row, root, 0)
 
 
