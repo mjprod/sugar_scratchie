@@ -1436,13 +1436,14 @@ async function handleClothesRef(image: string) {
   );
 }
 
-function CardPhotosPanel({
+export function CardPhotosPanel({
   cardId,
   theme,
   image,
   bikiniImage = "",
   uniformImage = "",
   onError,
+  onSlotsDirty,
 }: {
   cardId: string;
   theme: string;
@@ -1451,8 +1452,15 @@ function CardPhotosPanel({
   bikiniImage?: string;
   uniformImage?: string;
   onError: (message: string) => void;
+  /** Picture Flow workshop reloads slots itself — panel only signals edits. */
+  onSlotsDirty?: () => void;
 }) {
   const [slots, setSlots] = useState<PhotoScratchSlot[]>([]);
+  const onSlotsDirtyRef = useRef(onSlotsDirty);
+  onSlotsDirtyRef.current = onSlotsDirty;
+  useEffect(() => {
+    onSlotsDirtyRef.current?.();
+  }, [slots]);
   const [loading, setLoading] = useState(false);
   const [panelError, setPanelError] = useState("");
   const [layerBusy] = useState(false);
@@ -1488,6 +1496,7 @@ function CardPhotosPanel({
     clothesRefPrefilledRef.current = false;
     setClothesRefDraft("");
     setSlotConfig([]);
+    setSlots([]);
   }, [cardId]);
 
   useEffect(() => {
@@ -1621,15 +1630,18 @@ function CardPhotosPanel({
     if (!silent) setLoading(true);
     try {
       const next = await fetchPhotoScratchSlots(id, theme);
+      if (id !== cardId.trim()) return;
       setSlots(next);
     } catch (caught) {
+      if (id !== cardId.trim()) return;
       onError(caught instanceof Error ? caught.message : String(caught));
     } finally {
-      if (!silent) setLoading(false);
+      if (!silent && id === cardId.trim()) setLoading(false);
     }
   };
 
   useEffect(() => {
+    setSlots([]);
     void refreshSlots();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- refresh when card changes
   }, [cardId]);
@@ -4725,21 +4737,20 @@ export function RunMode(props: RunModeProps) {
           ) : null}
 
           {flowState?.complete ? <Badge color="green">Flow complete</Badge> : null}
+
+          {cardId.trim() ? (
+            <Button asChild type="button" variant="soft">
+              <a
+                href={`/dashboard/picture-flow?card=${encodeURIComponent(cardId.trim())}`}
+              >
+                Photo scratch layers
+              </a>
+            </Button>
+          ) : null}
         </Flex>
       </div>
         </section>
       </div>
-
-      {cardId.trim() ? (
-        <CardPhotosPanel
-          bikiniImage={bikiniImage}
-          cardId={cardId.trim()}
-          image={image}
-          theme={theme}
-          uniformImage={dressReferenceImage}
-          onError={onError}
-        />
-      ) : null}
     </Flex>
   );
 }
