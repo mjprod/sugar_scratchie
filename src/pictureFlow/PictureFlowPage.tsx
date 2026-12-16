@@ -374,13 +374,14 @@ export function PictureFlowPage() {
   const [zoomTx, setZoomTx] = useState("0");
   const [zoomTy, setZoomTy] = useState("0");
 
-  async function refresh() {
+  async function refresh(options?: { silent?: boolean }) {
+    const silent = options?.silent === true;
     if (!cardId) {
       setSlots([]);
-      setLoading(false);
+      if (!silent) setLoading(false);
       return;
     }
-    setLoading(true);
+    if (!silent) setLoading(true);
     try {
       const next = await fetchPhotoScratchSlots(
         cardId,
@@ -391,7 +392,7 @@ export function PictureFlowPage() {
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }
 
@@ -1796,7 +1797,7 @@ export function PictureFlowPage() {
             theme={panelTheme}
             uniformImage={panelUniform}
             onError={setError}
-            onSlotsDirty={() => void refresh()}
+            onSlotsDirty={() => void refresh({ silent: true })}
           />
         </div>
       ) : null}
