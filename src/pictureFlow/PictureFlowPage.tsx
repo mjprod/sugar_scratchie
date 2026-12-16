@@ -375,8 +375,9 @@ export function PictureFlowPage() {
   const [zoomTy, setZoomTy] = useState("0");
 
   async function refresh(options?: { silent?: boolean }) {
+    const id = cardId.trim();
     const silent = options?.silent === true;
-    if (!cardId) {
+    if (!id) {
       setSlots([]);
       if (!silent) setLoading(false);
       return;
@@ -384,15 +385,17 @@ export function PictureFlowPage() {
     if (!silent) setLoading(true);
     try {
       const next = await fetchPhotoScratchSlots(
-        cardId,
+        id,
         openCardMatchesFlowDraft ? flowState.theme : "",
       );
+      if (id !== cardId.trim()) return;
       setSlots(next);
       if (!silent) setError("");
     } catch (caught) {
+      if (id !== cardId.trim()) return;
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
-      if (!silent) setLoading(false);
+      if (!silent && id === cardId.trim()) setLoading(false);
     }
   }
 
