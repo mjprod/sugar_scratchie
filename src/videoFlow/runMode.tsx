@@ -1458,7 +1458,7 @@ export function CardPhotosPanel({
   const onSlotsChangeRef = useRef(onSlotsChange);
   onSlotsChangeRef.current = onSlotsChange;
   useEffect(() => {
-    if (slots.length > 0) onSlotsChangeRef.current?.(slots);
+    onSlotsChangeRef.current?.(slots);
   }, [slots]);
   const [loading, setLoading] = useState(false);
   const [panelError, setPanelError] = useState("");
@@ -1495,6 +1495,7 @@ export function CardPhotosPanel({
     clothesRefPrefilledRef.current = false;
     setClothesRefDraft("");
     setSlotConfig([]);
+    setSlots([]);
   }, [cardId]);
 
   useEffect(() => {
@@ -1628,15 +1629,18 @@ export function CardPhotosPanel({
     if (!silent) setLoading(true);
     try {
       const next = await fetchPhotoScratchSlots(id, theme);
+      if (id !== cardId.trim()) return;
       setSlots(next);
     } catch (caught) {
+      if (id !== cardId.trim()) return;
       onError(caught instanceof Error ? caught.message : String(caught));
     } finally {
-      if (!silent) setLoading(false);
+      if (!silent && id === cardId.trim()) setLoading(false);
     }
   };
 
   useEffect(() => {
+    setSlots([]);
     void refreshSlots();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- refresh when card changes
   }, [cardId]);
