@@ -140,6 +140,7 @@ type ModelMotionCard = {
   id: string;
   label: string;
   video: string;
+  poster: string;
 };
 
 function motionCardLabel(modelId: string, cardId: string, fallback = ""): string {
@@ -150,7 +151,7 @@ function motionCardLabel(modelId: string, cardId: string, fallback = ""): string
   return rest.replace(/_/g, " ");
 }
 
-/** Catalog rows for this girl, or on-disk motion cards named `{model}_…`. */
+/** Catalog rows for this girl, or mesh names that have a catalogued card folder. */
 function motionCardsForModel(
   modelId: string,
   data: {
@@ -158,6 +159,11 @@ function motionCardsForModel(
     meshes?: { file?: string }[];
   },
 ): ModelMotionCard[] {
+  const knownCardIds = new Set(
+    (data.cards ?? [])
+      .map((card) => (card.id || "").trim())
+      .filter(Boolean),
+  );
   const catalog = (data.cards ?? []).filter(
     (card) => (card.model_id || "").trim() === modelId && (card.id || "").trim(),
   );
@@ -168,18 +174,47 @@ function motionCardsForModel(
         id,
         label: motionCardLabel(modelId, id, card.label || ""),
         video: `/cards/${id}/foreground.mp4`,
+        poster: `/cards/${id}/motion-poster.webp`,
       };
     });
   }
   const prefix = `${modelId}_`;
   const ids = (data.meshes ?? [])
     .map((mesh) => (mesh.file || "").replace(/\.json$/i, "").trim())
-    .filter((id) => id === modelId || id.startsWith(prefix));
+    .filter((id) => {
+      if (!knownCardIds.has(id)) return false;
+      if (id === modelId) return true;
+      return id.startsWith(prefix);
+    });
   return [...new Set(ids)].map((id) => ({
     id,
     label: motionCardLabel(modelId, id),
     video: `/cards/${id}/foreground.mp4`,
+    poster: `/cards/${id}/motion-poster.webp`,
   }));
+}
+
+function MotionCardPreview({ card }: { card: ModelMotionCard }) {
+  const [videoSrc, setVideoSrc] = useState("");
+  const [videoFailed, setVideoFailed] = useState(false);
+  const loadVideo = () => {
+    if (!videoSrc && !videoFailed) setVideoSrc(card.video);
+  };
+  return (
+    <video
+      controls
+      height={249}
+      muted
+      playsInline
+      poster={previewSource(card.poster)}
+      preload="none"
+      src={videoSrc ? previewSource(card.video) : undefined}
+      width={140}
+      onError={() => setVideoFailed(true)}
+      onMouseEnter={loadVideo}
+      onPlay={loadVideo}
+    />
+  );
 }
 
 function layersComplete(slot: PhotoScratchSlot): boolean {
@@ -848,15 +883,7 @@ export function PictureFlowPage() {
           <legend>Cards for {modelForMotion}</legend>
           {modelMotionCards.map((card) => (
             <article key={card.id} className="picture-flow-motion-card">
-              <video
-                controls
-                height={249}
-                muted
-                playsInline
-                preload="metadata"
-                src={previewSource(card.video)}
-                width={140}
-              />
+              <MotionCardPreview card={card} />
               <label>
                 <input
                   checked={card.id === cardId}
