@@ -602,8 +602,11 @@ def photo_scratch_slot_mesh_path(sets_dir: Path, set_id: str, slot_id: str) -> P
     return _photo_scratch_dir(sets_dir, set_id) / slot_id / "mesh.json"
 
 
-def photo_scratch_slot_mesh_url(set_id: str, slot_id: str) -> str:
-    return public_url(f"photo-scratch/{set_id}/{slot_id}/mesh.json")
+def photo_scratch_slot_mesh_url(
+    sets_dir: Path, set_id: str, slot_id: str
+) -> str:
+    rel = _photo_scratch_public_rel(sets_dir, set_id, slot_id, "mesh.json")
+    return public_url(rel)
 
 
 def _photo_scratch_root(sets_dir: Path) -> Path:
@@ -628,7 +631,7 @@ def photo_scratch_slot_matched_clothes_url(
     sets_dir: Path, set_id: str, slot_id: str
 ) -> str:
     path = photo_scratch_slot_matched_clothes_path(sets_dir, set_id, slot_id)
-    rel = f"photo-scratch/{set_id}/{slot_id}/clothes_matched.jpg"
+    rel = _photo_scratch_public_rel(sets_dir, set_id, slot_id, "clothes_matched.jpg")
     return versioned_public_url(path, rel)
 
 
@@ -648,7 +651,7 @@ def photo_scratch_slot_match_overlay_url(
     sets_dir: Path, set_id: str, slot_id: str
 ) -> str:
     path = photo_scratch_slot_match_overlay_path(sets_dir, set_id, slot_id)
-    rel = f"photo-scratch/{set_id}/{slot_id}/match_overlay.jpg"
+    rel = _photo_scratch_public_rel(sets_dir, set_id, slot_id, "match_overlay.jpg")
     return versioned_public_url(path, rel)
 
 
@@ -662,7 +665,7 @@ def photo_scratch_slot_match_blend_url(
     sets_dir: Path, set_id: str, slot_id: str
 ) -> str:
     path = photo_scratch_slot_match_blend_path(sets_dir, set_id, slot_id)
-    rel = f"photo-scratch/{set_id}/{slot_id}/match_blend.jpg"
+    rel = _photo_scratch_public_rel(sets_dir, set_id, slot_id, "match_blend.jpg")
     return versioned_public_url(path, rel)
 
 
@@ -743,7 +746,7 @@ def photo_scratch_slot_cutout_url(
     sets_dir: Path, set_id: str, slot_id: str, layer: str
 ) -> str:
     path = photo_scratch_slot_cutout_path(sets_dir, set_id, slot_id, layer)
-    rel = f"photo-scratch/{set_id}/{slot_id}/{layer}.png"
+    rel = _photo_scratch_public_rel(sets_dir, set_id, slot_id, f"{layer}.png")
     return versioned_public_url(path, rel)
 
 
@@ -751,7 +754,7 @@ def photo_scratch_slot_cutout_src_url(
     sets_dir: Path, set_id: str, slot_id: str, layer: str
 ) -> str:
     path = photo_scratch_slot_cutout_src_path(sets_dir, set_id, slot_id, layer)
-    rel = f"photo-scratch/{set_id}/{slot_id}/{layer}_src.png"
+    rel = _photo_scratch_public_rel(sets_dir, set_id, slot_id, f"{layer}_src.png")
     return versioned_public_url(path, rel)
 
 
@@ -970,7 +973,9 @@ def list_photo_scratch_slots(
         label = _slot_display_label(slot_id, entry.get("label"), theme)
         mesh_path = photo_scratch_slot_mesh_path(sets_dir, set_id, slot_id)
         mesh_url = (
-            photo_scratch_slot_mesh_url(set_id, slot_id) if mesh_path.is_file() else None
+            photo_scratch_slot_mesh_url(sets_dir, set_id, slot_id)
+            if mesh_path.is_file()
+            else None
         )
         has_cutout = photo_scratch_slot_has_cutout(sets_dir, set_id, slot_id)
         has_match = photo_scratch_slot_has_match(sets_dir, set_id, slot_id)
@@ -1165,7 +1170,7 @@ async def upload_photo_scratch_layer(
     target.write_bytes(data)
 
     src = versioned_public_url(
-        target, f"photo-scratch/{set_id}/{slot_id}/{layer}{ext}"
+        target, _photo_scratch_public_rel(sets_dir, set_id, slot_id, f"{layer}{ext}")
     )
     setattr(slot, layer, src)
     _save_photo_scratch_slots(sets_dir, set_id, slots)
@@ -1861,7 +1866,8 @@ def publish_photo_scratch_game(
                     "background": slot.background,
                     "bikini": bikini_url,
                     "clothes": clothes_url,
-                    "mesh": slot.mesh or photo_scratch_slot_mesh_url(set_id, slot.id),
+                    "mesh": slot.mesh
+                    or photo_scratch_slot_mesh_url(sets_dir, set_id, slot.id),
                     "card_price": slot.card_price,
                 }
             )
