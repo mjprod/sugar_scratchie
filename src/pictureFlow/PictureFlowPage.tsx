@@ -368,6 +368,7 @@ export function PictureFlowPage() {
   const photosPanelRef = useRef<HTMLDivElement | null>(null);
   /** Operator chose a motion card in the picker — boot must not override it. */
   const userPickedMotionCardRef = useRef(false);
+  const slotFetchFailedRef = useRef(false);
   const focusSlot = useMemo(() => readQuery("slot"), []);
   const autoStart = useMemo(() => readQuery("auto") === "1", []);
   const detailRef = useRef<HTMLElement | null>(null);
@@ -408,10 +409,13 @@ export function PictureFlowPage() {
         openCardMatchesFlowDraft ? flowState.theme : "",
       );
       if (id !== cardId.trim()) return;
+      const recoverFromFetchError = silent && slotFetchFailedRef.current;
+      slotFetchFailedRef.current = false;
       setSlots(next);
-      if (!silent) setError("");
+      if (!silent || recoverFromFetchError) setError("");
     } catch (caught) {
       if (id !== cardId.trim()) return;
+      slotFetchFailedRef.current = true;
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       if (!silent && id === cardId.trim()) setLoading(false);
@@ -419,6 +423,7 @@ export function PictureFlowPage() {
   }
 
   useEffect(() => {
+    slotFetchFailedRef.current = false;
     void refresh();
   }, [cardId]);
 
