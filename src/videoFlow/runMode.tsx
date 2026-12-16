@@ -933,12 +933,12 @@ function photoScratchSlotStatusBadge(slot: PhotoScratchSlot): {
 }
 
 function SlotStatusControl({
-  cardId,
+  setId,
   slotId,
   status,
   onSaved,
 }: {
-  cardId: string;
+  setId: string;
   slotId: string;
   status?: CardStatus;
   onSaved: (status: CardStatus) => void;
@@ -968,7 +968,7 @@ function SlotStatusControl({
         disabled={busy || draft === current}
         onClick={() => {
           setBusy(true);
-          void setPhotoScratchSlotStatus(cardId, slotId, draft)
+          void setPhotoScratchSlotStatus(setId, slotId, draft)
             .then((result) => onSaved(cardStatusOf(result)))
             .finally(() => setBusy(false));
         }}
@@ -1167,7 +1167,7 @@ function VariationSelect({
 }
 
 function SlotLayerUpload({
-  cardId,
+  setId,
   slotId,
   layer,
   src,
@@ -1183,7 +1183,7 @@ function SlotLayerUpload({
   clothesRef,
   onClothesRefChange,
 }: {
-  cardId: string;
+  setId: string;
   slotId: string;
   layer: "background" | "bikini" | "clothes";
   src?: string;
@@ -1212,7 +1212,7 @@ function SlotLayerUpload({
   async function handleFile(file: File) {
     onError("");
     try {
-      const updated = await uploadPhotoScratchLayer(cardId, slotId, layer, file, theme);
+      const updated = await uploadPhotoScratchLayer(setId, slotId, layer, file, theme);
       onUpdate(updated);
     } catch (caught) {
       onError(caught instanceof Error ? caught.message : String(caught));
@@ -1248,7 +1248,7 @@ async function handleClothesRef(image: string) {
   async function handleDelete() {
     onError("");
     try {
-      const updated = await deletePhotoScratchLayer(cardId, slotId, layer, theme);
+      const updated = await deletePhotoScratchLayer(setId, slotId, layer, theme);
       onUpdate(updated);
     } catch (caught) {
       onError(caught instanceof Error ? caught.message : String(caught));
@@ -1437,7 +1437,7 @@ async function handleClothesRef(image: string) {
 }
 
 export function CardPhotosPanel({
-  cardId,
+  setId,
   theme,
   image,
   bikiniImage = "",
@@ -1445,7 +1445,7 @@ export function CardPhotosPanel({
   onError,
   onSlotsDirty,
 }: {
-  cardId: string;
+  setId: string;
   theme: string;
   /** Flow Setup source image path — used so bikini/clothes match the same girl. */
   image: string;
@@ -1497,7 +1497,7 @@ export function CardPhotosPanel({
     setClothesRefDraft("");
     setSlotConfig([]);
     setSlots([]);
-  }, [cardId]);
+  }, [setId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1607,7 +1607,7 @@ export function CardPhotosPanel({
       genLayerRef.current = {};
       setGenJobs({});
     };
-  }, [cardId]);
+  }, [setId]);
 
   const PENDING_KEY: Record<PhotoScratchLayerType, keyof PhotoScratchSlot> = {
     background: "pending_bg",
@@ -1622,7 +1622,7 @@ export function CardPhotosPanel({
   };
 
   const refreshSlots = async (silent = false) => {
-    const id = cardId.trim();
+    const id = setId.trim();
     if (!id) {
       setSlots([]);
       return;
@@ -1630,13 +1630,13 @@ export function CardPhotosPanel({
     if (!silent) setLoading(true);
     try {
       const next = await fetchPhotoScratchSlots(id, theme);
-      if (id !== cardId.trim()) return;
+      if (id !== setId.trim()) return;
       setSlots(next);
     } catch (caught) {
-      if (id !== cardId.trim()) return;
+      if (id !== setId.trim()) return;
       onError(caught instanceof Error ? caught.message : String(caught));
     } finally {
-      if (!silent && id === cardId.trim()) setLoading(false);
+      if (!silent && id === setId.trim()) setLoading(false);
     }
   };
 
@@ -1644,7 +1644,7 @@ export function CardPhotosPanel({
     setSlots([]);
     void refreshSlots();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- refresh when card changes
-  }, [cardId]);
+  }, [setId]);
 
   function sleep(ms: number) {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -1811,7 +1811,7 @@ export function CardPhotosPanel({
   }
 
   async function startGenerate(layer: PhotoScratchLayerType, onlySlotId = "") {
-    const id = cardId.trim();
+    const id = setId.trim();
     if (!id || genJobs[layer] || genLayerRef.current[layer]) return;
     if (slotConfig.length === 0) {
       reportError("Configure the slots first.");
@@ -1958,7 +1958,7 @@ export function CardPhotosPanel({
   async function handleApprove(slotId: string, layer: PhotoScratchLayerType, model = "") {
     setPanelError("");
     try {
-      const updated = await approvePhotoScratchLayer(cardId.trim(), slotId, layer, theme, model);
+      const updated = await approvePhotoScratchLayer(setId.trim(), slotId, layer, theme, model);
       setSlots((prev) => prev.map((s) => (s.id === slotId ? updated : s)));
     } catch (caught) {
       reportError(caught);
@@ -1968,7 +1968,7 @@ export function CardPhotosPanel({
   async function handleReject(slotId: string, layer: PhotoScratchLayerType) {
     setPanelError("");
     try {
-      const updated = await rejectPhotoScratchLayer(cardId.trim(), slotId, layer, theme);
+      const updated = await rejectPhotoScratchLayer(setId.trim(), slotId, layer, theme);
       setSlots((prev) => prev.map((s) => (s.id === slotId ? updated : s)));
     } catch (caught) {
       reportError(caught);
@@ -1991,7 +1991,7 @@ export function CardPhotosPanel({
     setPanelError("");
     try {
       const updated = await setPhotoScratchSlotPrompt(
-        cardId.trim(),
+        setId.trim(),
         slotId,
         layer,
         next,
@@ -2007,7 +2007,7 @@ export function CardPhotosPanel({
   async function handleClothesRefChange(image: string, slotId = "") {
     setPanelError("");
     try {
-      const updated = await setPhotoScratchClothesRef(cardId.trim(), image, slotId, theme);
+      const updated = await setPhotoScratchClothesRef(setId.trim(), image, slotId, theme);
       const byId = new Map(updated.map((s) => [s.id, s]));
       setSlots((prev) => prev.map((s) => byId.get(s.id) ?? s));
     } catch (caught) {
@@ -2027,7 +2027,7 @@ export function CardPhotosPanel({
   async function handleSlotPriceCommit(slotId: string, next: number | null): Promise<boolean> {
     setPanelError("");
     try {
-      const updated = await setPhotoScratchSlotPrice(cardId.trim(), slotId, next, theme);
+      const updated = await setPhotoScratchSlotPrice(setId.trim(), slotId, next, theme);
       handleSlotUpdate(updated);
       return true;
     } catch (caught) {
@@ -2059,8 +2059,8 @@ export function CardPhotosPanel({
   const clothesRefCount = slots.filter((s) => Boolean(s.clothes_ref)).length;
   const anyGenBusy = Object.keys(genJobs).length > 0;
   const hasSourceImage = Boolean(image.trim());
-  const pictureFlowHref = cardId.trim()
-    ? `/dashboard/picture-flow?card=${encodeURIComponent(cardId.trim())}`
+  const pictureFlowHref = setId.trim()
+    ? `/dashboard/picture-flow?set=${encodeURIComponent(setId.trim())}`
     : "/dashboard/picture-flow";
 
   function generateButton(layer: PhotoScratchLayerType, label: string) {
@@ -2096,7 +2096,7 @@ export function CardPhotosPanel({
     return (
       <Button
         key={layer}
-        disabled={!cardId.trim() || busy || blocked}
+        disabled={!setId.trim() || busy || blocked}
         size="2"
         type="button"
         title={title || undefined}
@@ -2518,7 +2518,7 @@ export function CardPhotosPanel({
         </Box>
         <Flex gap="2" wrap="wrap">
           <Button
-            disabled={!cardId.trim() || !clothesRefDraft.trim() || clothesRefBusy}
+            disabled={!setId.trim() || !clothesRefDraft.trim() || clothesRefBusy}
             size="2"
             type="button"
             onClick={() => void handleClothesRefAll(clothesRefDraft)}
@@ -2528,7 +2528,7 @@ export function CardPhotosPanel({
           </Button>
           <Button
             color="gray"
-            disabled={!cardId.trim() || clothesRefCount === 0 || clothesRefBusy}
+            disabled={!setId.trim() || clothesRefCount === 0 || clothesRefBusy}
             size="2"
             type="button"
             variant="soft"
@@ -2676,7 +2676,7 @@ export function CardPhotosPanel({
                       />
                       {slot.status ? (
                         <SlotStatusControl
-                          cardId={cardId.trim()}
+                          setId={setId.trim()}
                           slotId={slot.id}
                           status={slot.status}
                           onSaved={(next) => handleSlotStatusSaved(slot.id, next)}
@@ -2713,7 +2713,7 @@ export function CardPhotosPanel({
                       return (
                         <SlotLayerUpload
                           key={layer}
-                          cardId={cardId.trim()}
+                          setId={setId.trim()}
                           slotId={slot.id}
                           layer={layer}
                           src={slot[layer]}
@@ -4738,15 +4738,6 @@ export function RunMode(props: RunModeProps) {
 
           {flowState?.complete ? <Badge color="green">Flow complete</Badge> : null}
 
-          {cardId.trim() ? (
-            <Button asChild type="button" variant="soft">
-              <a
-                href={`/dashboard/picture-flow?card=${encodeURIComponent(cardId.trim())}`}
-              >
-                Photo scratch layers
-              </a>
-            </Button>
-          ) : null}
         </Flex>
       </div>
         </section>

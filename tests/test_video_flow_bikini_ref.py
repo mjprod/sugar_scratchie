@@ -348,8 +348,16 @@ def test_variation_catalog_can_be_updated(client, dashboard_headers, monkeypatch
 
 
 def test_generate_rejects_a_bad_variation_slot(client, dashboard_headers):
+    from sqlalchemy.orm import Session
+
+    from backend.db.engine import get_engine
+    from backend.db.models import PhotoSet
+
+    with Session(get_engine()) as db:
+        db.merge(PhotoSet(id="test_bikini_ref", label="Bikini ref"))
+        db.commit()
     response = client.post(
-        "/api/cards/test_bikini_ref/photo-scratch/generate",
+        "/api/photo-sets/test_bikini_ref/generate",
         json={
             "layer": "background",
             "variations": [{"slot_id": "photo-3", "pose": "standing", "scene": "", "placement": ""}],

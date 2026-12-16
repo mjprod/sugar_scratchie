@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from backend.cards_store import _validate_tier
 from backend.db.engine import get_engine
-from backend.db.models import Creator, MotionCard, Pack, PhotoScratchCard, Theme, UserCard
+from backend.db.models import Creator, MotionCard, Pack, PhotoScratchCard, PhotoSet, Theme, UserCard
 from backend.db.wallet import apply_delta
 from tests.conftest import register_and_login
 
@@ -70,12 +70,13 @@ def _creator_with_cards(*, photo_price: int = 5) -> dict[str, str]:
                 ),
             ]
         )
+        db.add(PhotoSet(id=ids["standard"], label="Standard photos", model_id=ids["model"], theme_id=ids["theme"]))
         db.flush()
         for slot in ("slot_01", "slot_02"):
             db.add(
                 PhotoScratchCard(
                     id=f"{ids['standard']}_{slot}",
-                    card_id=ids["standard"],
+                    set_id=ids["standard"],
                     slot_id=slot,
                     label=slot,
                     model_id=ids["model"],

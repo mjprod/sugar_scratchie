@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from backend.db.engine import get_engine
-from backend.db.models import Creator, MotionCard, Pack, PhotoScratchCard, Theme, UserCard
+from backend.db.models import Creator, MotionCard, Pack, PhotoScratchCard, PhotoSet, Theme, UserCard
 from backend.db.wallet import apply_delta
 from backend.routers.packs import _deal_pools
 from tests.conftest import register_and_login
@@ -100,10 +100,12 @@ def _unpublished_card_hidden_until_owned(
                 status="unpublished",
             )
         )
+        db.add(PhotoSet(id=hidden_id, label="Hidden photos", model_id=model_id, theme_id=theme_id))
+        db.flush()
         db.add(
             PhotoScratchCard(
                 id=photo_id,
-                card_id=hidden_id,
+                set_id=hidden_id,
                 slot_id="slot_01",
                 label="Hidden photo",
                 model_id=model_id,
@@ -240,10 +242,12 @@ def _card_status_round_trip(
                 price=9,
             )
         )
+        db.add(PhotoSet(id=card_id, label="Photos", model_id=model_id, theme_id=theme_id))
+        db.flush()
         db.add(
             PhotoScratchCard(
                 id=photo_id,
-                card_id=card_id,
+                set_id=card_id,
                 slot_id="slot_01",
                 label="Photo",
                 model_id=model_id,
@@ -278,7 +282,7 @@ def _card_status_round_trip(
     assert invalid.status_code == 422
 
     photo_status = client.patch(
-        f"/api/cards/{card_id}/photo-scratch/slot_01/status",
+        f"/api/photo-sets/{card_id}/slot_01/status",
         json={"status": "unpublished"},
         headers=dashboard_headers,
     )
@@ -296,7 +300,7 @@ def _card_status_round_trip(
     )
     assert (
         client.patch(
-            f"/api/cards/{card_id}/photo-scratch/slot_01/status",
+            f"/api/photo-sets/{card_id}/slot_01/status",
             json={"status": "published"},
             headers=dashboard_headers,
         ).status_code
@@ -341,10 +345,12 @@ def test_published_photo_survives_unpublished_parent_motion(client, dashboard_he
                     status="unpublished",
                 )
             )
+            db.add(PhotoSet(id=motion_id, label="Photos", model_id=model_id, theme_id=theme_id))
+            db.flush()
             db.add(
                 PhotoScratchCard(
                     id=photo_id,
-                    card_id=motion_id,
+                    set_id=motion_id,
                     slot_id="slot_01",
                     label="Live photo",
                     model_id=model_id,

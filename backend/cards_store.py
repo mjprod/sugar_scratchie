@@ -41,15 +41,8 @@ from backend.cards import (
     safe_card_id,
     versioned_workspace_path,
 )
-from backend.photo_scratch_store import prune_published_photo_scratch
 from backend.db.models import Creator, MotionCard, Theme
 from backend.services.video_prep import remove_hd_variants
-
-
-def _photo_counts(cards_dir: Path, card_id: str) -> tuple[int, int, int, int]:
-    from backend.cards import _photo_scratch_card_counts
-
-    return _photo_scratch_card_counts(cards_dir, card_id)
 
 
 def _read_legacy_meta(card_dir: Path, default_label: str) -> dict:
@@ -110,7 +103,6 @@ def _row_to_info(
         return None
     meshes = mesh_names(mesh_dir)
     mesh = f"{row.id}.json"
-    done, draft, mesh_count, symbols_count = _photo_counts(cards_dir, row.id)
     hd = card_hd_paths(root, cards_dir, row.id)
     return CardInfo(
         id=row.id,
@@ -124,10 +116,6 @@ def _row_to_info(
         model_id=row.model_id,
         sort_order=row.sort_order,
         photos=_photos_from_json(row.photos),
-        photo_scratch_done=done,
-        photo_scratch_draft=draft,
-        photo_scratch_mesh_count=mesh_count,
-        photo_scratch_symbols_count=symbols_count,
         theme_id=row.theme_id,
         trailer=find_card_trailer(card_dir, row.id),
         trailerPoster=find_card_trailer_poster(card_dir, row.id),
@@ -664,11 +652,7 @@ def delete_card(
     work_dir = root / ".tmp" / "video-flow" / card_id
     found = row is not None or card_dir.exists() or mesh_path.exists() or work_dir.exists()
     if not found:
-        removed = prune_published_photo_scratch(db, root, card_id)
-        if not removed:
-            raise HTTPException(status_code=404, detail=f"Card not found: {card_id}")
-        write_cards_index(db, root, cards_dir, mesh_dir)
-        return
+        raise HTTPException(status_code=404, detail=f"Card not found: {card_id}")
 
     if row is not None:
         # FK only nulls default_modal_card_id; clear the flag so dashboards
@@ -682,8 +666,11 @@ def delete_card(
     if mesh_path.is_file():
         mesh_path.unlink()
     if work_dir.exists():
-        shutil.rmtree(work_dir)
-    prune_published_photo_scratch(db, root, card_id)
+        from backend.db.models import PhotoSet
+
+        # Migrated photo sets reuse the card id and still read Video Flow Setup paths.
+        if db.get(PhotoSet, card_id) is None:
+            shutil.rmtree(work_dir)
     write_cards_index(db, root, cards_dir, mesh_dir)
 
 

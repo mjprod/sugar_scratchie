@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { api } from "../shared/api";
 import { hrefWithModel } from "../shared/currentModel";
-import { fetchModels, type ModelInfo } from "../shared/models";
+import { fetchModels, fetchPhotoSets, type ModelInfo, type PhotoSet } from "../shared/models";
 import { fetchThemes, type ThemeInfo } from "../shared/themes";
 import { COSPLAY_THEMES } from "../sugarDress/lib/dressEdit";
 import {
@@ -13,7 +13,7 @@ import {
 
 type PhotoCard = {
   id: string;
-  card_id?: string;
+  set_id?: string;
   slot_id?: string;
   label?: string;
   background?: string;
@@ -111,10 +111,10 @@ function readModelQuery(): string {
 }
 
 function pictureHref(card: PhotoCard): string {
-  const cardId = card.card_id?.trim() ?? "";
+  const setId = card.set_id?.trim() ?? "";
   const slotId = card.slot_id?.trim() ?? "";
-  if (!cardId) return "/dashboard/picture-flow";
-  const params = new URLSearchParams({ card: cardId });
+  if (!setId) return "/dashboard/picture-flow";
+  const params = new URLSearchParams({ set: setId });
   if (slotId) params.set("slot", slotId);
   return `/dashboard/picture-flow?${params.toString()}`;
 }
@@ -211,17 +211,17 @@ type PictureSet = {
   slots: PhotoCard[];
 };
 
-function pictureSets(rows: PhotoCard[], parents: Map<string, MotionCard>): PictureSet[] {
+function pictureSets(rows: PhotoCard[], parents: Map<string, PhotoSet>): PictureSet[] {
   const groups = new Map<string, PhotoCard[]>();
   for (const row of rows) {
-    const id = row.card_id?.trim() || row.id;
+    const id = row.set_id?.trim() || row.id;
     const list = groups.get(id) ?? [];
     list.push(row);
     groups.set(id, list);
   }
   return [...groups.values()]
     .map((slots) => {
-      const id = slots[0]?.card_id?.trim() || slots[0]?.id || "";
+      const id = slots[0]?.set_id?.trim() || slots[0]?.id || "";
       const parent = parents.get(id);
       const themeId =
         slots.map((slot) => slot.theme_id?.trim() || "").find(Boolean) || parent?.theme_id?.trim() || "";
@@ -260,6 +260,7 @@ function buildHistory(
   images: GalleryImage[],
   couples: GalleryCouple[],
   photos: PhotoCard[],
+  photoSets: PhotoSet[],
   cards: MotionCard[],
   themes: ThemeInfo[],
 ): Shelf[] {
@@ -383,7 +384,7 @@ function buildHistory(
   else if (other.length) dressBlocks.push({ id: "other", label: "Other", clusters: [{ id: "other", label: "", tiles: other }] });
   addShelf("dress", "Dress", dressBlocks);
 
-  const parents = new Map(cards.map((card) => [card.id, card]));
+  const parents = new Map(photoSets.map((set) => [set.id, set]));
   const herPhotos = photos.filter((card) => (card.model_id ?? "").trim() === model.id);
   addShelf(
     "pictures",
@@ -470,6 +471,7 @@ export function InfluencerGallery({ blurb }: { blurb: string }) {
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [photos, setPhotos] = useState<PhotoCard[]>([]);
   const [cards, setCards] = useState<MotionCard[]>([]);
+  const [photoSets, setPhotoSets] = useState<PhotoSet[]>([]);
   const [themes, setThemes] = useState<ThemeInfo[]>([]);
   const [images, setImages] = useState<GalleryImage[]>([]);
   const [couples, setCouples] = useState<GalleryCouple[]>([]);
@@ -500,15 +502,17 @@ export function InfluencerGallery({ blurb }: { blurb: string }) {
     void (async () => {
       try {
         const modelRows = await fetchModels();
-        const [themeRows, photoPayload, cardPayload] = await Promise.all([
+        const [themeRows, photoPayload, cardPayload, setRows] = await Promise.all([
           fetchThemes().catch(() => [] as ThemeInfo[]),
           api<{ cards?: PhotoCard[] }>("/api/photo-scratch").catch(() => ({ cards: [] as PhotoCard[] })),
           api<{ cards?: MotionCard[] }>("/api/cards").catch(() => ({ cards: [] as MotionCard[] })),
+          fetchPhotoSets().catch(() => [] as PhotoSet[]),
         ]);
         if (cancelled) return;
         setModels(modelRows);
         setPhotos(photoPayload.cards ?? []);
         setCards(cardPayload.cards ?? []);
+        setPhotoSets(setRows);
         setThemes(themeRows);
       } catch (err) {
         if (cancelled) return;
@@ -565,8 +569,8 @@ export function InfluencerGallery({ blurb }: { blurb: string }) {
   );
   const selected = people.find((model) => model.id === modelId) ?? null;
   const shelves = useMemo(
-    () => (selected ? buildHistory(selected, images, couples, photos, cards, themes) : []),
-    [cards, couples, images, photos, selected, themes],
+    () => (selected ? buildHistory(selected, images, couples, photos, photoSets, cards, themes) : []),
+    [cards, couples, images, photoSets, photos, selected, themes],
   );
   const stillCount = shelves.reduce((total, shelf) => total + shelfCount(shelf), 0);
 

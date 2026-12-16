@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from backend.auth.sessions import COOKIE_NAME, LAST_SEEN_TOUCH_SECONDS, get_user_from_token
 from backend.db.card_plays import CardTerms, register_play
 from backend.db.engine import get_engine
-from backend.db.models import MotionCard, PhotoScratchCard, User
+from backend.db.models import MotionCard, PhotoScratchCard, PhotoSet, User
 from backend.db.wallet import WELCOME_COINS, WELCOME_DIAMONDS, ensure_wallet
 from backend.routers.rewards import ScratchCoinsBody, claim_scratch_coins
 from tests.conftest import register_and_login
@@ -23,11 +23,12 @@ def _create_cards(photo_price: int | None) -> tuple[str, str]:
     photo_id = f"{motion_id}_slot_01"
     with Session(get_engine()) as db:
         db.add(MotionCard(id=motion_id, label="Play test"))
+        db.add(PhotoSet(id=motion_id, label="Play test photos"))
         db.flush()
         db.add(
             PhotoScratchCard(
                 id=photo_id,
-                card_id=motion_id,
+                set_id=motion_id,
                 slot_id="slot_01",
                 label="Play test slot",
                 background="/bg.png",

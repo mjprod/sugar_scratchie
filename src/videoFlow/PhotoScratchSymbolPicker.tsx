@@ -21,7 +21,7 @@ import {
 } from "../shared/models";
 
 type PhotoScratchSymbolPickerProps = {
-  cardId: string;
+  setId: string;
   slotId: string;
   imageSrc: string;
   meshUrl: string;
@@ -44,7 +44,7 @@ function canvasPointFromEvent(
 
 /** Place 16 UV symbol anchors on a photo-scratch still mesh (image backdrop). */
 export function PhotoScratchSymbolPicker({
-  cardId,
+  setId,
   slotId,
   imageSrc,
   meshUrl,
@@ -72,7 +72,7 @@ export function PhotoScratchSymbolPicker({
       try {
         const [meshResponse, pointsResponse] = await Promise.all([
           fetch(meshUrl, { cache: "no-store" }),
-          fetchPhotoScratchSlotSymbols(cardId, slotId),
+          fetchPhotoScratchSlotSymbols(setId, slotId),
         ]);
         if (!meshResponse.ok) {
           throw new Error(`Mesh not found (${meshResponse.status})`);
@@ -111,7 +111,7 @@ export function PhotoScratchSymbolPicker({
     return () => {
       cancelled = true;
     };
-  }, [cardId, meshUrl, slotId]);
+  }, [setId, meshUrl, slotId]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -180,7 +180,7 @@ export function PhotoScratchSymbolPicker({
     setSaving(true);
     onError("");
     try {
-      await savePhotoScratchSlotSymbols(cardId, slotId, points);
+      await savePhotoScratchSlotSymbols(setId, slotId, points);
       onSaved();
     } catch (caught) {
       onError(caught instanceof Error ? caught.message : String(caught));

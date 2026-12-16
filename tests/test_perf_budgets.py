@@ -116,7 +116,7 @@ def _warm_median(counter: QueryCounter, call: Callable[[], Response]) -> Measure
 
 def _create_creator(card_count: int) -> str:
     from backend.db.engine import get_engine
-    from backend.db.models import Creator, MotionCard, PhotoScratchCard
+    from backend.db.models import Creator, MotionCard, PhotoScratchCard, PhotoSet
 
     creator_id = f"perf_creator_{uuid.uuid4().hex[:8]}"
     with Session(get_engine()) as db:
@@ -125,11 +125,12 @@ def _create_creator(card_count: int) -> str:
         for index in range(card_count):
             card_id = f"{creator_id}_card_{index}"
             db.add(MotionCard(id=card_id, label=f"Perf card {index}", model_id=creator_id, sort_order=index))
+            db.add(PhotoSet(id=card_id, label=f"Perf photos {index}", model_id=creator_id, sort_order=index))
             db.flush()
             db.add(
                 PhotoScratchCard(
                     id=f"{card_id}_slot_01",
-                    card_id=card_id,
+                    set_id=card_id,
                     slot_id="slot_01",
                     label="Perf slot",
                     model_id=creator_id,
