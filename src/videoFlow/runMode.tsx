@@ -4737,6 +4737,16 @@ export function RunMode(props: RunModeProps) {
           ) : null}
 
           {flowState?.complete ? <Badge color="green">Flow complete</Badge> : null}
+
+          {cardId.trim() ? (
+            <Button asChild type="button" variant="soft">
+              <a
+                href={`/dashboard/picture-flow?card=${encodeURIComponent(cardId.trim())}`}
+              >
+                Photo scratch layers
+              </a>
+            </Button>
+          ) : null}
         </Flex>
       </div>
         </section>
