@@ -388,7 +388,7 @@ export function PictureFlowPage() {
         openCardMatchesFlowDraft ? flowState.theme : "",
       );
       setSlots(next);
-      setError("");
+      if (!silent) setError("");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
