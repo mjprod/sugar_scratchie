@@ -468,6 +468,24 @@ class MotionCard(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
 
 
+class PhotoSet(Base):
+    """A model's group of photo-scratch slots (files under public/photo-scratch/<id>/).
+
+    Independent of motion cards: deleting a motion card never touches a photo set.
+    """
+
+    __tablename__ = "photo_sets"
+    __table_args__ = (Index("photo_sets_model_sort_idx", "model_id", "sort_order"),)
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    label: Mapped[str] = mapped_column(Text, nullable=False)
+    model_id: Mapped[str | None] = mapped_column(Text, ForeignKey("models.id", ondelete="CASCADE"), nullable=True)
+    theme_id: Mapped[str | None] = mapped_column(Text, ForeignKey("themes.id", ondelete="SET NULL"), nullable=True)
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
+
+
 class PhotoScratchCard(Base):
     """Published photo-scratch game entries (metadata + media URLs; files stay on disk)."""
 
@@ -479,13 +497,13 @@ class PhotoScratchCard(Base):
             "status IN ('published','unpublished')",
             name="photo_scratch_cards_status_chk",
         ),
-        UniqueConstraint("card_id", "slot_id", name="photo_scratch_cards_card_slot_uq"),
-        Index("photo_scratch_cards_card_idx", "card_id"),
+        UniqueConstraint("set_id", "slot_id", name="photo_scratch_cards_set_slot_uq"),
+        Index("photo_scratch_cards_set_idx", "set_id"),
         Index("photo_scratch_cards_sort_idx", "sort_order"),
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
-    card_id: Mapped[str] = mapped_column(Text, ForeignKey("cards.id", ondelete="CASCADE"), nullable=False)
+    set_id: Mapped[str] = mapped_column(Text, ForeignKey("photo_sets.id", ondelete="CASCADE"), nullable=False)
     slot_id: Mapped[str] = mapped_column(Text, nullable=False)
     label: Mapped[str] = mapped_column(Text, nullable=False)
     model_id: Mapped[str | None] = mapped_column(Text, ForeignKey("models.id", ondelete="SET NULL"), nullable=True)

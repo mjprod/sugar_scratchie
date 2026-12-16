@@ -194,12 +194,22 @@ from backend.generation_models_store import (
     update_generation_model,
 )
 from backend.photo_scratch_store import (
+    CreatePhotoSetRequest,
+    UpdatePhotoSetRequest,
+    create_photo_set,
+    delete_photo_set,
     ensure_photo_scratch_bootstrapped,
     get_photo_play,
+    get_photo_set,
     list_photo_scratch_cards,
+    list_photo_sets,
     list_photo_shelf,
+    photo_sets_dir,
+    published_slot_statuses,
+    require_photo_set,
     set_published_card_price,
     set_published_card_status,
+    update_photo_set,
 )
 from backend.symbols_store import (
     CreateSymbolGroupRequest,
@@ -269,6 +279,7 @@ from backend.services.video_flow import (
 ROOT = Path(__file__).resolve().parent.parent
 PUBLIC = ROOT / "public"
 CARDS_DIR = PUBLIC / "cards"
+PHOTO_SETS_DIR = photo_sets_dir(ROOT)
 MESH_DIR = PUBLIC / "mesh"
 MODELS_DIR = PUBLIC / "models"
 THEMES_DIR = PUBLIC / "themes"
@@ -645,7 +656,11 @@ def ensure_indexes() -> None:
         ensure_models_bootstrapped(session, MODELS_DIR)
         ensure_cards_bootstrapped(session, ROOT, CARDS_DIR, MESH_DIR)
         ensure_symbols_bootstrapped(session, LOTTIES_DIR)
-        ensure_photo_scratch_bootstrapped(session, ROOT)
+        ensure_photo_scratch_bootstrapped(
+            session,
+            ROOT,
+            migrate_workshops=os.environ.get("PHOTO_WORKSHOP_MIGRATION", "1") != "0",
+        )
         catch_up_live_pre_influencer_step(session)
         session.commit()
     except Exception:
@@ -1097,39 +1112,92 @@ class SetSlotStatusRequest(BaseModel):
     status: CardStatus
 
 
-@app.get("/api/cards/{card_id}/photo-scratch")
-def get_photo_scratch_slots(
-    card_id: str,
-    db: Annotated[Session, Depends(get_session)],
-    theme: str = "",
-) -> dict:
-    slots = list_photo_scratch_slots(CARDS_DIR, card_id, theme)
+def _existing_photo_set(
+    set_id: str, db: Annotated[Session, Depends(get_session)]
+) -> None:
+    if not re.fullmatch(r"[a-z0-9_]+", set_id):
+        raise HTTPException(status_code=400, detail="Invalid photo set id")
+    require_photo_set(db, set_id)
+
+
+def _photo_slots_payload(db: Session, set_id: str, theme: str) -> list[dict]:
+    slots = list_photo_scratch_slots(PHOTO_SETS_DIR, set_id, theme)
     # Disk slots are the build pipeline. Catalog status exists only after
     # publish-game; slots without a photo_scratch_cards row have no status.
-    published = {
-        info.slot_id: info.status
-        for info in list_photo_scratch_cards(db, ROOT)
-        if info.card_id == card_id
-    }
+    published = published_slot_statuses(db, set_id)
     payload = []
     for slot in slots:
         data = slot.model_dump()
         if slot.id in published:
             data["status"] = published[slot.id]
         payload.append(data)
-    return {"slots": payload}
+    return payload
 
 
-@app.post("/api/cards/{card_id}/photo-scratch/publish-game")
-def publish_photo_scratch_game_endpoint(card_id: str, slot_id: str = "") -> dict:
-    if not re.fullmatch(r"[a-z0-9_]+", card_id):
-        raise HTTPException(status_code=400, detail="Invalid card id")
+@app.get("/api/photo-sets")
+def get_photo_sets(
+    db: Annotated[Session, Depends(get_session)], model: str = ""
+) -> dict:
+    return {"sets": [info.model_dump() for info in list_photo_sets(db, ROOT, model)]}
+
+
+@app.post("/api/photo-sets")
+def post_photo_set(
+    request: CreatePhotoSetRequest, db: Annotated[Session, Depends(get_session)]
+) -> dict:
+    return create_photo_set(db, ROOT, request).model_dump()
+
+
+@app.patch("/api/photo-sets/{set_id}", dependencies=[Depends(_existing_photo_set)])
+def patch_photo_set(
+    set_id: str,
+    request: UpdatePhotoSetRequest,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    return update_photo_set(db, ROOT, set_id, request).model_dump()
+
+
+@app.delete("/api/photo-sets/{set_id}", dependencies=[Depends(_existing_photo_set)])
+def remove_photo_set(set_id: str, db: Annotated[Session, Depends(get_session)]) -> dict:
+    delete_photo_set(db, ROOT, set_id)
+    return {"ok": True, "id": set_id}
+
+
+@app.get("/api/photo-sets/{set_id}", dependencies=[Depends(_existing_photo_set)])
+def get_photo_scratch_slots(
+    set_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    theme: str = "",
+) -> dict:
+    return {
+        "set": get_photo_set(db, ROOT, set_id).model_dump(),
+        "slots": _photo_slots_payload(db, set_id, theme),
+    }
+
+
+@app.get("/api/cards/{set_id}/photo-scratch")
+def get_photo_scratch_slots_legacy(
+    set_id: str, db: Annotated[Session, Depends(get_session)], theme: str = ""
+) -> dict:
+    """Old read-only URL; the player app still reads slot prices here by photo set id.
+
+    Unknown ids get empty slots, as before, rather than a 404.
+    """
+    if not re.fullmatch(r"[a-z0-9_]+", set_id):
+        raise HTTPException(status_code=400, detail="Invalid photo set id")
+    return {"slots": _photo_slots_payload(db, set_id, theme)}
+
+
+@app.post("/api/photo-sets/{set_id}/publish-game", dependencies=[Depends(_existing_photo_set)])
+def publish_photo_scratch_game_endpoint(set_id: str, slot_id: str = "") -> dict:
+    if not re.fullmatch(r"[a-z0-9_]+", set_id):
+        raise HTTPException(status_code=400, detail="Invalid photo set id")
     if slot_id and not re.fullmatch(r"slot_\d{2}", slot_id):
         raise HTTPException(status_code=400, detail="Invalid slot_id")
     return publish_photo_scratch_game(
         ROOT,
-        CARDS_DIR,
-        card_id,
+        PHOTO_SETS_DIR,
+        set_id,
         MESH_DIR,
         slot_id=slot_id or None,
         themes_dir=THEMES_DIR,
@@ -1142,9 +1210,9 @@ class PhotoScratchSymbolPointsRequest(BaseModel):
     )
 
 
-@app.post("/api/cards/{card_id}/photo-scratch/{slot_id}/match")
+@app.post("/api/photo-sets/{set_id}/{slot_id}/match", dependencies=[Depends(_existing_photo_set)])
 def create_photo_scratch_slot_match(
-    card_id: str,
+    set_id: str,
     slot_id: str,
     theme: str = "",
     relock: bool = False,
@@ -1154,8 +1222,8 @@ def create_photo_scratch_slot_match(
     confirm_adjust: bool = False,
 ) -> dict:
     """Register bikini + top on the game canvas (optional AI re-dress / manual nudge)."""
-    if not re.fullmatch(r"[a-z0-9_]+", card_id):
-        raise HTTPException(status_code=400, detail="Invalid card id")
+    if not re.fullmatch(r"[a-z0-9_]+", set_id):
+        raise HTTPException(status_code=400, detail="Invalid photo set id")
     if not re.fullmatch(r"slot_\d{2}", slot_id):
         raise HTTPException(status_code=400, detail="Invalid slot_id")
     if scale <= 0.1 or scale > 3.0:
@@ -1166,8 +1234,8 @@ def create_photo_scratch_slot_match(
     def _run_match() -> None:
         match_photo_scratch_slot(
             ROOT,
-            CARDS_DIR,
-            card_id,
+            PHOTO_SETS_DIR,
+            set_id,
             slot_id,
             theme,
             relock=relock,
@@ -1179,46 +1247,46 @@ def create_photo_scratch_slot_match(
 
     job = enqueue(
         "photo-scratch-match",
-        ["photo-scratch-match", card_id, slot_id, "relock" if relock else "pass"],
+        ["photo-scratch-match", set_id, slot_id, "relock" if relock else "pass"],
         _run_match,
     )
     return job.public()
 
 
-@app.post("/api/cards/{card_id}/photo-scratch/{slot_id}/confirm-adjust")
+@app.post("/api/photo-sets/{set_id}/{slot_id}/confirm-adjust", dependencies=[Depends(_existing_photo_set)])
 def confirm_photo_scratch_adjust(
-    card_id: str, slot_id: str, theme: str = ""
+    set_id: str, slot_id: str, theme: str = ""
 ) -> PhotoScratchSlot:
     """Mark Match alignment as good (Picture Flow Adjust step → Cutout)."""
-    if not re.fullmatch(r"[a-z0-9_]+", card_id):
-        raise HTTPException(status_code=400, detail="Invalid card id")
+    if not re.fullmatch(r"[a-z0-9_]+", set_id):
+        raise HTTPException(status_code=400, detail="Invalid photo set id")
     if not re.fullmatch(r"slot_\d{2}", slot_id):
         raise HTTPException(status_code=400, detail="Invalid slot_id")
-    return confirm_photo_scratch_slot_adjust(CARDS_DIR, card_id, slot_id, theme)
+    return confirm_photo_scratch_slot_adjust(PHOTO_SETS_DIR, set_id, slot_id, theme)
 
 
-@app.post("/api/cards/{card_id}/photo-scratch/{slot_id}/cutout")
-def create_photo_scratch_slot_cutout(card_id: str, slot_id: str, theme: str = "") -> dict:
+@app.post("/api/photo-sets/{set_id}/{slot_id}/cutout", dependencies=[Depends(_existing_photo_set)])
+def create_photo_scratch_slot_cutout(set_id: str, slot_id: str, theme: str = "") -> dict:
     """Cut bikini + top to RGBA (girl without background) for the playable game."""
-    if not re.fullmatch(r"[a-z0-9_]+", card_id):
-        raise HTTPException(status_code=400, detail="Invalid card id")
+    if not re.fullmatch(r"[a-z0-9_]+", set_id):
+        raise HTTPException(status_code=400, detail="Invalid photo set id")
     if not re.fullmatch(r"slot_\d{2}", slot_id):
         raise HTTPException(status_code=400, detail="Invalid slot_id")
 
     def _run_cutout() -> None:
-        cutout_photo_scratch_slot(ROOT, CARDS_DIR, card_id, slot_id, theme)
+        cutout_photo_scratch_slot(ROOT, PHOTO_SETS_DIR, set_id, slot_id, theme)
 
     job = enqueue(
         "photo-scratch-cutout",
-        ["photo-scratch-cutout", card_id, slot_id],
+        ["photo-scratch-cutout", set_id, slot_id],
         _run_cutout,
     )
     return job.public()
 
 
-@app.post("/api/cards/{card_id}/photo-scratch/{slot_id}/zoom")
+@app.post("/api/photo-sets/{set_id}/{slot_id}/zoom", dependencies=[Depends(_existing_photo_set)])
 def create_photo_scratch_slot_zoom(
-    card_id: str,
+    set_id: str,
     slot_id: str,
     theme: str = "",
     scale: float = 1.0,
@@ -1228,8 +1296,8 @@ def create_photo_scratch_slot_zoom(
     apply: bool = False,
 ) -> PhotoScratchSlot:
     """Scale cutouts about canvas center (Picture Flow Zooming → Mesh)."""
-    if not re.fullmatch(r"[a-z0-9_]+", card_id):
-        raise HTTPException(status_code=400, detail="Invalid card id")
+    if not re.fullmatch(r"[a-z0-9_]+", set_id):
+        raise HTTPException(status_code=400, detail="Invalid photo set id")
     if not re.fullmatch(r"slot_\d{2}", slot_id):
         raise HTTPException(status_code=400, detail="Invalid slot_id")
     if scale <= 0.1 or scale > 3.0:
@@ -1237,8 +1305,8 @@ def create_photo_scratch_slot_zoom(
     if abs(tx) > 500 or abs(ty) > 500:
         raise HTTPException(status_code=400, detail="tx/ty must be within ±500 px")
     return zoom_photo_scratch_slot(
-        CARDS_DIR,
-        card_id,
+        PHOTO_SETS_DIR,
+        set_id,
         slot_id,
         theme,
         scale=scale,
@@ -1249,31 +1317,31 @@ def create_photo_scratch_slot_zoom(
     )
 
 
-@app.post("/api/cards/{card_id}/photo-scratch/{slot_id}/mesh")
-def create_photo_scratch_slot_mesh(card_id: str, slot_id: str, theme: str = "") -> dict:
+@app.post("/api/photo-sets/{set_id}/{slot_id}/mesh", dependencies=[Depends(_existing_photo_set)])
+def create_photo_scratch_slot_mesh(set_id: str, slot_id: str, theme: str = "") -> dict:
     """Generate a static photo-scratch mesh for one slot (from TOP/bikini still)."""
-    if not re.fullmatch(r"[a-z0-9_]+", card_id):
-        raise HTTPException(status_code=400, detail="Invalid card id")
+    if not re.fullmatch(r"[a-z0-9_]+", set_id):
+        raise HTTPException(status_code=400, detail="Invalid photo set id")
     if not re.fullmatch(r"slot_\d{2}", slot_id):
         raise HTTPException(status_code=400, detail="Invalid slot_id")
     def _run_mesh() -> None:
-        generate_photo_scratch_slot_mesh(ROOT, CARDS_DIR, card_id, slot_id, theme)
+        generate_photo_scratch_slot_mesh(ROOT, PHOTO_SETS_DIR, set_id, slot_id, theme)
 
     job = enqueue(
         "photo-scratch-mesh",
-        ["photo-scratch-mesh", card_id, slot_id],
+        ["photo-scratch-mesh", set_id, slot_id],
         _run_mesh,
     )
     return job.public()
 
 
-@app.get("/api/cards/{card_id}/photo-scratch/{slot_id}/symbol-points")
-def get_photo_scratch_slot_symbols(card_id: str, slot_id: str) -> dict:
-    if not re.fullmatch(r"[a-z0-9_]+", card_id):
-        raise HTTPException(status_code=400, detail="Invalid card id")
+@app.get("/api/photo-sets/{set_id}/{slot_id}/symbol-points", dependencies=[Depends(_existing_photo_set)])
+def get_photo_scratch_slot_symbols(set_id: str, slot_id: str) -> dict:
+    if not re.fullmatch(r"[a-z0-9_]+", set_id):
+        raise HTTPException(status_code=400, detail="Invalid photo set id")
     if not re.fullmatch(r"slot_\d{2}", slot_id):
         raise HTTPException(status_code=400, detail="Invalid slot_id")
-    points = read_photo_scratch_slot_symbols(CARDS_DIR, card_id, slot_id)
+    points = read_photo_scratch_slot_symbols(PHOTO_SETS_DIR, set_id, slot_id)
     return {
         "points": points,
         "required": PHOTO_SYMBOL_POINT_COUNT,
@@ -1281,90 +1349,89 @@ def get_photo_scratch_slot_symbols(card_id: str, slot_id: str) -> dict:
     }
 
 
-@app.post("/api/cards/{card_id}/photo-scratch/{slot_id}/symbol-points")
+@app.post("/api/photo-sets/{set_id}/{slot_id}/symbol-points", dependencies=[Depends(_existing_photo_set)])
 def save_photo_scratch_slot_symbols(
-    card_id: str, slot_id: str, request: PhotoScratchSymbolPointsRequest
+    set_id: str, slot_id: str, request: PhotoScratchSymbolPointsRequest
 ) -> dict:
-    if not re.fullmatch(r"[a-z0-9_]+", card_id):
-        raise HTTPException(status_code=400, detail="Invalid card id")
+    if not re.fullmatch(r"[a-z0-9_]+", set_id):
+        raise HTTPException(status_code=400, detail="Invalid photo set id")
     if not re.fullmatch(r"slot_\d{2}", slot_id):
         raise HTTPException(status_code=400, detail="Invalid slot_id")
-    slot = write_photo_scratch_slot_symbols(CARDS_DIR, card_id, slot_id, request.points)
+    slot = write_photo_scratch_slot_symbols(PHOTO_SETS_DIR, set_id, slot_id, request.points)
     return slot.model_dump()
 
 
-@app.patch("/api/cards/{card_id}/photo-scratch/clothes-ref")
+@app.patch("/api/photo-sets/{set_id}/clothes-ref", dependencies=[Depends(_existing_photo_set)])
 def patch_photo_scratch_clothes_ref(
-    card_id: str, request: SetClothesRefRequest, theme: str = ""
+    set_id: str, request: SetClothesRefRequest, theme: str = ""
 ) -> dict:
-    if not re.fullmatch(r"[a-z0-9_]+", card_id):
-        raise HTTPException(status_code=400, detail="Invalid card id")
+    if not re.fullmatch(r"[a-z0-9_]+", set_id):
+        raise HTTPException(status_code=400, detail="Invalid photo set id")
     slot_id = request.slot_id.strip()
     if slot_id and not re.fullmatch(r"slot_\d{2}", slot_id):
         raise HTTPException(status_code=400, detail="Invalid slot_id")
     image = request.image.strip()
     if image and not image.startswith(("http://", "https://")):
-        if image.startswith("/cards/"):
+        if image.startswith(("/cards/", "/photo-scratch/")):
             workspace_path(f"public/{image.lstrip('/')}", must_exist=True)
         else:
             workspace_path(image, must_exist=True)
     slots = set_photo_scratch_clothes_ref(
-        CARDS_DIR, card_id, image, slot_id or None, theme
+        PHOTO_SETS_DIR, set_id, image, slot_id or None, theme
     )
     return {"slots": [slot.model_dump() for slot in slots]}
 
 
-@app.patch("/api/cards/{card_id}/photo-scratch/{slot_id}/prompt")
+@app.patch("/api/photo-sets/{set_id}/{slot_id}/prompt", dependencies=[Depends(_existing_photo_set)])
 def patch_photo_scratch_slot_prompt(
-    card_id: str, slot_id: str, request: SetSlotPromptRequest, theme: str = ""
+    set_id: str, slot_id: str, request: SetSlotPromptRequest, theme: str = ""
 ) -> dict:
-    if not re.fullmatch(r"[a-z0-9_]+", card_id):
-        raise HTTPException(status_code=400, detail="Invalid card id")
+    if not re.fullmatch(r"[a-z0-9_]+", set_id):
+        raise HTTPException(status_code=400, detail="Invalid photo set id")
     if not re.fullmatch(r"slot_\d{2}", slot_id):
         raise HTTPException(status_code=400, detail="Invalid slot_id")
     slot = set_photo_scratch_slot_prompt(
-        CARDS_DIR, card_id, slot_id, request.layer, request.prompt, theme
+        PHOTO_SETS_DIR, set_id, slot_id, request.layer, request.prompt, theme
     )
     return slot.model_dump()
 
 
-@app.patch("/api/cards/{card_id}/photo-scratch/{slot_id}/price")
+@app.patch("/api/photo-sets/{set_id}/{slot_id}/price", dependencies=[Depends(_existing_photo_set)])
 def patch_photo_scratch_slot_price(
-    card_id: str,
+    set_id: str,
     slot_id: str,
     request: SetSlotPriceRequest,
     db: Annotated[Session, Depends(get_session)],
     theme: str = "",
 ) -> dict:
-    if not re.fullmatch(r"[a-z0-9_]+", card_id):
-        raise HTTPException(status_code=400, detail="Invalid card id")
+    if not re.fullmatch(r"[a-z0-9_]+", set_id):
+        raise HTTPException(status_code=400, detail="Invalid photo set id")
     if not re.fullmatch(r"slot_\d{2}", slot_id):
         raise HTTPException(status_code=400, detail="Invalid slot_id")
     # DB first: a failed flush must not leave the slot index ahead of the catalog.
-    set_published_card_price(db, card_id, slot_id, request.card_price)
+    set_published_card_price(db, set_id, slot_id, request.card_price)
     slot = set_photo_scratch_slot_price(
-        CARDS_DIR, card_id, slot_id, request.card_price, theme
+        PHOTO_SETS_DIR, set_id, slot_id, request.card_price, theme
     )
     data = slot.model_dump()
-    for info in list_photo_scratch_cards(db, ROOT):
-        if info.card_id == card_id and info.slot_id == slot_id:
-            data["status"] = info.status
-            break
+    status = published_slot_statuses(db, set_id).get(slot_id)
+    if status:
+        data["status"] = status
     return data
 
 
-@app.patch("/api/cards/{card_id}/photo-scratch/{slot_id}/status")
+@app.patch("/api/photo-sets/{set_id}/{slot_id}/status", dependencies=[Depends(_existing_photo_set)])
 def patch_photo_scratch_slot_status(
-    card_id: str,
+    set_id: str,
     slot_id: str,
     request: SetSlotStatusRequest,
     db: Annotated[Session, Depends(get_session)],
 ) -> dict:
-    if not re.fullmatch(r"[a-z0-9_]+", card_id):
-        raise HTTPException(status_code=400, detail="Invalid card id")
+    if not re.fullmatch(r"[a-z0-9_]+", set_id):
+        raise HTTPException(status_code=400, detail="Invalid photo set id")
     if not re.fullmatch(r"slot_\d{2}", slot_id):
         raise HTTPException(status_code=400, detail="Invalid slot_id")
-    info = set_published_card_status(db, ROOT, card_id, slot_id, request.status)
+    info = set_published_card_status(db, ROOT, set_id, slot_id, request.status)
     if info is None:
         raise HTTPException(
             status_code=404,
@@ -1373,10 +1440,10 @@ def patch_photo_scratch_slot_status(
     return info.dict()
 
 
-@app.post("/api/cards/{card_id}/photo-scratch/generate")
-def generate_photo_scratch(card_id: str, request: GeneratePhotoScratchRequest) -> dict:
-    if not re.fullmatch(r"[a-z0-9_]+", card_id):
-        raise HTTPException(status_code=400, detail="Invalid card id")
+@app.post("/api/photo-sets/{set_id}/generate", dependencies=[Depends(_existing_photo_set)])
+def generate_photo_scratch(set_id: str, request: GeneratePhotoScratchRequest) -> dict:
+    if not re.fullmatch(r"[a-z0-9_]+", set_id):
+        raise HTTPException(status_code=400, detail="Invalid photo set id")
     layer = request.layer
     source_image = request.image.strip()
     slot_id = request.slot_id.strip()
@@ -1402,9 +1469,9 @@ def generate_photo_scratch(card_id: str, request: GeneratePhotoScratchRequest) -
         )
     job = enqueue(
         "generate-photo-scratch-layer",
-        ["generate-photo-scratch-layer", card_id, layer, slot_id or "all"],
+        ["generate-photo-scratch-layer", set_id, layer, slot_id or "all"],
         lambda: run_generate_photo_scratch_layer(
-            card_id=card_id,
+            set_id=set_id,
             layer_type=layer,
             theme=request.theme,
             count=1 if slot_id else request.count,
@@ -1423,59 +1490,59 @@ def generate_photo_scratch(card_id: str, request: GeneratePhotoScratchRequest) -
 
 # Static action routes MUST come before the dynamic {layer} route so FastAPI
 # does not swallow "approve-layer" / "reject-layer" as a layer parameter value.
-@app.post("/api/cards/{card_id}/photo-scratch/{slot_id}/approve-layer")
+@app.post("/api/photo-sets/{set_id}/{slot_id}/approve-layer", dependencies=[Depends(_existing_photo_set)])
 def approve_photo_scratch_layer_endpoint(
-    card_id: str,
+    set_id: str,
     slot_id: str,
     layer: Literal["background", "bikini", "clothes"] = "background",
     theme: str = "",
     choice: str = "",
 ) -> dict:
-    slot = approve_photo_scratch_layer(CARDS_DIR, card_id, slot_id, layer, theme, choice)
+    slot = approve_photo_scratch_layer(PHOTO_SETS_DIR, set_id, slot_id, layer, theme, choice)
     return slot.model_dump()
 
 
-@app.post("/api/cards/{card_id}/photo-scratch/{slot_id}/reject-layer")
+@app.post("/api/photo-sets/{set_id}/{slot_id}/reject-layer", dependencies=[Depends(_existing_photo_set)])
 def reject_photo_scratch_layer_endpoint(
-    card_id: str,
+    set_id: str,
     slot_id: str,
     layer: Literal["background", "bikini", "clothes"] = "background",
     theme: str = "",
 ) -> dict:
-    slot = reject_photo_scratch_layer(CARDS_DIR, card_id, slot_id, layer, theme)
+    slot = reject_photo_scratch_layer(PHOTO_SETS_DIR, set_id, slot_id, layer, theme)
     return slot.model_dump()
 
 
 # Keep old bg endpoints as aliases for backwards compatibility.
-@app.post("/api/cards/{card_id}/photo-scratch/{slot_id}/approve-bg")
-def approve_photo_scratch_bg_endpoint(card_id: str, slot_id: str, theme: str = "") -> dict:
-    slot = approve_photo_scratch_bg(CARDS_DIR, card_id, slot_id, theme)
+@app.post("/api/photo-sets/{set_id}/{slot_id}/approve-bg", dependencies=[Depends(_existing_photo_set)])
+def approve_photo_scratch_bg_endpoint(set_id: str, slot_id: str, theme: str = "") -> dict:
+    slot = approve_photo_scratch_bg(PHOTO_SETS_DIR, set_id, slot_id, theme)
     return slot.model_dump()
 
 
-@app.post("/api/cards/{card_id}/photo-scratch/{slot_id}/reject-bg")
-def reject_photo_scratch_bg_endpoint(card_id: str, slot_id: str, theme: str = "") -> dict:
-    slot = reject_photo_scratch_bg(CARDS_DIR, card_id, slot_id, theme)
+@app.post("/api/photo-sets/{set_id}/{slot_id}/reject-bg", dependencies=[Depends(_existing_photo_set)])
+def reject_photo_scratch_bg_endpoint(set_id: str, slot_id: str, theme: str = "") -> dict:
+    slot = reject_photo_scratch_bg(PHOTO_SETS_DIR, set_id, slot_id, theme)
     return slot.model_dump()
 
 
-@app.post("/api/cards/{card_id}/photo-scratch/{slot_id}/{layer}")
+@app.post("/api/photo-sets/{set_id}/{slot_id}/{layer}", dependencies=[Depends(_existing_photo_set)])
 async def upload_photo_scratch_layer_endpoint(
-    card_id: str,
+    set_id: str,
     slot_id: str,
     layer: str,
     theme: str = "",
     file: UploadFile = File(...),
 ) -> dict:
-    slot = await upload_photo_scratch_layer(ROOT, CARDS_DIR, card_id, slot_id, layer, file, theme)
+    slot = await upload_photo_scratch_layer(ROOT, PHOTO_SETS_DIR, set_id, slot_id, layer, file, theme)
     return slot.model_dump()
 
 
-@app.delete("/api/cards/{card_id}/photo-scratch/{slot_id}/{layer}")
+@app.delete("/api/photo-sets/{set_id}/{slot_id}/{layer}", dependencies=[Depends(_existing_photo_set)])
 def delete_photo_scratch_layer_endpoint(
-    card_id: str, slot_id: str, layer: str, theme: str = ""
+    set_id: str, slot_id: str, layer: str, theme: str = ""
 ) -> dict:
-    slot = delete_photo_scratch_layer(CARDS_DIR, card_id, slot_id, layer, theme)
+    slot = delete_photo_scratch_layer(PHOTO_SETS_DIR, set_id, slot_id, layer, theme)
     return slot.model_dump()
 
 

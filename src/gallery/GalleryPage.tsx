@@ -11,7 +11,7 @@ import { GALLERY_SECTIONS, gallerySectionFromPath, type GallerySectionId } from 
 
 type PhotoCard = {
   id: string;
-  card_id?: string;
+  set_id?: string;
   slot_id?: string;
   label?: string;
   background?: string;
@@ -49,10 +49,10 @@ function mediaSrc(value: string | null | undefined): string {
 }
 
 function pictureHref(card: PhotoCard): string {
-  const cardId = card.card_id?.trim() ?? "";
+  const setId = card.set_id?.trim() ?? "";
   const slotId = card.slot_id?.trim() ?? "";
-  if (!cardId) return `/dashboard/picture-flow`;
-  const params = new URLSearchParams({ card: cardId });
+  if (!setId) return `/dashboard/picture-flow`;
+  const params = new URLSearchParams({ set: setId });
   if (slotId) params.set("slot", slotId);
   return `/dashboard/picture-flow?${params.toString()}`;
 }
@@ -174,12 +174,12 @@ function buildTiles(
   return tiles;
 }
 
-type CardSlotRef = { cardId: string; slotId: string };
+type PhotoSlotRef = { setId: string; slotId: string };
 
 type BackgroundRemoval =
-  | { kind: "library"; themeId: string; imageId: string; slots: CardSlotRef[] }
-  | { kind: "poster"; themeId: string; slots: CardSlotRef[] }
-  | { kind: "cards"; slots: CardSlotRef[] };
+  | { kind: "library"; themeId: string; imageId: string; slots: PhotoSlotRef[] }
+  | { kind: "poster"; themeId: string; slots: PhotoSlotRef[] }
+  | { kind: "cards"; slots: PhotoSlotRef[] };
 
 type BackgroundStill = {
   id: string;
@@ -233,7 +233,7 @@ function backgroundGroups(
     if (existing) {
       for (const slot of still.remove.slots) {
         const already = existing.remove.slots.some(
-          (item) => item.cardId === slot.cardId && item.slotId === slot.slotId,
+          (item) => item.setId === slot.setId && item.slotId === slot.slotId,
         );
         if (!already) existing.remove.slots.push(slot);
       }
@@ -282,8 +282,8 @@ function backgroundGroups(
     const theme = themes.find((entry) => entry.id === themeId);
     const label = theme?.label ?? themeId;
     const slot =
-      card.card_id?.trim() && card.slot_id?.trim()
-        ? { cardId: card.card_id.trim(), slotId: card.slot_id.trim() }
+      card.set_id?.trim() && card.slot_id?.trim()
+        ? { setId: card.set_id.trim(), slotId: card.slot_id.trim() }
         : null;
     add(themeId, label, {
       id: `${themeId}-${src}`,
@@ -487,7 +487,7 @@ function BackgroundGallery({
           await api("/api/gallery/backgrounds/clear", {
             method: "POST",
             body: JSON.stringify({
-              slots: target.slots.map((slot) => ({ card_id: slot.cardId, slot_id: slot.slotId })),
+              slots: target.slots.map((slot) => ({ set_id: slot.setId, slot_id: slot.slotId })),
             }),
           });
         }

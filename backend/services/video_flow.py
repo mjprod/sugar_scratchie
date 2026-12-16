@@ -67,6 +67,7 @@ from backend.services.video_prep import (
 
 ROOT = Path(__file__).resolve().parents[2]
 CARDS_DIR = ROOT / "public" / "cards"
+PHOTO_SETS_DIR = ROOT / "public" / "photo-scratch"
 MESH_DIR = ROOT / "public" / "mesh"
 WORK_DIR = ROOT / ".tmp" / "video-flow"
 STEP1_STYLE_MODEL = "seedream-v5-lite"
@@ -1627,6 +1628,9 @@ def _sync_card_theme_id(card_id: str, theme_label: str) -> None:
     if not card_dir.is_dir():
         return
     theme_id = resolve_theme_id_standalone(theme_label) if theme_label else None
+    if theme_label and theme_id is None:
+        # A free-text draft theme ("warm beach") must not clear the catalog theme.
+        return
     db_engine.get_engine()
     assert db_engine.SessionLocal is not None
     session = db_engine.SessionLocal()
@@ -1892,7 +1896,7 @@ def _face_swap_photo_scratch_layer(
 
 
 def _resolve_photo_scratch_media(src: str) -> Path:
-    """Map a public URL like /cards/id/photo-scratch/... to a filesystem path.
+    """Map a public URL like /photo-scratch/<set>/... to a filesystem path.
 
     Stored slot URLs carry a ``?v=`` cache-bust. That suffix is not part of the filename.
     """
@@ -2041,7 +2045,7 @@ def _local_image_path(src: str | Path | None) -> Path | None:
 
 def _render_photo_choices(
     *,
-    card_id: str,
+    set_id: str,
     slot_id: str,
     layer_type: str,
     pending_dir: Path,
@@ -2108,7 +2112,7 @@ def _render_photo_choices(
                 {
                     "model": model,
                     "label": label,
-                    "src": public_url(f"cards/{card_id}/photo-scratch/pending/{filename}"),
+                    "src": public_url(f"photo-scratch/{set_id}/pending/{filename}"),
                 }
             )
             print(f"Photo-scratch {layer_type} written: {out.name}")
@@ -2121,9 +2125,20 @@ def _render_photo_choices(
     return choices
 
 
+def _photo_set_model_id(set_id: str) -> str:
+    import backend.db.engine as db_engine
+    from backend.db.models import PhotoSet
+
+    db_engine.get_engine()
+    assert db_engine.SessionLocal is not None
+    with db_engine.SessionLocal() as session:
+        row = session.get(PhotoSet, set_id)
+        return (row.model_id or "") if row is not None else ""
+
+
 def run_generate_photo_scratch_layer(
     *,
-    card_id: str,
+    set_id: str,
     layer_type: str = "background",
     theme: str = "",
     count: int = 10,
@@ -2166,12 +2181,12 @@ def run_generate_photo_scratch_layer(
     ai_provider = normalize_provider(provider)
     source_image_model = normalize_source_image_model(image_model, provider=provider)
 
-    pending_dir = CARDS_DIR / card_id / "photo-scratch" / "pending"
+    pending_dir = PHOTO_SETS_DIR / set_id / "pending"
     pending_dir.mkdir(parents=True, exist_ok=True)
 
     theme_str = theme.strip()
 
-    slots = list_photo_scratch_slots(CARDS_DIR, card_id, theme_str)
+    slots = list_photo_scratch_slots(PHOTO_SETS_DIR, set_id, theme_str)
     target_slot = (slot_id or "").strip()
     if target_slot:
         slots_to_run = [s for s in slots if s.id == target_slot]
@@ -2226,12 +2241,15 @@ def run_generate_photo_scratch_layer(
     face_path: Path | None = None
     bikini_path: Path | None = None
     if layer_type in ("bikini", "clothes"):
-        draft = read_flow_draft(card_id) or {}
+        # A Video Flow draft with the same id (sets made by Video Flow) only
+        # supplies optional Setup references; the model comes from the set.
+        draft = read_flow_draft(set_id) or {}
+        model_id = _photo_set_model_id(set_id) or str(draft.get("model_id") or "")
         raw_source = (source_image or "").strip()
         if not raw_source:
             raw_source = str(draft.get("image") or "").strip()
         if not raw_source:
-            raw_source = main_picture_workspace_path(str(draft.get("model_id") or ""))
+            raw_source = main_picture_workspace_path(model_id)
         if not raw_source:
             raise RuntimeError(
                 "Bikini/clothes generation needs the Flow source image. "
@@ -2248,7 +2266,7 @@ def run_generate_photo_scratch_layer(
         # A blank face falls back to the model's main picture.
         face_path = _optional_draft_image(draft, "face_image", "Face reference")
         if face_path is None:
-            face_path = model_main_picture_file(str(draft.get("model_id") or ""))
+            face_path = model_main_picture_file(model_id)
         if layer_type == "bikini":
             bikini_path = _optional_draft_image(draft, "bikini_image", "Bikini model")
 
@@ -2314,7 +2332,7 @@ def run_generate_photo_scratch_layer(
                         f"{final_prompt} Pose and framing for this card: {pose_hint}. "
                         f"{photo_scratch_placement_clause(placement_hint)}"
                     )
-                uniform = _theme_uniform_path(slot.clothes_ref, card_id)
+                uniform = _theme_uniform_path(slot.clothes_ref, set_id)
                 if layer_type == "clothes" and uniform is not None:
                     # A tagged top prompt still has to see the uniform. Naming it
                     # @image4 attaches the file; the caption path below is only
@@ -2336,7 +2354,7 @@ def run_generate_photo_scratch_layer(
                         )
                         final_prompt = re.sub(r"@image4\b", "", final_prompt, flags=re.IGNORECASE)
                         final_prompt = re.sub(r"[ \t]{2,}", " ", final_prompt).strip()
-                picked = work_dir(card_id) / "picture.png"
+                picked = work_dir(set_id) / "picture.png"
                 available = {
                     1: girl_path if layer_type != "background" else _local_image_path(source_image),
                     2: bikini_still,
@@ -2484,7 +2502,7 @@ def run_generate_photo_scratch_layer(
                 text_only = True
 
             choices = _render_photo_choices(
-                card_id=card_id,
+                set_id=set_id,
                 slot_id=slot.id,
                 layer_type=layer_type,
                 pending_dir=pending_dir,
@@ -2497,7 +2515,7 @@ def run_generate_photo_scratch_layer(
                 face_path=None if text_only else face_path,
             )
             set_photo_scratch_pending_choices(
-                CARDS_DIR, card_id, slot.id, layer_type, choices, theme_str
+                PHOTO_SETS_DIR, set_id, slot.id, layer_type, choices, theme_str
             )
             choice_counts[slot.id] = len(choices)
             written.append(slot.id)
@@ -2522,10 +2540,10 @@ def run_generate_photo_scratch_layer(
         from backend.cards import approve_photo_scratch_layer
 
         for sid in written:
-            approve_photo_scratch_layer(CARDS_DIR, card_id, sid, layer_type, theme_str)
+            approve_photo_scratch_layer(PHOTO_SETS_DIR, set_id, sid, layer_type, theme_str)
 
     return {
-        "card_id": card_id,
+        "set_id": set_id,
         "layer": layer_type,
         "slot_id": target_slot or None,
         "generated": len(written),
@@ -2536,7 +2554,7 @@ def run_generate_photo_scratch_layer(
 
 def run_generate_photo_scratch_backgrounds(
     *,
-    card_id: str,
+    set_id: str,
     theme: str = "",
     count: int = 10,
     provider: str = "xai",
@@ -2544,7 +2562,7 @@ def run_generate_photo_scratch_backgrounds(
 ) -> dict:
     """Thin wrapper — prefer run_generate_photo_scratch_layer."""
     return run_generate_photo_scratch_layer(
-        card_id=card_id,
+        set_id=set_id,
         layer_type="background",
         theme=theme,
         count=count,

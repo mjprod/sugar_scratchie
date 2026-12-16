@@ -4,11 +4,14 @@ import json
 from pathlib import Path
 
 import pytest
+from sqlalchemy.orm import Session
 
+from backend.db.engine import get_engine
+from backend.db.models import PhotoSet
 from backend.services.grok import photo_scratch_clothes_prompt
 
-CARD_ID = "test_clothes_ref"
-URL = f"/api/cards/{CARD_ID}/photo-scratch/clothes-ref"
+SET_ID = "test_clothes_ref"
+URL = f"/api/photo-sets/{SET_ID}/clothes-ref"
 
 
 @pytest.fixture
@@ -17,7 +20,10 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
     tmp_path = tmp_path.resolve()
     monkeypatch.setattr(app_module, "ROOT", tmp_path)
-    monkeypatch.setattr(app_module, "CARDS_DIR", tmp_path / "cards")
+    monkeypatch.setattr(app_module, "PHOTO_SETS_DIR", tmp_path / "photo-scratch")
+    with Session(get_engine()) as db:
+        db.merge(PhotoSet(id=SET_ID, label="Clothes ref"))
+        db.commit()
     uploads = tmp_path / ".tmp" / "uploads"
     uploads.mkdir(parents=True)
     (uploads / "dress.png").write_bytes(b"png")
@@ -26,7 +32,7 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _index(workspace: Path) -> dict[str, dict]:
-    path = workspace / "cards" / CARD_ID / "photo-scratch" / "index.json"
+    path = workspace / "photo-scratch" / SET_ID / "index.json"
     return {entry["id"]: entry for entry in json.loads(path.read_text())}
 
 
@@ -56,7 +62,7 @@ def test_apply_to_all_then_override_one_then_clear(client, workspace, dashboard_
     assert response.status_code == 200, response.text
     assert all("clothes_ref" not in entry for entry in _index(workspace).values())
 
-    listed = client.get(f"/api/cards/{CARD_ID}/photo-scratch").json()["slots"]
+    listed = client.get(f"/api/photo-sets/{SET_ID}", headers=dashboard_headers).json()["slots"]
     assert all(slot["clothes_ref"] is None for slot in listed)
 
 
@@ -67,7 +73,8 @@ def test_apply_to_all_then_override_one_then_clear(client, workspace, dashboard_
         (URL, {"image": ".tmp/uploads/dress.png", "slot_id": "slot_99"}, 404),
         (URL, {"image": ".tmp/uploads/missing.png"}, 404),
         (URL, {"image": "../outside.png"}, 400),
-        ("/api/cards/Bad-Id/photo-scratch/clothes-ref", {"image": ""}, 400),
+        ("/api/photo-sets/Bad-Id/clothes-ref", {"image": ""}, 400),
+        ("/api/photo-sets/no_such_set/clothes-ref", {"image": ""}, 404),
     ],
 )
 def test_rejects_bad_input(client, workspace, dashboard_headers, url, body, status):
@@ -88,19 +95,20 @@ def test_tagged_top_prompt_attaches_the_theme_uniform(tmp_path: Path, monkeypatc
     root = tmp_path.resolve()
     girl = root / "girl.png"
     uniform = root / "uniform.png"
-    bikini = root / "public" / "cards" / "demo" / "photo-scratch" / "bikini.jpg"
+    bikini = root / "public" / "photo-scratch" / "demo" / "bikini.jpg"
     girl.write_bytes(b"girl")
     uniform.write_bytes(b"uniform")
     bikini.parent.mkdir(parents=True)
     bikini.write_bytes(b"bikini")
     monkeypatch.setattr(video_flow, "ROOT", root)
     monkeypatch.setattr(video_flow, "CARDS_DIR", root / "public" / "cards")
+    monkeypatch.setattr(video_flow, "PHOTO_SETS_DIR", root / "public" / "photo-scratch")
     monkeypatch.setattr(video_flow, "WORK_DIR", root / "work")
 
     slot = PhotoScratchSlot(
         id="slot_01",
         label="1",
-        bikini="/cards/demo/photo-scratch/bikini.jpg",
+        bikini="/photo-scratch/demo/bikini.jpg",
         clothes_ref=str(uniform),
         prompt_clothes="Keep this woman @image1. Replace her bikini with the Police costume.",
     )
@@ -115,7 +123,7 @@ def test_tagged_top_prompt_attaches_the_theme_uniform(tmp_path: Path, monkeypatc
 
     monkeypatch.setattr(video_flow, "_render_photo_choices", capture)
     video_flow.run_generate_photo_scratch_layer(
-        card_id="demo",
+        set_id="demo",
         layer_type="clothes",
         source_image=str(girl),
         slot_id="slot_01",
@@ -136,7 +144,7 @@ def test_tagged_top_prompt_captions_a_remote_uniform(tmp_path: Path, monkeypatch
     root = tmp_path.resolve()
     girl = root / "girl.png"
     dress = root / "dress.png"
-    bikini = root / "public" / "cards" / "demo" / "photo-scratch" / "bikini.jpg"
+    bikini = root / "public" / "photo-scratch" / "demo" / "bikini.jpg"
     girl.write_bytes(b"girl")
     dress.write_bytes(b"dress")
     bikini.parent.mkdir(parents=True)
@@ -146,13 +154,14 @@ def test_tagged_top_prompt_captions_a_remote_uniform(tmp_path: Path, monkeypatch
     (work / "draft.json").write_text(json.dumps({"dress_reference_image": str(dress)}))
     monkeypatch.setattr(video_flow, "ROOT", root)
     monkeypatch.setattr(video_flow, "CARDS_DIR", root / "public" / "cards")
+    monkeypatch.setattr(video_flow, "PHOTO_SETS_DIR", root / "public" / "photo-scratch")
     monkeypatch.setattr(video_flow, "WORK_DIR", root / "work")
     monkeypatch.setattr(video_flow, "_caption_clothes_ref", lambda ref, cache: "navy police minidress")
 
     slot = PhotoScratchSlot(
         id="slot_01",
         label="1",
-        bikini="/cards/demo/photo-scratch/bikini.jpg",
+        bikini="/photo-scratch/demo/bikini.jpg",
         clothes_ref="https://example.com/uniform.png",
         prompt_clothes="Dress @image1 in @image4",
     )
@@ -167,7 +176,7 @@ def test_tagged_top_prompt_captions_a_remote_uniform(tmp_path: Path, monkeypatch
 
     monkeypatch.setattr(video_flow, "_render_photo_choices", capture)
     video_flow.run_generate_photo_scratch_layer(
-        card_id="demo",
+        set_id="demo",
         layer_type="clothes",
         source_image=str(girl),
         slot_id="slot_01",
@@ -193,6 +202,7 @@ def test_unbound_image_tokens_are_dropped_and_the_slot_still_runs(
     girl.write_bytes(b"girl")
     monkeypatch.setattr(video_flow, "ROOT", root)
     monkeypatch.setattr(video_flow, "CARDS_DIR", root / "public" / "cards")
+    monkeypatch.setattr(video_flow, "PHOTO_SETS_DIR", root / "public" / "photo-scratch")
     monkeypatch.setattr(video_flow, "WORK_DIR", root / "work")
 
     slot = PhotoScratchSlot(
@@ -211,7 +221,7 @@ def test_unbound_image_tokens_are_dropped_and_the_slot_still_runs(
 
     monkeypatch.setattr(video_flow, "_render_photo_choices", capture)
     video_flow.run_generate_photo_scratch_layer(
-        card_id="demo",
+        set_id="demo",
         layer_type="bikini",
         source_image=str(girl),
         slot_id="slot_01",

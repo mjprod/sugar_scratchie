@@ -46,13 +46,6 @@ class CardInfo(BaseModel):
     model_id: str | None = None
     sort_order: int = 0
     photos: list[PhotoInfo] = Field(default_factory=list)
-    # Slots with 3 layers + per-slot photo mesh + 16 symbol points.
-    photo_scratch_done: int = 0
-    # Slots with any layer present but not fully done.
-    photo_scratch_draft: int = 0
-    # How many slots have a photo-scratch mesh / full symbols (not motion-card mesh).
-    photo_scratch_mesh_count: int = 0
-    photo_scratch_symbols_count: int = 0
     # Catalog theme id (e.g. "police"), persisted on card meta.
     theme_id: str | None = None
     # Collection trailer preview clip (separate from game background/foreground).
@@ -278,29 +271,6 @@ def card_photos_dir(cards_dir: Path, card_id: str) -> Path:
     return cards_dir / card_id / "photos"
 
 
-def prune_published_photo_scratch(root: Path, card_id: str) -> int:
-    """Remove published photo-scratch game entries for a motion card.
-
-    Thin standalone wrapper around the Postgres catalog. Prefer the store when
-    a session is already open.
-    """
-    import backend.db.engine as db_engine
-    from backend.photo_scratch_store import prune_published_photo_scratch as prune_db
-
-    db_engine.get_engine()
-    assert db_engine.SessionLocal is not None
-    session = db_engine.SessionLocal()
-    try:
-        removed = prune_db(session, root, card_id)
-        session.commit()
-        return removed
-    except Exception:
-        session.rollback()
-        raise
-    finally:
-        session.close()
-
-
 def compress_card(
     root: Path,
     cards_dir: Path,
@@ -509,12 +479,12 @@ def optional_card_price(value: object) -> int | None:
     return value
 
 
-def _photo_scratch_dir(cards_dir: Path, card_id: str) -> Path:
-    return cards_dir / card_id / "photo-scratch"
+def _photo_scratch_dir(sets_dir: Path, set_id: str) -> Path:
+    return sets_dir / set_id
 
 
-def _photo_scratch_index_path(cards_dir: Path, card_id: str) -> Path:
-    return _photo_scratch_dir(cards_dir, card_id) / "index.json"
+def _photo_scratch_index_path(sets_dir: Path, set_id: str) -> Path:
+    return _photo_scratch_dir(sets_dir, set_id) / "index.json"
 
 
 def _default_slot_label(slot_id: str, theme: str = "") -> str:
@@ -537,8 +507,8 @@ def _slot_display_label(slot_id: str, stored: object, theme: str = "") -> str:
     return text
 
 
-def _read_photo_scratch_index(cards_dir: Path, card_id: str) -> list[dict]:
-    path = _photo_scratch_index_path(cards_dir, card_id)
+def _read_photo_scratch_index(sets_dir: Path, set_id: str) -> list[dict]:
+    path = _photo_scratch_index_path(sets_dir, set_id)
     if not path.exists():
         return []
     try:
@@ -550,11 +520,11 @@ def _read_photo_scratch_index(cards_dir: Path, card_id: str) -> list[dict]:
     return []
 
 
-def list_photo_scratch_thumb_urls(cards_dir: Path, card_id: str) -> list[str]:
+def list_photo_scratch_thumb_urls(sets_dir: Path, set_id: str) -> list[str]:
     """Fast collection thumbs from index.json only (no per-slot FS probes)."""
     raw = {
         entry["id"]: entry
-        for entry in _read_photo_scratch_index(cards_dir, card_id)
+        for entry in _read_photo_scratch_index(sets_dir, set_id)
         if isinstance(entry, dict) and isinstance(entry.get("id"), str)
     }
     urls: list[str] = []
@@ -592,20 +562,20 @@ def _slot_entry_has_any_layer(entry: dict) -> bool:
     return any(entry.get(key) for key in _PHOTO_SCRATCH_LAYER_KEYS)
 
 
-def photo_scratch_slot_mesh_path(cards_dir: Path, card_id: str, slot_id: str) -> Path:
-    return _photo_scratch_dir(cards_dir, card_id) / slot_id / "mesh.json"
+def photo_scratch_slot_mesh_path(sets_dir: Path, set_id: str, slot_id: str) -> Path:
+    return _photo_scratch_dir(sets_dir, set_id) / slot_id / "mesh.json"
 
 
-def photo_scratch_slot_mesh_url(card_id: str, slot_id: str) -> str:
-    return public_url(f"cards/{card_id}/photo-scratch/{slot_id}/mesh.json")
+def photo_scratch_slot_mesh_url(set_id: str, slot_id: str) -> str:
+    return public_url(f"photo-scratch/{set_id}/{slot_id}/mesh.json")
 
 
-def _photo_scratch_root(cards_dir: Path) -> Path:
-    return cards_dir.parent.parent
+def _photo_scratch_root(sets_dir: Path) -> Path:
+    return sets_dir.parent.parent
 
 
-def photo_scratch_slot_has_mesh(cards_dir: Path, card_id: str, slot_id: str) -> bool:
-    return photo_scratch_slot_mesh_path(cards_dir, card_id, slot_id).is_file()
+def photo_scratch_slot_has_mesh(sets_dir: Path, set_id: str, slot_id: str) -> bool:
+    return photo_scratch_slot_mesh_path(sets_dir, set_id, slot_id).is_file()
 
 
 def photo_scratch_slot_layers_complete(slot: PhotoScratchSlot) -> bool:
@@ -613,71 +583,71 @@ def photo_scratch_slot_layers_complete(slot: PhotoScratchSlot) -> bool:
 
 
 def photo_scratch_slot_matched_clothes_path(
-    cards_dir: Path, card_id: str, slot_id: str
+    sets_dir: Path, set_id: str, slot_id: str
 ) -> Path:
-    return _photo_scratch_dir(cards_dir, card_id) / slot_id / "clothes_matched.jpg"
+    return _photo_scratch_dir(sets_dir, set_id) / slot_id / "clothes_matched.jpg"
 
 
 def photo_scratch_slot_matched_clothes_url(
-    cards_dir: Path, card_id: str, slot_id: str
+    sets_dir: Path, set_id: str, slot_id: str
 ) -> str:
-    path = photo_scratch_slot_matched_clothes_path(cards_dir, card_id, slot_id)
-    rel = f"cards/{card_id}/photo-scratch/{slot_id}/clothes_matched.jpg"
+    path = photo_scratch_slot_matched_clothes_path(sets_dir, set_id, slot_id)
+    rel = f"photo-scratch/{set_id}/{slot_id}/clothes_matched.jpg"
     return versioned_public_url(path, rel)
 
 
 def photo_scratch_slot_matched_bikini_path(
-    cards_dir: Path, card_id: str, slot_id: str
+    sets_dir: Path, set_id: str, slot_id: str
 ) -> Path:
-    return _photo_scratch_dir(cards_dir, card_id) / slot_id / "bikini_matched.jpg"
+    return _photo_scratch_dir(sets_dir, set_id) / slot_id / "bikini_matched.jpg"
 
 
 def photo_scratch_slot_match_overlay_path(
-    cards_dir: Path, card_id: str, slot_id: str
+    sets_dir: Path, set_id: str, slot_id: str
 ) -> Path:
-    return _photo_scratch_dir(cards_dir, card_id) / slot_id / "match_overlay.jpg"
+    return _photo_scratch_dir(sets_dir, set_id) / slot_id / "match_overlay.jpg"
 
 
 def photo_scratch_slot_match_overlay_url(
-    cards_dir: Path, card_id: str, slot_id: str
+    sets_dir: Path, set_id: str, slot_id: str
 ) -> str:
-    path = photo_scratch_slot_match_overlay_path(cards_dir, card_id, slot_id)
-    rel = f"cards/{card_id}/photo-scratch/{slot_id}/match_overlay.jpg"
+    path = photo_scratch_slot_match_overlay_path(sets_dir, set_id, slot_id)
+    rel = f"photo-scratch/{set_id}/{slot_id}/match_overlay.jpg"
     return versioned_public_url(path, rel)
 
 
 def photo_scratch_slot_match_blend_path(
-    cards_dir: Path, card_id: str, slot_id: str
+    sets_dir: Path, set_id: str, slot_id: str
 ) -> Path:
-    return _photo_scratch_dir(cards_dir, card_id) / slot_id / "match_blend.jpg"
+    return _photo_scratch_dir(sets_dir, set_id) / slot_id / "match_blend.jpg"
 
 
 def photo_scratch_slot_match_blend_url(
-    cards_dir: Path, card_id: str, slot_id: str
+    sets_dir: Path, set_id: str, slot_id: str
 ) -> str:
-    path = photo_scratch_slot_match_blend_path(cards_dir, card_id, slot_id)
-    rel = f"cards/{card_id}/photo-scratch/{slot_id}/match_blend.jpg"
+    path = photo_scratch_slot_match_blend_path(sets_dir, set_id, slot_id)
+    rel = f"photo-scratch/{set_id}/{slot_id}/match_blend.jpg"
     return versioned_public_url(path, rel)
 
 
 def photo_scratch_slot_match_meta_path(
-    cards_dir: Path, card_id: str, slot_id: str
+    sets_dir: Path, set_id: str, slot_id: str
 ) -> Path:
-    return _photo_scratch_dir(cards_dir, card_id) / slot_id / "match_meta.json"
+    return _photo_scratch_dir(sets_dir, set_id) / slot_id / "match_meta.json"
 
 
 def photo_scratch_slot_garment_mask_path(
-    cards_dir: Path, card_id: str, slot_id: str
+    sets_dir: Path, set_id: str, slot_id: str
 ) -> Path:
-    return _photo_scratch_dir(cards_dir, card_id) / slot_id / "garment_mask.png"
+    return _photo_scratch_dir(sets_dir, set_id) / slot_id / "garment_mask.png"
 
 
-def photo_scratch_slot_has_match(cards_dir: Path, card_id: str, slot_id: str) -> bool:
-    return photo_scratch_slot_matched_clothes_path(cards_dir, card_id, slot_id).is_file()
+def photo_scratch_slot_has_match(sets_dir: Path, set_id: str, slot_id: str) -> bool:
+    return photo_scratch_slot_matched_clothes_path(sets_dir, set_id, slot_id).is_file()
 
 
-def _read_match_meta(cards_dir: Path, card_id: str, slot_id: str) -> dict:
-    path = photo_scratch_slot_match_meta_path(cards_dir, card_id, slot_id)
+def _read_match_meta(sets_dir: Path, set_id: str, slot_id: str) -> dict:
+    path = photo_scratch_slot_match_meta_path(sets_dir, set_id, slot_id)
     if not path.is_file():
         return {}
     try:
@@ -687,78 +657,76 @@ def _read_match_meta(cards_dir: Path, card_id: str, slot_id: str) -> dict:
         return {}
 
 
-def _write_match_meta(cards_dir: Path, card_id: str, slot_id: str, meta: dict) -> None:
-    path = photo_scratch_slot_match_meta_path(cards_dir, card_id, slot_id)
+def _write_match_meta(sets_dir: Path, set_id: str, slot_id: str, meta: dict) -> None:
+    path = photo_scratch_slot_match_meta_path(sets_dir, set_id, slot_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(meta, indent=2) + "\n")
 
 
-def photo_scratch_slot_has_adjust(cards_dir: Path, card_id: str, slot_id: str) -> bool:
+def photo_scratch_slot_has_adjust(sets_dir: Path, set_id: str, slot_id: str) -> bool:
     """Adjust step done when confirmed, or cutout already exists (legacy slots)."""
-    if photo_scratch_slot_has_cutout(cards_dir, card_id, slot_id):
+    if photo_scratch_slot_has_cutout(sets_dir, set_id, slot_id):
         return True
-    if not photo_scratch_slot_has_match(cards_dir, card_id, slot_id):
+    if not photo_scratch_slot_has_match(sets_dir, set_id, slot_id):
         return False
-    return bool(_read_match_meta(cards_dir, card_id, slot_id).get("adjust_ok"))
+    return bool(_read_match_meta(sets_dir, set_id, slot_id).get("adjust_ok"))
 
 
 def confirm_photo_scratch_slot_adjust(
-    cards_dir: Path, card_id: str, slot_id: str, theme: str = ""
+    sets_dir: Path, set_id: str, slot_id: str, theme: str = ""
 ) -> PhotoScratchSlot:
     """Mark Match alignment as good enough to proceed to Cutout."""
-    if card_id == ORIGINAL_ID:
-        raise HTTPException(status_code=400, detail="Cannot adjust the original card")
-    slots = list_photo_scratch_slots(cards_dir, card_id, theme)
+    slots = list_photo_scratch_slots(sets_dir, set_id, theme)
     slot = _get_slot(slots, slot_id)
     if slot is None:
         raise HTTPException(status_code=404, detail=f"Slot not found: {slot_id}")
-    if not photo_scratch_slot_has_match(cards_dir, card_id, slot_id):
+    if not photo_scratch_slot_has_match(sets_dir, set_id, slot_id):
         raise HTTPException(status_code=400, detail="Match bikini + top first")
-    meta = _read_match_meta(cards_dir, card_id, slot_id)
+    meta = _read_match_meta(sets_dir, set_id, slot_id)
     meta["adjust_ok"] = True
-    _write_match_meta(cards_dir, card_id, slot_id, meta)
+    _write_match_meta(sets_dir, set_id, slot_id, meta)
     return next(
-        s for s in list_photo_scratch_slots(cards_dir, card_id, theme) if s.id == slot_id
+        s for s in list_photo_scratch_slots(sets_dir, set_id, theme) if s.id == slot_id
     )
 
 
 def photo_scratch_slot_cutout_path(
-    cards_dir: Path, card_id: str, slot_id: str, layer: str
+    sets_dir: Path, set_id: str, slot_id: str, layer: str
 ) -> Path:
-    return _photo_scratch_dir(cards_dir, card_id) / slot_id / f"{layer}.png"
+    return _photo_scratch_dir(sets_dir, set_id) / slot_id / f"{layer}.png"
 
 
 def photo_scratch_slot_cutout_src_path(
-    cards_dir: Path, card_id: str, slot_id: str, layer: str
+    sets_dir: Path, set_id: str, slot_id: str, layer: str
 ) -> Path:
     """Pristine cutout used as Zooming source (never overwritten by Apply scale)."""
-    return _photo_scratch_dir(cards_dir, card_id) / slot_id / f"{layer}_src.png"
+    return _photo_scratch_dir(sets_dir, set_id) / slot_id / f"{layer}_src.png"
 
 
 def photo_scratch_slot_cutout_url(
-    cards_dir: Path, card_id: str, slot_id: str, layer: str
+    sets_dir: Path, set_id: str, slot_id: str, layer: str
 ) -> str:
-    path = photo_scratch_slot_cutout_path(cards_dir, card_id, slot_id, layer)
-    rel = f"cards/{card_id}/photo-scratch/{slot_id}/{layer}.png"
+    path = photo_scratch_slot_cutout_path(sets_dir, set_id, slot_id, layer)
+    rel = f"photo-scratch/{set_id}/{slot_id}/{layer}.png"
     return versioned_public_url(path, rel)
 
 
 def photo_scratch_slot_cutout_src_url(
-    cards_dir: Path, card_id: str, slot_id: str, layer: str
+    sets_dir: Path, set_id: str, slot_id: str, layer: str
 ) -> str:
-    path = photo_scratch_slot_cutout_src_path(cards_dir, card_id, slot_id, layer)
-    rel = f"cards/{card_id}/photo-scratch/{slot_id}/{layer}_src.png"
+    path = photo_scratch_slot_cutout_src_path(sets_dir, set_id, slot_id, layer)
+    rel = f"photo-scratch/{set_id}/{slot_id}/{layer}_src.png"
     return versioned_public_url(path, rel)
 
 
 def photo_scratch_slot_zoom_meta_path(
-    cards_dir: Path, card_id: str, slot_id: str
+    sets_dir: Path, set_id: str, slot_id: str
 ) -> Path:
-    return _photo_scratch_dir(cards_dir, card_id) / slot_id / "zoom_meta.json"
+    return _photo_scratch_dir(sets_dir, set_id) / slot_id / "zoom_meta.json"
 
 
-def _read_zoom_meta(cards_dir: Path, card_id: str, slot_id: str) -> dict:
-    path = photo_scratch_slot_zoom_meta_path(cards_dir, card_id, slot_id)
+def _read_zoom_meta(sets_dir: Path, set_id: str, slot_id: str) -> dict:
+    path = photo_scratch_slot_zoom_meta_path(sets_dir, set_id, slot_id)
     if not path.is_file():
         return {}
     try:
@@ -768,36 +736,36 @@ def _read_zoom_meta(cards_dir: Path, card_id: str, slot_id: str) -> dict:
         return {}
 
 
-def _write_zoom_meta(cards_dir: Path, card_id: str, slot_id: str, meta: dict) -> None:
-    path = photo_scratch_slot_zoom_meta_path(cards_dir, card_id, slot_id)
+def _write_zoom_meta(sets_dir: Path, set_id: str, slot_id: str, meta: dict) -> None:
+    path = photo_scratch_slot_zoom_meta_path(sets_dir, set_id, slot_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(meta, indent=2) + "\n")
 
 
-def _clear_zoom_artifacts(cards_dir: Path, card_id: str, slot_id: str) -> None:
-    photo_scratch_slot_zoom_meta_path(cards_dir, card_id, slot_id).unlink(
+def _clear_zoom_artifacts(sets_dir: Path, set_id: str, slot_id: str) -> None:
+    photo_scratch_slot_zoom_meta_path(sets_dir, set_id, slot_id).unlink(
         missing_ok=True
     )
     for layer in ("bikini", "clothes"):
-        photo_scratch_slot_cutout_src_path(cards_dir, card_id, slot_id, layer).unlink(
+        photo_scratch_slot_cutout_src_path(sets_dir, set_id, slot_id, layer).unlink(
             missing_ok=True
         )
 
 
-def _invalidate_mesh_after_zoom(cards_dir: Path, card_id: str, slot_id: str) -> None:
+def _invalidate_mesh_after_zoom(sets_dir: Path, set_id: str, slot_id: str) -> None:
     """Zoom changes cutout geometry — mesh + embedded symbols must be rebuilt."""
-    photo_scratch_slot_mesh_path(cards_dir, card_id, slot_id).unlink(missing_ok=True)
+    photo_scratch_slot_mesh_path(sets_dir, set_id, slot_id).unlink(missing_ok=True)
 
 
 def photo_scratch_slot_has_cutout(
-    cards_dir: Path, card_id: str, slot_id: str, *, validate_alpha: bool = True
+    sets_dir: Path, set_id: str, slot_id: str, *, validate_alpha: bool = True
 ) -> bool:
     """True when bikini + clothes RGBA cutout PNGs exist (girl without scene).
 
     Set validate_alpha=False for cheap card-list counts (file presence only).
     """
-    bikini = photo_scratch_slot_cutout_path(cards_dir, card_id, slot_id, "bikini")
-    clothes = photo_scratch_slot_cutout_path(cards_dir, card_id, slot_id, "clothes")
+    bikini = photo_scratch_slot_cutout_path(sets_dir, set_id, slot_id, "bikini")
+    clothes = photo_scratch_slot_cutout_path(sets_dir, set_id, slot_id, "clothes")
     if not (bikini.is_file() and clothes.is_file()):
         return False
     if not validate_alpha:
@@ -820,18 +788,18 @@ def photo_scratch_slot_has_cutout(
 
 
 def photo_scratch_slot_has_zoom(
-    cards_dir: Path, card_id: str, slot_id: str, *, validate_cutout: bool = True
+    sets_dir: Path, set_id: str, slot_id: str, *, validate_cutout: bool = True
 ) -> bool:
     """Zooming done when confirmed, or legacy (mesh + no pristine src yet)."""
     if not photo_scratch_slot_has_cutout(
-        cards_dir, card_id, slot_id, validate_alpha=validate_cutout
+        sets_dir, set_id, slot_id, validate_alpha=validate_cutout
     ):
         return False
-    if bool(_read_zoom_meta(cards_dir, card_id, slot_id).get("zoom_ok")):
+    if bool(_read_zoom_meta(sets_dir, set_id, slot_id).get("zoom_ok")):
         return True
     # Pre-Zooming slots: already meshed and never wrote bikini_src.png.
-    bikini_src = photo_scratch_slot_cutout_src_path(cards_dir, card_id, slot_id, "bikini")
-    return photo_scratch_slot_has_mesh(cards_dir, card_id, slot_id) and not bikini_src.is_file()
+    bikini_src = photo_scratch_slot_cutout_src_path(sets_dir, set_id, slot_id, "bikini")
+    return photo_scratch_slot_has_mesh(sets_dir, set_id, slot_id) and not bikini_src.is_file()
 
 
 def _mesh_has_complete_symbols(mesh_path: Path) -> bool:
@@ -846,19 +814,19 @@ def _mesh_has_complete_symbols(mesh_path: Path) -> bool:
         return False
 
 
-def photo_scratch_slot_has_symbols(cards_dir: Path, card_id: str, slot_id: str) -> bool:
+def photo_scratch_slot_has_symbols(sets_dir: Path, set_id: str, slot_id: str) -> bool:
     return _mesh_has_complete_symbols(
-        photo_scratch_slot_mesh_path(cards_dir, card_id, slot_id)
+        photo_scratch_slot_mesh_path(sets_dir, set_id, slot_id)
     )
 
 
-def photo_scratch_slot_is_done(cards_dir: Path, card_id: str, slot: PhotoScratchSlot) -> bool:
+def photo_scratch_slot_is_done(sets_dir: Path, set_id: str, slot: PhotoScratchSlot) -> bool:
     """Done = layers + match + cutouts + zoom + mesh + symbols.
 
     Prefer flags already computed on `slot` (from list_photo_scratch_slots) so
     card listings don't re-open every cutout PNG / remesh JSON.
     """
-    del cards_dir, card_id
+    del sets_dir, set_id
     return bool(
         slot.background
         and slot.bikini
@@ -871,11 +839,11 @@ def photo_scratch_slot_is_done(cards_dir: Path, card_id: str, slot: PhotoScratch
     )
 
 
-def _photo_scratch_card_counts(cards_dir: Path, card_id: str) -> tuple[int, int, int, int]:
+def photo_set_slot_counts(sets_dir: Path, set_id: str) -> tuple[int, int, int, int]:
     """Cheap (done, draft, mesh, symbols) counts — no PIL decode of cutouts."""
     raw = {
         entry["id"]: entry
-        for entry in _read_photo_scratch_index(cards_dir, card_id)
+        for entry in _read_photo_scratch_index(sets_dir, set_id)
         if isinstance(entry, dict) and entry.get("id")
     }
     done = 0
@@ -887,16 +855,16 @@ def _photo_scratch_card_counts(cards_dir: Path, card_id: str) -> tuple[int, int,
         entry = raw.get(slot_id, {})
         has_layers = _slot_entry_layers_complete(entry)
         has_any_layer = _slot_entry_has_any_layer(entry)
-        has_match = photo_scratch_slot_has_match(cards_dir, card_id, slot_id)
+        has_match = photo_scratch_slot_has_match(sets_dir, set_id, slot_id)
         has_cutout = photo_scratch_slot_has_cutout(
-            cards_dir, card_id, slot_id, validate_alpha=False
+            sets_dir, set_id, slot_id, validate_alpha=False
         )
-        has_mesh = photo_scratch_slot_has_mesh(cards_dir, card_id, slot_id)
+        has_mesh = photo_scratch_slot_has_mesh(sets_dir, set_id, slot_id)
         has_zoom = photo_scratch_slot_has_zoom(
-            cards_dir, card_id, slot_id, validate_cutout=False
+            sets_dir, set_id, slot_id, validate_cutout=False
         )
         has_symbols = _mesh_has_complete_symbols(
-            photo_scratch_slot_mesh_path(cards_dir, card_id, slot_id)
+            photo_scratch_slot_mesh_path(sets_dir, set_id, slot_id)
         )
         if has_mesh:
             mesh_count += 1
@@ -917,63 +885,63 @@ def _photo_scratch_card_counts(cards_dir: Path, card_id: str) -> tuple[int, int,
     return done, draft, mesh_count, symbols_count
 
 
-def count_layers_complete_photo_scratch_slots(cards_dir: Path, card_id: str) -> int:
+def count_layers_complete_photo_scratch_slots(sets_dir: Path, set_id: str) -> int:
     return sum(
         1
-        for entry in _read_photo_scratch_index(cards_dir, card_id)
+        for entry in _read_photo_scratch_index(sets_dir, set_id)
         if isinstance(entry, dict) and _slot_entry_layers_complete(entry)
     )
 
 
-def count_photo_scratch_mesh_slots(cards_dir: Path, card_id: str) -> int:
-    return _photo_scratch_card_counts(cards_dir, card_id)[2]
+def count_photo_scratch_mesh_slots(sets_dir: Path, set_id: str) -> int:
+    return photo_set_slot_counts(sets_dir, set_id)[2]
 
 
-def count_photo_scratch_symbols_slots(cards_dir: Path, card_id: str) -> int:
-    return _photo_scratch_card_counts(cards_dir, card_id)[3]
+def count_photo_scratch_symbols_slots(sets_dir: Path, set_id: str) -> int:
+    return photo_set_slot_counts(sets_dir, set_id)[3]
 
 
-def count_done_photo_scratch_slots(cards_dir: Path, card_id: str, mesh_dir: Path | None = None) -> int:
+def count_done_photo_scratch_slots(sets_dir: Path, set_id: str, mesh_dir: Path | None = None) -> int:
     """Count slots that are playable: 3 layers + per-slot mesh + symbols."""
     del mesh_dir  # kept for call-site compatibility; motion-card mesh is unused
-    return _photo_scratch_card_counts(cards_dir, card_id)[0]
+    return photo_set_slot_counts(sets_dir, set_id)[0]
 
 
-def count_draft_photo_scratch_slots(cards_dir: Path, card_id: str, mesh_dir: Path | None = None) -> int:
+def count_draft_photo_scratch_slots(sets_dir: Path, set_id: str, mesh_dir: Path | None = None) -> int:
     """Count slots with any layer present but not fully done."""
     del mesh_dir
-    return _photo_scratch_card_counts(cards_dir, card_id)[1]
+    return photo_set_slot_counts(sets_dir, set_id)[1]
 
 
-def _write_photo_scratch_index(cards_dir: Path, card_id: str, slots: list[dict]) -> None:
-    ps_dir = _photo_scratch_dir(cards_dir, card_id)
+def _write_photo_scratch_index(sets_dir: Path, set_id: str, slots: list[dict]) -> None:
+    ps_dir = _photo_scratch_dir(sets_dir, set_id)
     ps_dir.mkdir(parents=True, exist_ok=True)
-    _photo_scratch_index_path(cards_dir, card_id).write_text(
+    _photo_scratch_index_path(sets_dir, set_id).write_text(
         json.dumps(slots, indent=2) + "\n"
     )
 
 
 def list_photo_scratch_slots(
-    cards_dir: Path, card_id: str, theme: str = ""
+    sets_dir: Path, set_id: str, theme: str = ""
 ) -> list[PhotoScratchSlot]:
     """Always returns exactly PHOTO_SCRATCH_SLOT_COUNT slots, filling gaps with empties."""
-    root = _photo_scratch_root(cards_dir)
-    raw = {entry["id"]: entry for entry in _read_photo_scratch_index(cards_dir, card_id) if isinstance(entry, dict)}
+    root = _photo_scratch_root(sets_dir)
+    raw = {entry["id"]: entry for entry in _read_photo_scratch_index(sets_dir, set_id) if isinstance(entry, dict)}
     slots: list[PhotoScratchSlot] = []
     for i in range(1, PHOTO_SCRATCH_SLOT_COUNT + 1):
         slot_id = f"slot_{i:02d}"
         entry = raw.get(slot_id, {})
         label = _slot_display_label(slot_id, entry.get("label"), theme)
-        mesh_path = photo_scratch_slot_mesh_path(cards_dir, card_id, slot_id)
+        mesh_path = photo_scratch_slot_mesh_path(sets_dir, set_id, slot_id)
         mesh_url = (
-            photo_scratch_slot_mesh_url(card_id, slot_id) if mesh_path.is_file() else None
+            photo_scratch_slot_mesh_url(set_id, slot_id) if mesh_path.is_file() else None
         )
-        has_cutout = photo_scratch_slot_has_cutout(cards_dir, card_id, slot_id)
-        has_match = photo_scratch_slot_has_match(cards_dir, card_id, slot_id)
-        match_meta = _read_match_meta(cards_dir, card_id, slot_id) if has_match else {}
-        zoom_meta = _read_zoom_meta(cards_dir, card_id, slot_id) if has_cutout else {}
-        overlay_path = photo_scratch_slot_match_overlay_path(cards_dir, card_id, slot_id)
-        blend_path = photo_scratch_slot_match_blend_path(cards_dir, card_id, slot_id)
+        has_cutout = photo_scratch_slot_has_cutout(sets_dir, set_id, slot_id)
+        has_match = photo_scratch_slot_has_match(sets_dir, set_id, slot_id)
+        match_meta = _read_match_meta(sets_dir, set_id, slot_id) if has_match else {}
+        zoom_meta = _read_zoom_meta(sets_dir, set_id, slot_id) if has_cutout else {}
+        overlay_path = photo_scratch_slot_match_overlay_path(sets_dir, set_id, slot_id)
+        blend_path = photo_scratch_slot_match_blend_path(sets_dir, set_id, slot_id)
         slots.append(
             PhotoScratchSlot(
                 id=slot_id,
@@ -993,51 +961,51 @@ def list_photo_scratch_slots(
                 clothes_ref=_optional_str(entry.get("clothes_ref")),
                 card_price=optional_card_price(entry.get("card_price")),
                 mesh=mesh_url,
-                has_symbols=photo_scratch_slot_has_symbols(cards_dir, card_id, slot_id),
+                has_symbols=photo_scratch_slot_has_symbols(sets_dir, set_id, slot_id),
                 has_cutout=has_cutout,
                 bikini_cutout=(
-                    photo_scratch_slot_cutout_url(cards_dir, card_id, slot_id, "bikini")
+                    photo_scratch_slot_cutout_url(sets_dir, set_id, slot_id, "bikini")
                     if has_cutout
                     else None
                 ),
                 clothes_cutout=(
-                    photo_scratch_slot_cutout_url(cards_dir, card_id, slot_id, "clothes")
+                    photo_scratch_slot_cutout_url(sets_dir, set_id, slot_id, "clothes")
                     if has_cutout
                     else None
                 ),
                 bikini_cutout_src=(
                     photo_scratch_slot_cutout_src_url(
-                        cards_dir, card_id, slot_id, "bikini"
+                        sets_dir, set_id, slot_id, "bikini"
                     )
                     if has_cutout
                     and photo_scratch_slot_cutout_src_path(
-                        cards_dir, card_id, slot_id, "bikini"
+                        sets_dir, set_id, slot_id, "bikini"
                     ).is_file()
                     else None
                 ),
                 clothes_cutout_src=(
                     photo_scratch_slot_cutout_src_url(
-                        cards_dir, card_id, slot_id, "clothes"
+                        sets_dir, set_id, slot_id, "clothes"
                     )
                     if has_cutout
                     and photo_scratch_slot_cutout_src_path(
-                        cards_dir, card_id, slot_id, "clothes"
+                        sets_dir, set_id, slot_id, "clothes"
                     ).is_file()
                     else None
                 ),
                 has_match=has_match,
                 clothes_matched=(
-                    photo_scratch_slot_matched_clothes_url(cards_dir, card_id, slot_id)
+                    photo_scratch_slot_matched_clothes_url(sets_dir, set_id, slot_id)
                     if has_match
                     else None
                 ),
                 match_overlay=(
-                    photo_scratch_slot_match_overlay_url(cards_dir, card_id, slot_id)
+                    photo_scratch_slot_match_overlay_url(sets_dir, set_id, slot_id)
                     if has_match and overlay_path.is_file()
                     else None
                 ),
                 match_blend=(
-                    photo_scratch_slot_match_blend_url(cards_dir, card_id, slot_id)
+                    photo_scratch_slot_match_blend_url(sets_dir, set_id, slot_id)
                     if has_match and blend_path.is_file()
                     else None
                 ),
@@ -1063,7 +1031,7 @@ def list_photo_scratch_slots(
                     if isinstance(match_meta.get("nudge_ty"), (int, float))
                     else None
                 ),
-                has_zoom=photo_scratch_slot_has_zoom(cards_dir, card_id, slot_id),
+                has_zoom=photo_scratch_slot_has_zoom(sets_dir, set_id, slot_id),
                 zoom_scale=(
                     float(zoom_meta["scale"])
                     if isinstance(zoom_meta.get("scale"), (int, float))
@@ -1085,7 +1053,7 @@ def list_photo_scratch_slots(
 
 
 def _save_photo_scratch_slots(
-    cards_dir: Path, card_id: str, slots: list[PhotoScratchSlot]
+    sets_dir: Path, set_id: str, slots: list[PhotoScratchSlot]
 ) -> None:
     # Derived fields — never persist them in index.json.
     skip = {
@@ -1121,7 +1089,7 @@ def _save_photo_scratch_slots(
                 continue
             item[key] = value
         data.append(item)
-    _write_photo_scratch_index(cards_dir, card_id, data)
+    _write_photo_scratch_index(sets_dir, set_id, data)
 
 
 def _get_slot(slots: list[PhotoScratchSlot], slot_id: str) -> PhotoScratchSlot | None:
@@ -1130,8 +1098,8 @@ def _get_slot(slots: list[PhotoScratchSlot], slot_id: str) -> PhotoScratchSlot |
 
 async def upload_photo_scratch_layer(
     root: Path,
-    cards_dir: Path,
-    card_id: str,
+    sets_dir: Path,
+    set_id: str,
     slot_id: str,
     layer: str,
     upload: UploadFile,
@@ -1139,9 +1107,7 @@ async def upload_photo_scratch_layer(
 ) -> PhotoScratchSlot:
     if layer not in PHOTO_SCRATCH_LAYER_NAMES:
         raise HTTPException(status_code=400, detail=f"Layer must be one of: {', '.join(sorted(PHOTO_SCRATCH_LAYER_NAMES))}")
-    if card_id == ORIGINAL_ID:
-        raise HTTPException(status_code=400, detail="Cannot add photo scratch to the original card")
-    slots = list_photo_scratch_slots(cards_dir, card_id, theme)
+    slots = list_photo_scratch_slots(sets_dir, set_id, theme)
     slot = _get_slot(slots, slot_id)
     if slot is None:
         raise HTTPException(status_code=404, detail=f"Slot not found: {slot_id}")
@@ -1154,7 +1120,7 @@ async def upload_photo_scratch_layer(
     if not data:
         raise HTTPException(status_code=400, detail="Uploaded file is empty")
 
-    layer_dir = _photo_scratch_dir(cards_dir, card_id) / slot_id
+    layer_dir = _photo_scratch_dir(sets_dir, set_id) / slot_id
     layer_dir.mkdir(parents=True, exist_ok=True)
     # Replace any existing file for this layer.
     for old in layer_dir.glob(f"{layer}.*"):
@@ -1163,34 +1129,34 @@ async def upload_photo_scratch_layer(
     target.write_bytes(data)
 
     src = versioned_public_url(
-        target, f"cards/{card_id}/photo-scratch/{slot_id}/{layer}{ext}"
+        target, f"photo-scratch/{set_id}/{slot_id}/{layer}{ext}"
     )
     setattr(slot, layer, src)
-    _save_photo_scratch_slots(cards_dir, card_id, slots)
+    _save_photo_scratch_slots(sets_dir, set_id, slots)
     return slot
 
 
 def delete_photo_scratch_layer(
-    cards_dir: Path, card_id: str, slot_id: str, layer: str, theme: str = ""
+    sets_dir: Path, set_id: str, slot_id: str, layer: str, theme: str = ""
 ) -> PhotoScratchSlot:
     if layer not in PHOTO_SCRATCH_LAYER_NAMES:
         raise HTTPException(status_code=400, detail=f"Layer must be one of: {', '.join(sorted(PHOTO_SCRATCH_LAYER_NAMES))}")
-    slots = list_photo_scratch_slots(cards_dir, card_id, theme)
+    slots = list_photo_scratch_slots(sets_dir, set_id, theme)
     slot = _get_slot(slots, slot_id)
     if slot is None:
         raise HTTPException(status_code=404, detail=f"Slot not found: {slot_id}")
 
-    layer_dir = _photo_scratch_dir(cards_dir, card_id) / slot_id
+    layer_dir = _photo_scratch_dir(sets_dir, set_id) / slot_id
     for path in layer_dir.glob(f"{layer}.*"):
         path.unlink(missing_ok=True)
     setattr(slot, layer, None)
-    _save_photo_scratch_slots(cards_dir, card_id, slots)
+    _save_photo_scratch_slots(sets_dir, set_id, slots)
     return slot
 
 
 def set_photo_scratch_pending_layer(
-    cards_dir: Path,
-    card_id: str,
+    sets_dir: Path,
+    set_id: str,
     slot_id: str,
     layer_type: str,
     pending_src: str,
@@ -1204,17 +1170,17 @@ def set_photo_scratch_pending_layer(
             detail=f"Layer must be one of: {', '.join(sorted(PHOTO_SCRATCH_PENDING_FIELDS))}",
         )
     _, pending_field = fields
-    slots = list_photo_scratch_slots(cards_dir, card_id, theme)
+    slots = list_photo_scratch_slots(sets_dir, set_id, theme)
     slot = _get_slot(slots, slot_id)
     if slot is None:
         return
     setattr(slot, pending_field, pending_src)
-    _save_photo_scratch_slots(cards_dir, card_id, slots)
+    _save_photo_scratch_slots(sets_dir, set_id, slots)
 
 
 def set_photo_scratch_pending_choices(
-    cards_dir: Path,
-    card_id: str,
+    sets_dir: Path,
+    set_id: str,
     slot_id: str,
     layer_type: str,
     choices: list[dict[str, str]],
@@ -1229,7 +1195,7 @@ def set_photo_scratch_pending_choices(
             detail=f"Layer must be one of: {', '.join(sorted(PHOTO_SCRATCH_PENDING_FIELDS))}",
         )
     _, pending_field = fields
-    slots = list_photo_scratch_slots(cards_dir, card_id, theme)
+    slots = list_photo_scratch_slots(sets_dir, set_id, theme)
     slot = _get_slot(slots, slot_id)
     if slot is None:
         return
@@ -1244,12 +1210,12 @@ def set_photo_scratch_pending_choices(
     ]
     setattr(slot, choice_field, stored)
     setattr(slot, pending_field, stored[0].src if stored else None)
-    _save_photo_scratch_slots(cards_dir, card_id, slots)
+    _save_photo_scratch_slots(sets_dir, set_id, slots)
 
 
 def approve_photo_scratch_layer(
-    cards_dir: Path,
-    card_id: str,
+    sets_dir: Path,
+    set_id: str,
     slot_id: str,
     layer_type: str,
     theme: str = "",
@@ -1267,7 +1233,7 @@ def approve_photo_scratch_layer(
             detail=f"Layer must be one of: {', '.join(sorted(PHOTO_SCRATCH_PENDING_FIELDS))}",
         )
     approved_field, pending_field = fields
-    slots = list_photo_scratch_slots(cards_dir, card_id, theme)
+    slots = list_photo_scratch_slots(sets_dir, set_id, theme)
     slot = _get_slot(slots, slot_id)
     if slot is None:
         raise HTTPException(status_code=404, detail=f"Slot not found: {slot_id}")
@@ -1290,12 +1256,12 @@ def approve_photo_scratch_layer(
     setattr(slot, approved_field, picked)
     setattr(slot, pending_field, None)
     setattr(slot, choice_field, [])
-    _save_photo_scratch_slots(cards_dir, card_id, slots)
+    _save_photo_scratch_slots(sets_dir, set_id, slots)
     return slot
 
 
 def reject_photo_scratch_layer(
-    cards_dir: Path, card_id: str, slot_id: str, layer_type: str, theme: str = ""
+    sets_dir: Path, set_id: str, slot_id: str, layer_type: str, theme: str = ""
 ) -> PhotoScratchSlot:
     """Clear pending_<layer> without promoting it."""
     fields = PHOTO_SCRATCH_PENDING_FIELDS.get(layer_type)
@@ -1306,20 +1272,20 @@ def reject_photo_scratch_layer(
         )
     _, pending_field = fields
     choice_field = PHOTO_SCRATCH_CHOICE_FIELDS.get(layer_type)
-    slots = list_photo_scratch_slots(cards_dir, card_id, theme)
+    slots = list_photo_scratch_slots(sets_dir, set_id, theme)
     slot = _get_slot(slots, slot_id)
     if slot is None:
         raise HTTPException(status_code=404, detail=f"Slot not found: {slot_id}")
     setattr(slot, pending_field, None)
     if choice_field:
         setattr(slot, choice_field, [])
-    _save_photo_scratch_slots(cards_dir, card_id, slots)
+    _save_photo_scratch_slots(sets_dir, set_id, slots)
     return slot
 
 
 def set_photo_scratch_slot_prompt(
-    cards_dir: Path,
-    card_id: str,
+    sets_dir: Path,
+    set_id: str,
     slot_id: str,
     layer: str,
     prompt: str,
@@ -1332,18 +1298,18 @@ def set_photo_scratch_slot_prompt(
             status_code=400,
             detail=f"Layer must be one of: {', '.join(sorted(PHOTO_SCRATCH_PROMPT_FIELDS))}",
         )
-    slots = list_photo_scratch_slots(cards_dir, card_id, theme)
+    slots = list_photo_scratch_slots(sets_dir, set_id, theme)
     slot = _get_slot(slots, slot_id)
     if slot is None:
         raise HTTPException(status_code=404, detail=f"Slot not found: {slot_id}")
     setattr(slot, field, prompt.strip() or None)
-    _save_photo_scratch_slots(cards_dir, card_id, slots)
+    _save_photo_scratch_slots(sets_dir, set_id, slots)
     return slot
 
 
 def set_photo_scratch_clothes_ref(
-    cards_dir: Path,
-    card_id: str,
+    sets_dir: Path,
+    set_id: str,
     image: str,
     slot_id: str | None = None,
     theme: str = "",
@@ -1352,7 +1318,7 @@ def set_photo_scratch_clothes_ref(
 
     Returns the slots that were updated.
     """
-    slots = list_photo_scratch_slots(cards_dir, card_id, theme)
+    slots = list_photo_scratch_slots(sets_dir, set_id, theme)
     if slot_id:
         slot = _get_slot(slots, slot_id)
         if slot is None:
@@ -1363,13 +1329,13 @@ def set_photo_scratch_clothes_ref(
     value = image.strip() or None
     for slot in targets:
         slot.clothes_ref = value
-    _save_photo_scratch_slots(cards_dir, card_id, slots)
+    _save_photo_scratch_slots(sets_dir, set_id, slots)
     return targets
 
 
 def set_photo_scratch_slot_price(
-    cards_dir: Path,
-    card_id: str,
+    sets_dir: Path,
+    set_id: str,
     slot_id: str,
     card_price: int | None,
     theme: str = "",
@@ -1379,12 +1345,12 @@ def set_photo_scratch_slot_price(
         raise HTTPException(
             status_code=400, detail=f"card_price must be between 0 and {CARD_PRICE_MAX}"
         )
-    slots = list_photo_scratch_slots(cards_dir, card_id, theme)
+    slots = list_photo_scratch_slots(sets_dir, set_id, theme)
     slot = _get_slot(slots, slot_id)
     if slot is None:
         raise HTTPException(status_code=404, detail=f"Slot not found: {slot_id}")
     slot.card_price = card_price
-    _save_photo_scratch_slots(cards_dir, card_id, slots)
+    _save_photo_scratch_slots(sets_dir, set_id, slots)
     return slot
 
 
@@ -1396,7 +1362,7 @@ def slot_layer_prompt(slot: PhotoScratchSlot, layer: str) -> str:
 
 
 def _resolve_public_media(root: Path, src: str) -> Path:
-    """Map a public URL like /cards/id/photo-scratch/... to a filesystem path."""
+    """Map a public URL like /photo-scratch/<set>/... to a filesystem path."""
     trimmed = strip_media_query(src)
     if trimmed.startswith("/"):
         trimmed = trimmed[1:]
@@ -1409,8 +1375,8 @@ def _resolve_public_media(root: Path, src: str) -> Path:
 
 def match_photo_scratch_slot(
     root: Path,
-    cards_dir: Path,
-    card_id: str,
+    sets_dir: Path,
+    set_id: str,
     slot_id: str,
     theme: str = "",
     *,
@@ -1431,9 +1397,7 @@ def match_photo_scratch_slot(
 
     from backend.services.photo_match import match_clothes_to_bikini, relock_clothes_from_bikini
 
-    if card_id == ORIGINAL_ID:
-        raise HTTPException(status_code=400, detail="Cannot match the original card")
-    slots = list_photo_scratch_slots(cards_dir, card_id, theme)
+    slots = list_photo_scratch_slots(sets_dir, set_id, theme)
     slot = _get_slot(slots, slot_id)
     if slot is None:
         raise HTTPException(status_code=404, detail=f"Slot not found: {slot_id}")
@@ -1450,7 +1414,7 @@ def match_photo_scratch_slot(
     if not clothes_path.is_file():
         raise HTTPException(status_code=404, detail=f"Top image not found: {slot.clothes}")
 
-    slot_dir = _photo_scratch_dir(cards_dir, card_id) / slot_id
+    slot_dir = _photo_scratch_dir(sets_dir, set_id) / slot_id
     slot_dir.mkdir(parents=True, exist_ok=True)
     # Always refresh composites from the approved index URLs (avoid stale *_full).
     bikini_full = slot_dir / f"bikini_full{bikini_path.suffix.lower()}"
@@ -1468,7 +1432,7 @@ def match_photo_scratch_slot(
         try:
             from backend.services.video_flow import read_flow_draft
 
-            draft = read_flow_draft(card_id) or {}
+            draft = read_flow_draft(set_id) or {}
             provider = str(draft.get("ai_provider") or provider)
             image_model = str(draft.get("source_image_model") or image_model)
         except Exception:
@@ -1491,12 +1455,12 @@ def match_photo_scratch_slot(
                 flush=True,
             )
 
-    out = photo_scratch_slot_matched_clothes_path(cards_dir, card_id, slot_id)
-    bikini_matched = photo_scratch_slot_matched_bikini_path(cards_dir, card_id, slot_id)
-    overlay = photo_scratch_slot_match_overlay_path(cards_dir, card_id, slot_id)
-    blend = photo_scratch_slot_match_blend_path(cards_dir, card_id, slot_id)
-    garment_mask = photo_scratch_slot_garment_mask_path(cards_dir, card_id, slot_id)
-    meta_path = photo_scratch_slot_match_meta_path(cards_dir, card_id, slot_id)
+    out = photo_scratch_slot_matched_clothes_path(sets_dir, set_id, slot_id)
+    bikini_matched = photo_scratch_slot_matched_bikini_path(sets_dir, set_id, slot_id)
+    overlay = photo_scratch_slot_match_overlay_path(sets_dir, set_id, slot_id)
+    blend = photo_scratch_slot_match_blend_path(sets_dir, set_id, slot_id)
+    garment_mask = photo_scratch_slot_garment_mask_path(sets_dir, set_id, slot_id)
+    meta_path = photo_scratch_slot_match_meta_path(sets_dir, set_id, slot_id)
     try:
         stats = match_clothes_to_bikini(
             bikini_full,
@@ -1521,21 +1485,21 @@ def match_photo_scratch_slot(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # Rematch invalidates both cutouts + zoom sources.
-    photo_scratch_slot_cutout_path(cards_dir, card_id, slot_id, "clothes").unlink(
+    photo_scratch_slot_cutout_path(sets_dir, set_id, slot_id, "clothes").unlink(
         missing_ok=True
     )
-    photo_scratch_slot_cutout_path(cards_dir, card_id, slot_id, "bikini").unlink(
+    photo_scratch_slot_cutout_path(sets_dir, set_id, slot_id, "bikini").unlink(
         missing_ok=True
     )
-    _clear_zoom_artifacts(cards_dir, card_id, slot_id)
+    _clear_zoom_artifacts(sets_dir, set_id, slot_id)
 
     return next(
-        s for s in list_photo_scratch_slots(cards_dir, card_id, theme) if s.id == slot_id
+        s for s in list_photo_scratch_slots(sets_dir, set_id, theme) if s.id == slot_id
     )
 
 
 def cutout_photo_scratch_slot(
-    root: Path, cards_dir: Path, card_id: str, slot_id: str, theme: str = ""
+    root: Path, sets_dir: Path, set_id: str, slot_id: str, theme: str = ""
 ) -> PhotoScratchSlot:
     """Cut girl out of matched bikini + clothes into RGBA PNGs.
 
@@ -1549,9 +1513,7 @@ def cutout_photo_scratch_slot(
     """
     from backend.services.photo_cutout import cutout_matched_pair
 
-    if card_id == ORIGINAL_ID:
-        raise HTTPException(status_code=400, detail="Cannot cut out the original card")
-    slots = list_photo_scratch_slots(cards_dir, card_id, theme)
+    slots = list_photo_scratch_slots(sets_dir, set_id, theme)
     slot = _get_slot(slots, slot_id)
     if slot is None:
         raise HTTPException(status_code=404, detail=f"Slot not found: {slot_id}")
@@ -1560,25 +1522,25 @@ def cutout_photo_scratch_slot(
             status_code=400,
             detail="Approve bikini and top first — cutout needs both girl layers",
         )
-    if not photo_scratch_slot_has_match(cards_dir, card_id, slot_id):
+    if not photo_scratch_slot_has_match(sets_dir, set_id, slot_id):
         raise HTTPException(
             status_code=400,
             detail="Match bikini + top first — cutout needs aligned layers",
         )
 
-    slot_dir = _photo_scratch_dir(cards_dir, card_id) / slot_id
+    slot_dir = _photo_scratch_dir(sets_dir, set_id) / slot_id
     slot_dir.mkdir(parents=True, exist_ok=True)
-    matched_clothes = photo_scratch_slot_matched_clothes_path(cards_dir, card_id, slot_id)
-    matched_bikini = photo_scratch_slot_matched_bikini_path(cards_dir, card_id, slot_id)
+    matched_clothes = photo_scratch_slot_matched_clothes_path(sets_dir, set_id, slot_id)
+    matched_bikini = photo_scratch_slot_matched_bikini_path(sets_dir, set_id, slot_id)
     if not matched_clothes.is_file() or not matched_bikini.is_file():
         raise HTTPException(
             status_code=400,
             detail="Match bikini + top first — cutout needs aligned layers",
         )
 
-    garment_mask = photo_scratch_slot_garment_mask_path(cards_dir, card_id, slot_id)
-    bikini_out = photo_scratch_slot_cutout_path(cards_dir, card_id, slot_id, "bikini")
-    clothes_out = photo_scratch_slot_cutout_path(cards_dir, card_id, slot_id, "clothes")
+    garment_mask = photo_scratch_slot_garment_mask_path(sets_dir, set_id, slot_id)
+    bikini_out = photo_scratch_slot_cutout_path(sets_dir, set_id, slot_id, "bikini")
+    clothes_out = photo_scratch_slot_cutout_path(sets_dir, set_id, slot_id, "clothes")
     cutout_matched_pair(
         matched_bikini,
         matched_clothes,
@@ -1590,25 +1552,25 @@ def cutout_photo_scratch_slot(
     # Pristine sources for Zooming; reset any prior zoom.
     import shutil
 
-    bikini_src = photo_scratch_slot_cutout_src_path(cards_dir, card_id, slot_id, "bikini")
+    bikini_src = photo_scratch_slot_cutout_src_path(sets_dir, set_id, slot_id, "bikini")
     clothes_src = photo_scratch_slot_cutout_src_path(
-        cards_dir, card_id, slot_id, "clothes"
+        sets_dir, set_id, slot_id, "clothes"
     )
     shutil.copy2(bikini_out, bikini_src)
     shutil.copy2(clothes_out, clothes_src)
-    photo_scratch_slot_zoom_meta_path(cards_dir, card_id, slot_id).unlink(
+    photo_scratch_slot_zoom_meta_path(sets_dir, set_id, slot_id).unlink(
         missing_ok=True
     )
 
     # Do not rewrite bikini/clothes — originals stay in the index.
     return next(
-        s for s in list_photo_scratch_slots(cards_dir, card_id, theme) if s.id == slot_id
+        s for s in list_photo_scratch_slots(sets_dir, set_id, theme) if s.id == slot_id
     )
 
 
 def zoom_photo_scratch_slot(
-    cards_dir: Path,
-    card_id: str,
+    sets_dir: Path,
+    set_id: str,
     slot_id: str,
     theme: str = "",
     *,
@@ -1627,24 +1589,22 @@ def zoom_photo_scratch_slot(
 
     from backend.services.photo_zoom import zoom_cutout_pair
 
-    if card_id == ORIGINAL_ID:
-        raise HTTPException(status_code=400, detail="Cannot zoom the original card")
     if not apply and not confirm:
         raise HTTPException(
             status_code=400, detail="Pass apply=true and/or confirm=true"
         )
-    slots = list_photo_scratch_slots(cards_dir, card_id, theme)
+    slots = list_photo_scratch_slots(sets_dir, set_id, theme)
     slot = _get_slot(slots, slot_id)
     if slot is None:
         raise HTTPException(status_code=404, detail=f"Slot not found: {slot_id}")
-    if not photo_scratch_slot_has_cutout(cards_dir, card_id, slot_id):
+    if not photo_scratch_slot_has_cutout(sets_dir, set_id, slot_id):
         raise HTTPException(status_code=400, detail="Cut out girl first")
 
-    bikini_out = photo_scratch_slot_cutout_path(cards_dir, card_id, slot_id, "bikini")
-    clothes_out = photo_scratch_slot_cutout_path(cards_dir, card_id, slot_id, "clothes")
-    bikini_src = photo_scratch_slot_cutout_src_path(cards_dir, card_id, slot_id, "bikini")
+    bikini_out = photo_scratch_slot_cutout_path(sets_dir, set_id, slot_id, "bikini")
+    clothes_out = photo_scratch_slot_cutout_path(sets_dir, set_id, slot_id, "clothes")
+    bikini_src = photo_scratch_slot_cutout_src_path(sets_dir, set_id, slot_id, "bikini")
     clothes_src = photo_scratch_slot_cutout_src_path(
-        cards_dir, card_id, slot_id, "clothes"
+        sets_dir, set_id, slot_id, "clothes"
     )
 
     # Legacy cutouts (pre-Zooming): seed pristine from the current active PNGs.
@@ -1658,7 +1618,7 @@ def zoom_photo_scratch_slot(
             detail="Cutout sources missing — re-run Cut out girl",
         )
 
-    meta = _read_zoom_meta(cards_dir, card_id, slot_id)
+    meta = _read_zoom_meta(sets_dir, set_id, slot_id)
 
     if apply:
         prev_scale = float(meta["scale"]) if isinstance(meta.get("scale"), (int, float)) else 1.0
@@ -1687,7 +1647,7 @@ def zoom_photo_scratch_slot(
             abs(scale - 1.0) >= 1e-4 or abs(tx) >= 1e-3 or abs(ty) >= 1e-3
         )
         if changed or non_identity:
-            _invalidate_mesh_after_zoom(cards_dir, card_id, slot_id)
+            _invalidate_mesh_after_zoom(sets_dir, set_id, slot_id)
 
     if apply or confirm:
         meta["zoom_ok"] = True
@@ -1695,48 +1655,46 @@ def zoom_photo_scratch_slot(
             meta["scale"] = round(float(scale), 4)
             meta["tx"] = round(float(tx), 2)
             meta["ty"] = round(float(ty), 2)
-        _write_zoom_meta(cards_dir, card_id, slot_id, meta)
+        _write_zoom_meta(sets_dir, set_id, slot_id, meta)
 
     return next(
-        s for s in list_photo_scratch_slots(cards_dir, card_id, theme) if s.id == slot_id
+        s for s in list_photo_scratch_slots(sets_dir, set_id, theme) if s.id == slot_id
     )
 
 
 def generate_photo_scratch_slot_mesh(
-    root: Path, cards_dir: Path, card_id: str, slot_id: str, theme: str = ""
+    root: Path, sets_dir: Path, set_id: str, slot_id: str, theme: str = ""
 ) -> PhotoScratchSlot:
     """Build a static identity mesh for one photo-scratch slot from its TOP (or bikini)."""
     from backend.services.photo_mesh import generate_static_photo_mesh
 
-    if card_id == ORIGINAL_ID:
-        raise HTTPException(status_code=400, detail="Cannot mesh the original card")
-    slots = list_photo_scratch_slots(cards_dir, card_id, theme)
+    slots = list_photo_scratch_slots(sets_dir, set_id, theme)
     slot = _get_slot(slots, slot_id)
     if slot is None:
         raise HTTPException(status_code=404, detail=f"Slot not found: {slot_id}")
-    if not photo_scratch_slot_has_cutout(cards_dir, card_id, slot_id):
+    if not photo_scratch_slot_has_cutout(sets_dir, set_id, slot_id):
         raise HTTPException(
             status_code=400,
             detail="Cut out girl first — mesh needs RGBA cutouts",
         )
-    if not photo_scratch_slot_has_zoom(cards_dir, card_id, slot_id):
+    if not photo_scratch_slot_has_zoom(sets_dir, set_id, slot_id):
         raise HTTPException(
             status_code=400,
             detail="Finish Zooming first (Apply scale or Looks good)",
         )
     # Prefer TOP cutout PNG when present (cleaner person boundary), else the
     # approved original composite. Bikini stills often under-detect clothing.
-    cutout_clothes = photo_scratch_slot_cutout_path(cards_dir, card_id, slot_id, "clothes")
-    cutout_bikini = photo_scratch_slot_cutout_path(cards_dir, card_id, slot_id, "bikini")
+    cutout_clothes = photo_scratch_slot_cutout_path(sets_dir, set_id, slot_id, "clothes")
+    cutout_bikini = photo_scratch_slot_cutout_path(sets_dir, set_id, slot_id, "bikini")
     if cutout_clothes.is_file():
         image_path = cutout_clothes
         layer_src = photo_scratch_slot_cutout_url(
-            cards_dir, card_id, slot_id, "clothes"
+            sets_dir, set_id, slot_id, "clothes"
         )
     elif cutout_bikini.is_file():
         image_path = cutout_bikini
         layer_src = photo_scratch_slot_cutout_url(
-            cards_dir, card_id, slot_id, "bikini"
+            sets_dir, set_id, slot_id, "bikini"
         )
     else:
         layer_src = slot.clothes or slot.bikini
@@ -1749,8 +1707,8 @@ def generate_photo_scratch_slot_mesh(
     if not image_path.is_file():
         raise HTTPException(status_code=404, detail=f"Layer image not found: {layer_src}")
 
-    out = photo_scratch_slot_mesh_path(cards_dir, card_id, slot_id)
-    zoom_meta = _read_zoom_meta(cards_dir, card_id, slot_id)
+    out = photo_scratch_slot_mesh_path(sets_dir, set_id, slot_id)
+    zoom_meta = _read_zoom_meta(sets_dir, set_id, slot_id)
     zoom_payload = None
     if zoom_meta:
         zoom_payload = {
@@ -1761,45 +1719,45 @@ def generate_photo_scratch_slot_mesh(
     generate_static_photo_mesh(
         image_path,
         out,
-        source_label=f"photo-scratch {card_id}/{slot_id}",
+        source_label=f"photo-scratch {set_id}/{slot_id}",
         zoom=zoom_payload,
     )
     # Refresh derived fields.
     return next(
-        s for s in list_photo_scratch_slots(cards_dir, card_id, theme) if s.id == slot_id
+        s for s in list_photo_scratch_slots(sets_dir, set_id, theme) if s.id == slot_id
     )
 
 
 def read_photo_scratch_slot_symbols(
-    cards_dir: Path, card_id: str, slot_id: str
+    sets_dir: Path, set_id: str, slot_id: str
 ) -> list[dict[str, float]]:
     from backend.services.mesh_symbols import read_symbol_points
 
-    path = photo_scratch_slot_mesh_path(cards_dir, card_id, slot_id)
+    path = photo_scratch_slot_mesh_path(sets_dir, set_id, slot_id)
     if not path.is_file():
         raise HTTPException(status_code=404, detail="Mesh not found — create mesh first")
     return read_symbol_points(path)
 
 
 def write_photo_scratch_slot_symbols(
-    cards_dir: Path, card_id: str, slot_id: str, points: list[dict[str, float]]
+    sets_dir: Path, set_id: str, slot_id: str, points: list[dict[str, float]]
 ) -> PhotoScratchSlot:
     from backend.services.mesh_symbols import write_symbol_points
 
-    path = photo_scratch_slot_mesh_path(cards_dir, card_id, slot_id)
+    path = photo_scratch_slot_mesh_path(sets_dir, set_id, slot_id)
     if not path.is_file():
         raise HTTPException(status_code=404, detail="Mesh not found — create mesh first")
     try:
         write_symbol_points(path, points, PHOTO_SYMBOL_POINT_COUNT)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return next(s for s in list_photo_scratch_slots(cards_dir, card_id) if s.id == slot_id)
+    return next(s for s in list_photo_scratch_slots(sets_dir, set_id) if s.id == slot_id)
 
 
 def publish_photo_scratch_game(
     root: Path,
-    cards_dir: Path,
-    card_id: str,
+    sets_dir: Path,
+    set_id: str,
     mesh_dir: Path | None = None,
     slot_id: str | None = None,
     themes_dir: Path | None = None,
@@ -1807,21 +1765,18 @@ def publish_photo_scratch_game(
     """Publish fully-done photo-scratch slot(s) into the Postgres catalog.
 
     Pass `slot_id` to publish one finished card; omit it to publish every done slot.
-    Intro clips are resolved from the card's catalog theme when writing the static mirror.
+    Model and theme come from the photo set row.
     """
     del mesh_dir, themes_dir
-    if card_id == ORIGINAL_ID:
-        raise HTTPException(status_code=400, detail="Cannot publish the original card as a photo game")
-    card_dir = cards_dir / card_id
-    if not card_dir.is_dir():
-        raise HTTPException(status_code=404, detail=f"Card not found: {card_id}")
+    if not _photo_scratch_dir(sets_dir, set_id).is_dir():
+        raise HTTPException(status_code=404, detail=f"Photo set not found: {set_id}")
 
-    slots = list_photo_scratch_slots(cards_dir, card_id)
+    slots = list_photo_scratch_slots(sets_dir, set_id)
     if slot_id:
         slot = _get_slot(slots, slot_id)
         if slot is None:
             raise HTTPException(status_code=404, detail=f"Slot not found: {slot_id}")
-        if not photo_scratch_slot_is_done(cards_dir, card_id, slot):
+        if not photo_scratch_slot_is_done(sets_dir, set_id, slot):
             raise HTTPException(
                 status_code=400,
                 detail=(
@@ -1831,7 +1786,7 @@ def publish_photo_scratch_game(
             )
         done = [slot]
     else:
-        done = [slot for slot in slots if photo_scratch_slot_is_done(cards_dir, card_id, slot)]
+        done = [slot for slot in slots if photo_scratch_slot_is_done(sets_dir, set_id, slot)]
         if not done:
             raise HTTPException(
                 status_code=400,
@@ -1841,42 +1796,40 @@ def publish_photo_scratch_game(
                 ),
             )
 
-    model_id = None
-    theme_id = None
     import backend.db.engine as db_engine
-    from backend.cards_store import card_model_theme_ids
-    from backend.db.models import MotionCard
+    from backend.db.models import PhotoSet
     from backend.photo_scratch_store import upsert_published
 
     db_engine.get_engine()
     assert db_engine.SessionLocal is not None
     session = db_engine.SessionLocal()
     try:
-        if session.get(MotionCard, card_id) is None:
-            raise HTTPException(status_code=404, detail=f"Card not found: {card_id}")
-        model_id, theme_id = card_model_theme_ids(session, card_id)
+        photo_set = session.get(PhotoSet, set_id)
+        if photo_set is None:
+            raise HTTPException(status_code=404, detail=f"Photo set not found: {set_id}")
+        model_id, theme_id = photo_set.model_id, photo_set.theme_id
         new_entries = []
         for slot in done:
             bikini_url = photo_scratch_slot_cutout_url(
-                cards_dir, card_id, slot.id, "bikini"
+                sets_dir, set_id, slot.id, "bikini"
             )
             clothes_url = photo_scratch_slot_cutout_url(
-                cards_dir, card_id, slot.id, "clothes"
+                sets_dir, set_id, slot.id, "clothes"
             )
             new_entries.append(
                 {
-                    "id": f"{card_id}_{slot.id}",
+                    "id": f"{set_id}_{slot.id}",
                     "label": slot.label,
                     **({"model_id": model_id} if model_id else {}),
                     **({"theme_id": theme_id} if theme_id else {}),
                     "background": slot.background,
                     "bikini": bikini_url,
                     "clothes": clothes_url,
-                    "mesh": slot.mesh or photo_scratch_slot_mesh_url(card_id, slot.id),
+                    "mesh": slot.mesh or photo_scratch_slot_mesh_url(set_id, slot.id),
                     "card_price": slot.card_price,
                 }
             )
-        upsert_published(session, card_id, new_entries, slot_id=slot_id)
+        upsert_published(session, set_id, new_entries, slot_id=slot_id)
         session.commit()
     except Exception:
         session.rollback()
@@ -1885,28 +1838,28 @@ def publish_photo_scratch_game(
         session.close()
     return {
         "published": len(new_entries),
-        "card_id": card_id,
+        "set_id": set_id,
         "first_id": new_entries[0]["id"] if new_entries else None,
         "slot_id": slot_id,
     }
 
 
 def set_photo_scratch_pending_bg(
-    cards_dir: Path, card_id: str, slot_id: str, pending_src: str, theme: str = ""
+    sets_dir: Path, set_id: str, slot_id: str, pending_src: str, theme: str = ""
 ) -> None:
     """Thin wrapper — prefer set_photo_scratch_pending_layer."""
-    set_photo_scratch_pending_layer(cards_dir, card_id, slot_id, "background", pending_src, theme)
+    set_photo_scratch_pending_layer(sets_dir, set_id, slot_id, "background", pending_src, theme)
 
 
 def approve_photo_scratch_bg(
-    cards_dir: Path, card_id: str, slot_id: str, theme: str = ""
+    sets_dir: Path, set_id: str, slot_id: str, theme: str = ""
 ) -> PhotoScratchSlot:
     """Thin wrapper — prefer approve_photo_scratch_layer."""
-    return approve_photo_scratch_layer(cards_dir, card_id, slot_id, "background", theme)
+    return approve_photo_scratch_layer(sets_dir, set_id, slot_id, "background", theme)
 
 
 def reject_photo_scratch_bg(
-    cards_dir: Path, card_id: str, slot_id: str, theme: str = ""
+    sets_dir: Path, set_id: str, slot_id: str, theme: str = ""
 ) -> PhotoScratchSlot:
     """Thin wrapper — prefer reject_photo_scratch_layer."""
-    return reject_photo_scratch_layer(cards_dir, card_id, slot_id, "background", theme)
+    return reject_photo_scratch_layer(sets_dir, set_id, slot_id, "background", theme)

@@ -44,6 +44,8 @@ TEST_DATABASE_URL = _resolve_test_database_url()
 _assert_test_database(TEST_DATABASE_URL)
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 os.environ.setdefault("DASHBOARD_TOKEN", "test-dashboard-token")
+# Startup must not move the real public/cards workshops into photo sets.
+os.environ["PHOTO_WORKSHOP_MIGRATION"] = "0"
 
 
 def _ensure_test_database() -> None:

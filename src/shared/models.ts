@@ -103,12 +103,12 @@ export async function updateCardStatus(cardId: string, status: CardStatus): Prom
 }
 
 export async function setPhotoScratchSlotStatus(
-  cardId: string,
+  setId: string,
   slotId: string,
   status: CardStatus,
 ): Promise<{ status: CardStatus }> {
   return api(
-    `/api/cards/${encodeURIComponent(cardId)}/photo-scratch/${encodeURIComponent(slotId)}/status`,
+    `/api/photo-sets/${encodeURIComponent(setId)}/${encodeURIComponent(slotId)}/status`,
     {
       method: "PATCH",
       body: JSON.stringify({ status }),
@@ -838,19 +838,65 @@ export async function savePhotoScratchVariationCatalog(
   });
 }
 
+/** A model's group of 10 photo-scratch slots. Not tied to any motion card. */
+export type PhotoSet = {
+  id: string;
+  label: string;
+  model_id: string | null;
+  theme_id: string | null;
+  sort_order: number;
+  done: number;
+  draft: number;
+  mesh_count: number;
+  symbols_count: number;
+  published: number;
+  poster: string | null;
+};
+
+export async function fetchPhotoSets(modelId = ""): Promise<PhotoSet[]> {
+  const params = modelId.trim() ? `?model=${encodeURIComponent(modelId.trim())}` : "";
+  const data = await api<{ sets: PhotoSet[] }>(`/api/photo-sets${params}`);
+  return data.sets;
+}
+
+export async function createPhotoSet(input: {
+  model_id: string;
+  theme_id?: string | null;
+  label?: string;
+}): Promise<PhotoSet> {
+  return api<PhotoSet>("/api/photo-sets", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function updatePhotoSet(
+  setId: string,
+  patch: { label?: string; theme_id?: string | null },
+): Promise<PhotoSet> {
+  return api<PhotoSet>(`/api/photo-sets/${encodeURIComponent(setId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function deletePhotoSet(setId: string): Promise<void> {
+  await api(`/api/photo-sets/${encodeURIComponent(setId)}`, { method: "DELETE" });
+}
+
 export async function fetchPhotoScratchSlots(
-  cardId: string,
+  setId: string,
   theme = "",
 ): Promise<PhotoScratchSlot[]> {
   const params = theme.trim() ? `?theme=${encodeURIComponent(theme.trim())}` : "";
   const data = await api<{ slots: PhotoScratchSlot[] }>(
-    `/api/cards/${encodeURIComponent(cardId)}/photo-scratch${params}`,
+    `/api/photo-sets/${encodeURIComponent(setId)}${params}`,
   );
   return data.slots;
 }
 
 export async function generatePhotoScratchLayer(
-  cardId: string,
+  setId: string,
   layer: PhotoScratchLayerType,
   theme: string,
   provider: string,
@@ -863,7 +909,7 @@ export async function generatePhotoScratchLayer(
   variations: PhotoScratchVariationChoice[] = [],
   approve = true,
 ): Promise<{ id: string; status: string }> {
-  return api(`/api/cards/${encodeURIComponent(cardId)}/photo-scratch/generate`, {
+  return api(`/api/photo-sets/${encodeURIComponent(setId)}/generate`, {
     method: "POST",
     body: JSON.stringify({
       theme,
@@ -881,7 +927,7 @@ export async function generatePhotoScratchLayer(
   });
 }
 
-/** @deprecated Prefer generatePhotoScratchLayer(cardId, "background", ...) */
+/** @deprecated Prefer generatePhotoScratchLayer(setId, "background", ...) */
 export async function generatePhotoScratchBackgrounds(
   cardId: string,
   theme: string,
@@ -892,7 +938,7 @@ export async function generatePhotoScratchBackgrounds(
 }
 
 export async function uploadPhotoScratchLayer(
-  cardId: string,
+  setId: string,
   slotId: string,
   layer: PhotoScratchLayerType,
   file: File,
@@ -902,7 +948,7 @@ export async function uploadPhotoScratchLayer(
   form.append("file", file);
   const params = theme.trim() ? `?theme=${encodeURIComponent(theme.trim())}` : "";
   const response = await operatorFetch(
-    `/api/cards/${encodeURIComponent(cardId)}/photo-scratch/${encodeURIComponent(slotId)}/${layer}${params}`,
+    `/api/photo-sets/${encodeURIComponent(setId)}/${encodeURIComponent(slotId)}/${layer}${params}`,
     { method: "POST", body: form },
   );
   if (!response.ok) {
@@ -913,20 +959,20 @@ export async function uploadPhotoScratchLayer(
 }
 
 export async function deletePhotoScratchLayer(
-  cardId: string,
+  setId: string,
   slotId: string,
   layer: PhotoScratchLayerType,
   theme = "",
 ): Promise<PhotoScratchSlot> {
   const params = theme.trim() ? `?theme=${encodeURIComponent(theme.trim())}` : "";
   return api<PhotoScratchSlot>(
-    `/api/cards/${encodeURIComponent(cardId)}/photo-scratch/${encodeURIComponent(slotId)}/${layer}${params}`,
+    `/api/photo-sets/${encodeURIComponent(setId)}/${encodeURIComponent(slotId)}/${layer}${params}`,
     { method: "DELETE" },
   );
 }
 
 export async function approvePhotoScratchLayer(
-  cardId: string,
+  setId: string,
   slotId: string,
   layer: PhotoScratchLayerType,
   theme = "",
@@ -936,13 +982,13 @@ export async function approvePhotoScratchLayer(
   if (theme.trim()) search.set("theme", theme.trim());
   if (choice.trim()) search.set("choice", choice.trim());
   return api<PhotoScratchSlot>(
-    `/api/cards/${encodeURIComponent(cardId)}/photo-scratch/${encodeURIComponent(slotId)}/approve-layer?${search}`,
+    `/api/photo-sets/${encodeURIComponent(setId)}/${encodeURIComponent(slotId)}/approve-layer?${search}`,
     { method: "POST" },
   );
 }
 
 export async function rejectPhotoScratchLayer(
-  cardId: string,
+  setId: string,
   slotId: string,
   layer: PhotoScratchLayerType,
   theme = "",
@@ -950,13 +996,13 @@ export async function rejectPhotoScratchLayer(
   const search = new URLSearchParams({ layer });
   if (theme.trim()) search.set("theme", theme.trim());
   return api<PhotoScratchSlot>(
-    `/api/cards/${encodeURIComponent(cardId)}/photo-scratch/${encodeURIComponent(slotId)}/reject-layer?${search}`,
+    `/api/photo-sets/${encodeURIComponent(setId)}/${encodeURIComponent(slotId)}/reject-layer?${search}`,
     { method: "POST" },
   );
 }
 
 export async function setPhotoScratchSlotPrompt(
-  cardId: string,
+  setId: string,
   slotId: string,
   layer: PhotoScratchLayerType,
   prompt: string,
@@ -964,7 +1010,7 @@ export async function setPhotoScratchSlotPrompt(
 ): Promise<PhotoScratchSlot> {
   const params = theme.trim() ? `?theme=${encodeURIComponent(theme.trim())}` : "";
   return api<PhotoScratchSlot>(
-    `/api/cards/${encodeURIComponent(cardId)}/photo-scratch/${encodeURIComponent(slotId)}/prompt${params}`,
+    `/api/photo-sets/${encodeURIComponent(setId)}/${encodeURIComponent(slotId)}/prompt${params}`,
     {
       method: "PATCH",
       body: JSON.stringify({ layer, prompt }),
@@ -974,14 +1020,14 @@ export async function setPhotoScratchSlotPrompt(
 
 /** Set (or clear, when `image` is empty) the clothes reference; empty `slotId` = every slot. */
 export async function setPhotoScratchClothesRef(
-  cardId: string,
+  setId: string,
   image: string,
   slotId = "",
   theme = "",
 ): Promise<PhotoScratchSlot[]> {
   const params = theme.trim() ? `?theme=${encodeURIComponent(theme.trim())}` : "";
   const data = await api<{ slots: PhotoScratchSlot[] }>(
-    `/api/cards/${encodeURIComponent(cardId)}/photo-scratch/clothes-ref${params}`,
+    `/api/photo-sets/${encodeURIComponent(setId)}/clothes-ref${params}`,
     {
       method: "PATCH",
       body: JSON.stringify({ image: image.trim(), slot_id: slotId }),
@@ -994,14 +1040,14 @@ export async function setPhotoScratchClothesRef(
 export const CARD_PRICE_MAX = 2_147_483_647;
 
 export async function setPhotoScratchSlotPrice(
-  cardId: string,
+  setId: string,
   slotId: string,
   cardPrice: number | null,
   theme = "",
 ): Promise<PhotoScratchSlot> {
   const params = theme.trim() ? `?theme=${encodeURIComponent(theme.trim())}` : "";
   return api<PhotoScratchSlot>(
-    `/api/cards/${encodeURIComponent(cardId)}/photo-scratch/${encodeURIComponent(slotId)}/price${params}`,
+    `/api/photo-sets/${encodeURIComponent(setId)}/${encodeURIComponent(slotId)}/price${params}`,
     {
       method: "PATCH",
       body: JSON.stringify({ card_price: cardPrice }),
@@ -1010,11 +1056,11 @@ export async function setPhotoScratchSlotPrice(
 }
 
 export async function publishPhotoScratchGame(
-  cardId: string,
+  setId: string,
   slotId = "",
 ): Promise<{
   published: number;
-  card_id: string;
+  set_id: string;
   first_id?: string | null;
   slot_id?: string | null;
 }> {
@@ -1022,19 +1068,19 @@ export async function publishPhotoScratchGame(
     ? `?slot_id=${encodeURIComponent(slotId.trim())}`
     : "";
   return api(
-    `/api/cards/${encodeURIComponent(cardId)}/photo-scratch/publish-game${params}`,
+    `/api/photo-sets/${encodeURIComponent(setId)}/publish-game${params}`,
     { method: "POST" },
   );
 }
 
-export function photoScratchPlayHref(cardId: string, slotEntryId?: string | null): string {
-  const id = (slotEntryId || cardId).trim();
+export function photoScratchPlayHref(setId: string, slotEntryId?: string | null): string {
+  const id = (slotEntryId || setId).trim();
   if (!id) return "/photo-scratch";
   return `/photo-scratch?card=${encodeURIComponent(id)}`;
 }
 
-export function photoScratchSlotPlayHref(cardId: string, slotId: string): string {
-  return photoScratchPlayHref(`${cardId.trim()}_${slotId.trim()}`);
+export function photoScratchSlotPlayHref(setId: string, slotId: string): string {
+  return photoScratchPlayHref(`${setId.trim()}_${slotId.trim()}`);
 }
 
 export function photoScratchSlotIsDone(slot: PhotoScratchSlot): boolean {
@@ -1051,7 +1097,7 @@ export function photoScratchSlotIsDone(slot: PhotoScratchSlot): boolean {
 }
 
 export async function matchPhotoScratchSlot(
-  cardId: string,
+  setId: string,
   slotId: string,
   theme = "",
   options?: {
@@ -1071,37 +1117,37 @@ export async function matchPhotoScratchSlot(
   if (options?.confirmAdjust) params.set("confirm_adjust", "true");
   const q = params.toString() ? `?${params.toString()}` : "";
   return api(
-    `/api/cards/${encodeURIComponent(cardId)}/photo-scratch/${encodeURIComponent(slotId)}/match${q}`,
+    `/api/photo-sets/${encodeURIComponent(setId)}/${encodeURIComponent(slotId)}/match${q}`,
     { method: "POST" },
   );
 }
 
 export async function confirmPhotoScratchSlotAdjust(
-  cardId: string,
+  setId: string,
   slotId: string,
   theme = "",
 ): Promise<PhotoScratchSlot> {
   const params = theme.trim() ? `?theme=${encodeURIComponent(theme.trim())}` : "";
   return api(
-    `/api/cards/${encodeURIComponent(cardId)}/photo-scratch/${encodeURIComponent(slotId)}/confirm-adjust${params}`,
+    `/api/photo-sets/${encodeURIComponent(setId)}/${encodeURIComponent(slotId)}/confirm-adjust${params}`,
     { method: "POST" },
   );
 }
 
 export async function cutoutPhotoScratchSlot(
-  cardId: string,
+  setId: string,
   slotId: string,
   theme = "",
 ): Promise<{ id: string; status: string }> {
   const params = theme.trim() ? `?theme=${encodeURIComponent(theme.trim())}` : "";
   return api(
-    `/api/cards/${encodeURIComponent(cardId)}/photo-scratch/${encodeURIComponent(slotId)}/cutout${params}`,
+    `/api/photo-sets/${encodeURIComponent(setId)}/${encodeURIComponent(slotId)}/cutout${params}`,
     { method: "POST" },
   );
 }
 
 export async function zoomPhotoScratchSlot(
-  cardId: string,
+  setId: string,
   slotId: string,
   theme = "",
   options?: {
@@ -1121,39 +1167,39 @@ export async function zoomPhotoScratchSlot(
   if (options?.confirm) params.set("confirm", "true");
   const q = params.toString() ? `?${params.toString()}` : "";
   return api(
-    `/api/cards/${encodeURIComponent(cardId)}/photo-scratch/${encodeURIComponent(slotId)}/zoom${q}`,
+    `/api/photo-sets/${encodeURIComponent(setId)}/${encodeURIComponent(slotId)}/zoom${q}`,
     { method: "POST" },
   );
 }
 
 export async function generatePhotoScratchSlotMesh(
-  cardId: string,
+  setId: string,
   slotId: string,
   theme = "",
 ): Promise<{ id: string; status: string }> {
   const params = theme.trim() ? `?theme=${encodeURIComponent(theme.trim())}` : "";
   return api(
-    `/api/cards/${encodeURIComponent(cardId)}/photo-scratch/${encodeURIComponent(slotId)}/mesh${params}`,
+    `/api/photo-sets/${encodeURIComponent(setId)}/${encodeURIComponent(slotId)}/mesh${params}`,
     { method: "POST" },
   );
 }
 
 export async function fetchPhotoScratchSlotSymbols(
-  cardId: string,
+  setId: string,
   slotId: string,
 ): Promise<{ points: Array<{ u: number; v: number }>; required: number; complete: boolean }> {
   return api(
-    `/api/cards/${encodeURIComponent(cardId)}/photo-scratch/${encodeURIComponent(slotId)}/symbol-points`,
+    `/api/photo-sets/${encodeURIComponent(setId)}/${encodeURIComponent(slotId)}/symbol-points`,
   );
 }
 
 export async function savePhotoScratchSlotSymbols(
-  cardId: string,
+  setId: string,
   slotId: string,
   points: Array<{ u: number; v: number }>,
 ): Promise<PhotoScratchSlot> {
   return api(
-    `/api/cards/${encodeURIComponent(cardId)}/photo-scratch/${encodeURIComponent(slotId)}/symbol-points`,
+    `/api/photo-sets/${encodeURIComponent(setId)}/${encodeURIComponent(slotId)}/symbol-points`,
     {
       method: "POST",
       body: JSON.stringify({ points }),
@@ -1161,7 +1207,7 @@ export async function savePhotoScratchSlotSymbols(
   );
 }
 
-/** @deprecated Prefer approvePhotoScratchLayer(cardId, slotId, "background", ...) */
+/** @deprecated Prefer approvePhotoScratchLayer(setId, slotId, "background", ...) */
 export async function approvePhotoScratchBg(
   cardId: string,
   slotId: string,

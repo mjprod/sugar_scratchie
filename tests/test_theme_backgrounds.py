@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from fastapi import HTTPException
 
-from backend.db.models import MotionCard, PhotoScratchCard, Theme
+from backend.db.models import PhotoScratchCard, PhotoSet, Theme
 from backend.photo_scratch_store import clear_photo_scratch_backgrounds
 from backend.generation_models_store import list_generation_models
 from backend.services.grok import photo_scratch_variation_catalog
@@ -296,11 +296,12 @@ def test_gallery_backgrounds_requires_the_operator(client, dashboard_headers):
 def test_clearing_a_card_background_drops_it_from_the_theme(db_session):
     suffix = uuid.uuid4().hex[:8]
     card_id = f"bgclear_{suffix}"
-    db_session.add(MotionCard(id=card_id, label="Clear parent"))
+    db_session.add(PhotoSet(id=card_id, label="Clear set"))
+    db_session.flush()
     db_session.add(
         PhotoScratchCard(
             id=f"{card_id}_slot_01",
-            card_id=card_id,
+            set_id=card_id,
             slot_id="slot_01",
             label="Clear slot",
             background="/themes/police/room.jpg",
@@ -313,7 +314,7 @@ def test_clearing_a_card_background_drops_it_from_the_theme(db_session):
 
     cleared = clear_photo_scratch_backgrounds(
         db_session,
-        [{"card_id": card_id, "slot_id": "slot_01"}],
+        [{"set_id": card_id, "slot_id": "slot_01"}],
     )
     row = db_session.get(PhotoScratchCard, f"{card_id}_slot_01")
     assert cleared == 1
@@ -321,11 +322,12 @@ def test_clearing_a_card_background_drops_it_from_the_theme(db_session):
     assert row.background == ""
 
     hidden_id = f"bgclear_hidden_{suffix}"
-    db_session.add(MotionCard(id=hidden_id, label="Hidden parent"))
+    db_session.add(PhotoSet(id=hidden_id, label="Hidden set"))
+    db_session.flush()
     db_session.add(
         PhotoScratchCard(
             id=f"{hidden_id}_slot_02",
-            card_id=hidden_id,
+            set_id=hidden_id,
             slot_id="slot_02",
             label="Hidden slot",
             status="unpublished",
@@ -338,7 +340,7 @@ def test_clearing_a_card_background_drops_it_from_the_theme(db_session):
     db_session.flush()
     hidden_cleared = clear_photo_scratch_backgrounds(
         db_session,
-        [{"card_id": hidden_id, "slot_id": "slot_02"}],
+        [{"set_id": hidden_id, "slot_id": "slot_02"}],
     )
     hidden = db_session.get(PhotoScratchCard, f"{hidden_id}_slot_02")
     assert hidden_cleared == 1
@@ -346,5 +348,5 @@ def test_clearing_a_card_background_drops_it_from_the_theme(db_session):
     assert hidden.background == ""
 
     with pytest.raises(HTTPException) as exc:
-        clear_photo_scratch_backgrounds(db_session, [{"card_id": card_id, "slot_id": "nope"}])
+        clear_photo_scratch_backgrounds(db_session, [{"set_id": card_id, "slot_id": "nope"}])
     assert exc.value.status_code == 400

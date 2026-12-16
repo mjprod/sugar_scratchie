@@ -50,7 +50,6 @@ import {
   deleteModel,
   deleteModelFlagSvg,
   fetchModels,
-  fetchPhotoScratchSlots,
   photoScratchPlayHref,
   reorderModelCards,
   updateCardPricing,
@@ -84,7 +83,6 @@ import {
   type ModelSocialKey,
   type ModelVideoKind,
   type PhotoInfo,
-  type PhotoScratchSlot,
 } from "./shared/models";
 import { CardPricingControl, CardTierBadge } from "./CardPricingControl";
 import {
@@ -122,14 +120,6 @@ type CardInfo = {
   /** Workspace-relative or public path to foreground.mp4 (from /api/cards). */
   foreground?: string;
   photos?: PhotoInfo[];
-  /** Slots with 3 layers + per-slot photo mesh + symbols. */
-  photo_scratch_done?: number;
-  /** Slots with any layer present but not fully done. */
-  photo_scratch_draft?: number;
-  /** Slots that have a photo-scratch mesh.json (not motion-card). */
-  photo_scratch_mesh_count?: number;
-  /** Slots that have 16 symbol points on their photo mesh. */
-  photo_scratch_symbols_count?: number;
   /** True when this row is a Video Flow draft that has not been published as a card yet. */
   draft?: boolean;
   /** Theme from the card's Video Flow draft (scenery + costume), when one exists. */
@@ -151,10 +141,10 @@ type CardInfo = {
   status?: CardStatus;
 };
 
-/** Published photo card from `/api/photo-scratch` — owned by model + theme, not a motion child. */
+/** Published photo card from `/api/photo-scratch` — belongs to a photo set, not a motion card. */
 type PublishedPhotoInfo = {
   id: string;
-  card_id: string;
+  set_id: string;
   slot_id: string;
   label: string;
   background?: string;
@@ -184,57 +174,6 @@ function cardPricing(card: CardInfo): CardPricing {
   };
 }
 
-function slotLayersComplete(slot: PhotoScratchSlot): boolean {
-  return Boolean(slot.background && slot.bikini && slot.clothes);
-}
-
-function slotHasAnyLayer(slot: PhotoScratchSlot): boolean {
-  return Boolean(
-    slot.background ||
-      slot.bikini ||
-      slot.clothes ||
-      slot.pending_bg ||
-      slot.pending_bikini ||
-      slot.pending_clothes,
-  );
-}
-
-function slotIsDone(slot: PhotoScratchSlot): boolean {
-  return Boolean(
-    slotLayersComplete(slot) &&
-      slot.has_match &&
-      slot.has_cutout &&
-      slot.has_zoom &&
-      slot.mesh &&
-      slot.has_symbols,
-  );
-}
-
-function photoScratchCountsFromSlots(slots: PhotoScratchSlot[]): {
-  photo_scratch_done: number;
-  photo_scratch_draft: number;
-  photo_scratch_mesh_count: number;
-  photo_scratch_symbols_count: number;
-} {
-  let done = 0;
-  let draft = 0;
-  let mesh = 0;
-  let symbols = 0;
-  for (const slot of slots) {
-    if (slot.mesh) mesh += 1;
-    if (slot.has_symbols) symbols += 1;
-    if (!slotHasAnyLayer(slot)) continue;
-    if (slotIsDone(slot)) done += 1;
-    else draft += 1;
-  }
-  return {
-    photo_scratch_done: done,
-    photo_scratch_draft: draft,
-    photo_scratch_mesh_count: mesh,
-    photo_scratch_symbols_count: symbols,
-  };
-}
-
 const iconProps = { size: 16, strokeWidth: 2 } as const;
 
 function playCardHref(modelId: string, cardId: string): string {
@@ -257,12 +196,12 @@ function motionCardVideoSrc(card: CardInfo): string {
   return raw ? previewSource(raw) : "";
 }
 
-/** Open Picture Flow to edit one published photo (workshop still keyed by card_id + slot). */
+/** Open Picture Flow to edit one published photo in its photo set. */
 function photoEditHref(photo: PublishedPhotoInfo): string {
-  const cardId = photo.card_id?.trim() || "";
+  const setId = photo.set_id?.trim() || "";
   const slotId = photo.slot_id?.trim() || "";
-  if (!cardId) return photoScratchPlayHref(photo.id);
-  const base = `/dashboard/picture-flow?card=${encodeURIComponent(cardId)}`;
+  if (!setId) return photoScratchPlayHref(photo.id);
+  const base = `/dashboard/picture-flow?set=${encodeURIComponent(setId)}`;
   return slotId ? `${base}&slot=${encodeURIComponent(slotId)}` : base;
 }
 
@@ -564,31 +503,10 @@ function draftCardsFromFlows(flows: VideoFlowProject[], publishedIds: Set<string
       model_id: modelId,
       draft: true,
       photos: [],
-      photo_scratch_done: 0,
-      photo_scratch_draft: 0,
-      photo_scratch_mesh_count: 0,
-      photo_scratch_symbols_count: 0,
       theme: flow.draft?.theme?.trim() || undefined,
     });
   }
   return drafts;
-}
-
-async function enrichDraftPhotoScratchCounts(drafts: CardInfo[]): Promise<CardInfo[]> {
-  if (drafts.length === 0) return drafts;
-  return Promise.all(
-    drafts.map(async (card) => {
-      try {
-        const slots = await fetchPhotoScratchSlots(card.id, card.theme ?? "");
-        return {
-          ...card,
-          ...photoScratchCountsFromSlots(slots),
-        };
-      } catch {
-        return card;
-      }
-    }),
-  );
 }
 
 function themesByCardId(flows: VideoFlowProject[]): Map<string, string> {
@@ -766,13 +684,10 @@ export function ModelsPage() {
         card.theme ??
         (card.theme_id ? themeLabelById.get(card.theme_id) : undefined) ??
         themes.get(card.id),
-      photo_scratch_done: card.photo_scratch_done ?? 0,
-      photo_scratch_draft: card.photo_scratch_draft ?? 0,
-      photo_scratch_mesh_count: card.photo_scratch_mesh_count ?? 0,
-      photo_scratch_symbols_count: card.photo_scratch_symbols_count ?? 0,
     }));
-    const drafts = await enrichDraftPhotoScratchCounts(
-      draftCardsFromFlows(flowData.flows, new Set(published.map((card) => card.id))),
+    const drafts = draftCardsFromFlows(
+      flowData.flows,
+      new Set(published.map((card) => card.id)),
     );
     setModels(nextModels);
     setCards(published);
@@ -1088,18 +1003,18 @@ export function ModelsPage() {
   }
 
   async function handleSavePhotoStatus(
-    cardId: string,
+    setId: string,
     slotId: string,
     status: CardStatus,
   ) {
     setBusy(true);
     setError("");
     try {
-      await setPhotoScratchSlotStatus(cardId, slotId, status);
-      const photoId = `${cardId}_${slotId}`;
+      await setPhotoScratchSlotStatus(setId, slotId, status);
+      const photoId = `${setId}_${slotId}`;
       setPhotoCatalog((current) =>
         current.map((photo) =>
-          photo.id === photoId || (photo.card_id === cardId && photo.slot_id === slotId)
+          photo.id === photoId || (photo.set_id === setId && photo.slot_id === slotId)
             ? { ...photo, status }
             : photo,
         ),
@@ -1115,7 +1030,7 @@ export function ModelsPage() {
     const linked = cardsByModel.get(modelId) ?? [];
     const cardNote =
       linked.length > 0
-        ? ` This will also permanently delete ${linked.length} motion card${linked.length === 1 ? "" : "s"} (videos, photo-scratch, mesh, video-flow).`
+        ? ` This will also permanently delete ${linked.length} motion card${linked.length === 1 ? "" : "s"} (videos, mesh, video-flow) and all of her photo sets.`
         : "";
     if (!window.confirm(`Delete model “${modelId}”?${cardNote}`)) return;
     setBusy(true);
@@ -1138,7 +1053,7 @@ export function ModelsPage() {
     const kind = card.draft ? "draft motion card" : "motion card";
     if (
       !window.confirm(
-        `Delete ${kind} “${card.label}” (${card.id})?\n\nThis permanently removes videos, photo-scratch slots, mesh, video-flow work, and published photo games.`,
+        `Delete ${kind} “${card.label}” (${card.id})?\n\nThis permanently removes videos, mesh, and video-flow work. Photo cards are not affected.`,
       )
     ) {
       return;
@@ -3444,7 +3359,7 @@ function ModelDetail({
   onSaveSocials: (socials: Record<ModelSocialKey, string>) => void;
   onSaveCardPricing: (cardId: string, pricing: CardPricing) => void;
   onSaveCardStatus: (cardId: string, status: CardStatus) => void;
-  onSavePhotoStatus: (cardId: string, slotId: string, status: CardStatus) => void;
+  onSavePhotoStatus: (setId: string, slotId: string, status: CardStatus) => void;
 }) {
   const candidates = importableCards.filter((card) => card.model_id !== model.id);
   const publishedCards = modelCards.filter((entry) => !entry.draft);
@@ -4713,7 +4628,7 @@ function ThemePhotosSection({
   photoStickerSrc: string;
   themeId: string | null | undefined;
   onPhotoStickerClick?: () => void;
-  onSavePhotoStatus: (cardId: string, slotId: string, status: CardStatus) => void;
+  onSavePhotoStatus: (setId: string, slotId: string, status: CardStatus) => void;
 }) {
   // Published photo cards belong to the model + theme — not to a motion card.
   const themePhotos = useMemo(
@@ -4787,7 +4702,7 @@ function ThemePhotosSection({
                   title={status === "published" ? "On — click to unpublish" : "Off — click to publish"}
                   onClick={() =>
                     onSavePhotoStatus(
-                      photo.card_id,
+                      photo.set_id,
                       photo.slot_id,
                       status === "published" ? "unpublished" : "published",
                     )

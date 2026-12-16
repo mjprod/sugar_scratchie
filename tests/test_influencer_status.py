@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from backend.db.engine import get_engine
-from backend.db.models import Creator, MotionCard, Pack, PhotoScratchCard, Theme, UserCard
+from backend.db.models import Creator, MotionCard, Pack, PhotoScratchCard, PhotoSet, Theme, UserCard
 from backend.db.wallet import apply_delta
 from tests.conftest import register_and_login
 
@@ -81,10 +81,12 @@ def test_deprecated_blocks_new_sales_and_keeps_owned_cards(client, dashboard_hea
         db.add(Theme(id=theme_id, label=f"Dep theme {suffix}"))
         db.flush()
         db.add(MotionCard(id=card_id, label="Card", model_id=model_id, theme_id=theme_id, price=10))
+        db.add(PhotoSet(id=card_id, label="Photos", model_id=model_id, theme_id=theme_id))
+        db.flush()
         db.add(
             PhotoScratchCard(
                 id=f"{card_id}_slot_01",
-                card_id=card_id,
+                set_id=card_id,
                 slot_id="slot_01",
                 label="Photo",
                 model_id=model_id,
