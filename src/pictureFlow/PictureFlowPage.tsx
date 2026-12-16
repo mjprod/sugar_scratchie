@@ -379,6 +379,7 @@ export function PictureFlowPage() {
   const focusSlot = useMemo(() => readQuery("slot"), []);
   const autoStart = useMemo(() => readQuery("auto") === "1", []);
   const detailRef = useRef<HTMLElement | null>(null);
+  const slotFetchFailedRef = useRef(false);
   const autoStartedRef = useRef(false);
   const autoCancelRef = useRef(false);
   const [slots, setSlots] = useState<PhotoScratchSlot[]>([]);
