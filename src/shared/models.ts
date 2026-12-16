@@ -275,7 +275,7 @@ export async function deleteModel(modelId: string): Promise<void> {
   await api(`/api/models/${encodeURIComponent(modelId)}`, { method: "DELETE" });
 }
 
-/** Recursively deletes a motion card (videos, photo-scratch, mesh, video-flow draft). */
+/** Recursively deletes a motion card (videos, mesh, video-flow draft). Photo sets are separate. */
 export async function deleteCard(cardId: string): Promise<void> {
   await api(`/api/cards/${encodeURIComponent(cardId)}`, { method: "DELETE" });
 }
