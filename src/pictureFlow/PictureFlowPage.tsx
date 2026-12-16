@@ -156,7 +156,12 @@ function motionCardLabel(modelId: string, cardId: string, fallback = ""): string
 function motionCardsForModel(
   modelId: string,
   data: {
-    cards?: { id?: string; label?: string; model_id?: string | null }[];
+    cards?: {
+      id?: string;
+      label?: string;
+      model_id?: string | null;
+      motionPoster?: string | null;
+    }[];
     meshes?: { file?: string }[];
   },
 ): ModelMotionCard[] {
@@ -171,15 +176,25 @@ function motionCardsForModel(
   if (catalog.length > 0) {
     return catalog.map((card) => {
       const id = card.id!.trim();
+      const poster = (card.motionPoster || "").trim() || `/cards/${id}/motion-poster.webp`;
       return {
         id,
         label: motionCardLabel(modelId, id, card.label || ""),
         video: `/cards/${id}/foreground.mp4`,
-        poster: `/cards/${id}/motion-poster.webp`,
+        poster,
       };
     });
   }
   const prefix = `${modelId}_`;
+  const posterByCardId = new Map(
+    (data.cards ?? [])
+      .map((card) => {
+        const cid = (card.id || "").trim();
+        const poster = (card.motionPoster || "").trim();
+        return cid && poster ? ([cid, poster] as const) : null;
+      })
+      .filter((entry): entry is readonly [string, string] => Boolean(entry)),
+  );
   const ids = (data.meshes ?? [])
     .map((mesh) => (mesh.file || "").replace(/\.json$/i, "").trim())
     .filter((id) => {
@@ -191,7 +206,7 @@ function motionCardsForModel(
     id,
     label: motionCardLabel(modelId, id),
     video: `/cards/${id}/foreground.mp4`,
-    poster: `/cards/${id}/motion-poster.webp`,
+    poster: posterByCardId.get(id) || `/cards/${id}/motion-poster.webp`,
   }));
 }
 
@@ -418,7 +433,12 @@ export function PictureFlowPage() {
     setMotionLookup("loading");
     setMotionLookupError("");
     void api<{
-      cards?: { id?: string; label?: string; model_id?: string | null }[];
+      cards?: {
+        id?: string;
+        label?: string;
+        model_id?: string | null;
+        motionPoster?: string | null;
+      }[];
       meshes?: { file?: string }[];
     }>("/api/assets")
       .then((data) => {
