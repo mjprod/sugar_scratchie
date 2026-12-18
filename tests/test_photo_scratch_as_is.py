@@ -8,6 +8,7 @@ from backend.cards import (
     delete_photo_scratch_layer,
     photo_scratch_slot_cutout_path,
     photo_scratch_slot_cutout_src_path,
+    photo_scratch_slot_matched_clothes_path,
     photo_scratch_slot_match_meta_path,
     upload_photo_scratch_layer,
     use_photo_scratch_slot_layers_as_is,
