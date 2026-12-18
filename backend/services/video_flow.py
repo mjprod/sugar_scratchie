@@ -2556,7 +2556,9 @@ def run_generate_photo_scratch_layer(
         from backend.cards import approve_photo_scratch_layer
 
         for sid in written:
-            approve_photo_scratch_layer(PHOTO_SETS_DIR, set_id, sid, layer_type, theme_str)
+            approve_photo_scratch_layer(
+                PHOTO_SETS_DIR, set_id, sid, layer_type, theme_str, root=ROOT
+            )
 
     return {
         "set_id": set_id,

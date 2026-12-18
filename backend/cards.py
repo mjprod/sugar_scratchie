@@ -783,10 +783,33 @@ def _write_zoom_meta(sets_dir: Path, set_id: str, slot_id: str, meta: dict) -> N
     path.write_text(json.dumps(meta, indent=2) + "\n")
 
 
+def _protected_photo_scratch_layer_paths(
+    root: Path | None, slot: PhotoScratchSlot | None
+) -> set[Path]:
+    """Filesystem paths that hold approved bikini/top uploads — never delete as cutouts."""
+    if root is None or slot is None:
+        return set()
+    protected: set[Path] = set()
+    for layer in ("bikini", "clothes"):
+        src = getattr(slot, layer) or ""
+        if not str(src).strip():
+            continue
+        path = _resolve_public_media(root, src)
+        if path.is_file():
+            protected.add(path.resolve())
+    return protected
+
+
 def _invalidate_photo_scratch_match_pipeline(
-    sets_dir: Path, set_id: str, slot_id: str
+    sets_dir: Path,
+    set_id: str,
+    slot_id: str,
+    *,
+    root: Path | None = None,
+    slot: PhotoScratchSlot | None = None,
 ) -> None:
     """Drop match/cutout/zoom/mesh artifacts when girl layers change."""
+    protected = _protected_photo_scratch_layer_paths(root, slot)
     photo_scratch_slot_match_meta_path(sets_dir, set_id, slot_id).unlink(
         missing_ok=True
     )
@@ -800,9 +823,10 @@ def _invalidate_photo_scratch_match_pipeline(
     ):
         path.unlink(missing_ok=True)
     for layer in ("bikini", "clothes"):
-        photo_scratch_slot_cutout_path(sets_dir, set_id, slot_id, layer).unlink(
-            missing_ok=True
-        )
+        cutout = photo_scratch_slot_cutout_path(sets_dir, set_id, slot_id, layer)
+        if cutout.resolve() in protected:
+            continue
+        cutout.unlink(missing_ok=True)
     _clear_zoom_artifacts(sets_dir, set_id, slot_id)
 
 
@@ -1207,13 +1231,20 @@ async def upload_photo_scratch_layer(
     )
     setattr(slot, layer, src)
     if layer in ("bikini", "clothes"):
-        _invalidate_photo_scratch_match_pipeline(sets_dir, set_id, slot_id)
+        _invalidate_photo_scratch_match_pipeline(
+            sets_dir, set_id, slot_id, root=root, slot=slot
+        )
     _save_photo_scratch_slots(sets_dir, set_id, slots)
     return slot
 
 
 def delete_photo_scratch_layer(
-    sets_dir: Path, set_id: str, slot_id: str, layer: str, theme: str = ""
+    root: Path,
+    sets_dir: Path,
+    set_id: str,
+    slot_id: str,
+    layer: str,
+    theme: str = "",
 ) -> PhotoScratchSlot:
     if layer not in PHOTO_SCRATCH_LAYER_NAMES:
         raise HTTPException(status_code=400, detail=f"Layer must be one of: {', '.join(sorted(PHOTO_SCRATCH_LAYER_NAMES))}")
@@ -1226,7 +1257,9 @@ def delete_photo_scratch_layer(
     _remove_photo_scratch_layer_files(layer_dir, layer)
     setattr(slot, layer, None)
     if layer in ("bikini", "clothes"):
-        _invalidate_photo_scratch_match_pipeline(sets_dir, set_id, slot_id)
+        _invalidate_photo_scratch_match_pipeline(
+            sets_dir, set_id, slot_id, root=root, slot=slot
+        )
     _save_photo_scratch_slots(sets_dir, set_id, slots)
     return slot
 
@@ -1297,6 +1330,7 @@ def approve_photo_scratch_layer(
     layer_type: str,
     theme: str = "",
     choice: str = "",
+    root: Path | None = None,
 ) -> PhotoScratchSlot:
     """Promote one pending still into the approved layer field.
 
@@ -1334,7 +1368,9 @@ def approve_photo_scratch_layer(
     setattr(slot, pending_field, None)
     setattr(slot, choice_field, [])
     if layer_type in ("bikini", "clothes"):
-        _invalidate_photo_scratch_match_pipeline(sets_dir, set_id, slot_id)
+        _invalidate_photo_scratch_match_pipeline(
+            sets_dir, set_id, slot_id, root=root, slot=slot
+        )
     _save_photo_scratch_slots(sets_dir, set_id, slots)
     return slot
 
@@ -1727,7 +1763,8 @@ def use_photo_scratch_slot_layers_as_is(
         if bikini_alpha:
             cutout_writes.append(("bikini", bikini))
         if clothes_alpha:
-            cutout_writes.append(("clothes", clothes))
+            base = bikini if bikini.mode == "RGBA" else bikini.convert("RGBA")
+            cutout_writes.append(("clothes", Image.alpha_composite(base, clothes)))
 
     for layer, image in cutout_writes:
         out = photo_scratch_slot_cutout_path(sets_dir, set_id, slot_id, layer)

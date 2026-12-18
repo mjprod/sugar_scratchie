@@ -1240,17 +1240,14 @@ def create_photo_scratch_slot_match(
         raise HTTPException(status_code=400, detail="scale must be between 0.1 and 3.0")
     if abs(tx) > 500 or abs(ty) > 500:
         raise HTTPException(status_code=400, detail="tx/ty must be within ±500 px")
-    if as_is and (
-        relock
-        or confirm_adjust
-        or scale != 1.0
-        or tx != 0.0
-        or ty != 0.0
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail="as_is cannot be combined with relock, nudge or confirm_adjust",
-        )
+    validate_photo_scratch_match_options(
+        as_is=as_is,
+        relock=relock,
+        confirm_adjust=confirm_adjust,
+        scale=scale,
+        tx=tx,
+        ty=ty,
+    )
 
     def _run_match() -> None:
         if as_is:
@@ -1529,7 +1526,9 @@ def approve_photo_scratch_layer_endpoint(
     theme: str = "",
     choice: str = "",
 ) -> dict:
-    slot = approve_photo_scratch_layer(PHOTO_SETS_DIR, set_id, slot_id, layer, theme, choice)
+    slot = approve_photo_scratch_layer(
+        PHOTO_SETS_DIR, set_id, slot_id, layer, theme, choice, root=ROOT
+    )
     return slot.model_dump()
 
 
@@ -1573,7 +1572,7 @@ async def upload_photo_scratch_layer_endpoint(
 def delete_photo_scratch_layer_endpoint(
     set_id: str, slot_id: str, layer: str, theme: str = ""
 ) -> dict:
-    slot = delete_photo_scratch_layer(PHOTO_SETS_DIR, set_id, slot_id, layer, theme)
+    slot = delete_photo_scratch_layer(ROOT, PHOTO_SETS_DIR, set_id, slot_id, layer, theme)
     return slot.model_dump()
 
 

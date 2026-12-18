@@ -802,6 +802,29 @@ def _matte_person(
     return clean_rgb, alpha_f, source.size
 
 
+def _image_from_rgb_alpha(rgb: np.ndarray, alpha_f: np.ndarray) -> Image.Image:
+    alpha = (np.clip(alpha_f, 0.0, 1.0) * 255.0).astype(np.uint8)
+    return Image.fromarray(np.dstack([rgb, alpha]), mode="RGBA")
+
+
+def _write_preserved_cutout_png(
+    rgb: np.ndarray,
+    alpha_f: np.ndarray,
+    output_path: Path,
+) -> Path:
+    """Write approved-source RGBA without BiRefNet alpha hardening."""
+    from backend.services.photo_canvas import cover_to_canvas
+
+    rgba = _image_from_rgb_alpha(rgb, alpha_f)
+    if rgba.size != (OUTPUT_WIDTH, OUTPUT_HEIGHT):
+        rgba = cover_to_canvas(
+            rgba, width=OUTPUT_WIDTH, height=OUTPUT_HEIGHT, keep_alpha=True
+        )
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    rgba.save(output_path, format="PNG", optimize=True)
+    return output_path
+
+
 def _write_cutout_png(
     rgb: np.ndarray,
     alpha_f: np.ndarray,
@@ -924,15 +947,29 @@ def cutout_matched_pair_with_preserved_alpha(
         c_rgb = c_arr[..., :3].copy()
         c_a = c_arr[..., 3].astype(np.float32) / 255.0
 
+    if preserve_clothes and not preserve_bikini:
+        composited = Image.alpha_composite(
+            _image_from_rgb_alpha(b_rgb, b_a), _image_from_rgb_alpha(c_rgb, c_a)
+        )
+        comp = np.asarray(composited)
+        c_rgb = comp[..., :3].copy()
+        c_a = comp[..., 3].astype(np.float32) / 255.0
+
     if preserve_clothes and preserve_bikini:
         clothes_a = c_a
     else:
         clothes_a = _shared_clothes_alpha(b_a, c_a, garment_mask_path=garment_mask_path)
 
-    _write_cutout_png(b_rgb, b_a, bikini_out, src_size=b_size, label="bikini")
-    _write_cutout_png(
-        c_rgb, clothes_a, clothes_out, src_size=c_size, label="clothes"
-    )
+    if preserve_bikini:
+        _write_preserved_cutout_png(b_rgb, b_a, bikini_out)
+    else:
+        _write_cutout_png(b_rgb, b_a, bikini_out, src_size=b_size, label="bikini")
+    if preserve_clothes:
+        _write_preserved_cutout_png(c_rgb, clothes_a, clothes_out)
+    else:
+        _write_cutout_png(
+            c_rgb, clothes_a, clothes_out, src_size=c_size, label="clothes"
+        )
     sync_pose_matched_cutout_holes(bikini_out, clothes_out)
 
 
