@@ -33,7 +33,15 @@ def cover_to_canvas(
     scale = max(width / src_w, height / src_h)
     new_w = max(width, int(round(src_w * scale)))
     new_h = max(height, int(round(src_h * scale)))
-    resized = rgb.resize((new_w, new_h), Image.Resampling.LANCZOS)
+    if keep_alpha:
+        # Premultiply before LANCZOS so black transparent pixels don't darken edges.
+        resized = (
+            rgb.convert("RGBa")
+            .resize((new_w, new_h), Image.Resampling.LANCZOS)
+            .convert("RGBA")
+        )
+    else:
+        resized = rgb.resize((new_w, new_h), Image.Resampling.LANCZOS)
     left = max(0, (new_w - width) // 2)
     top = max(0, (new_h - height) // 2)
     return resized.crop((left, top, left + width, top + height))
