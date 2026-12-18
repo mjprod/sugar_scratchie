@@ -8,8 +8,6 @@ from backend.cards import (
     delete_photo_scratch_layer,
     photo_scratch_slot_cutout_path,
     photo_scratch_slot_cutout_src_path,
-    photo_scratch_slot_match_meta_path,
-    upload_photo_scratch_layer,
     use_photo_scratch_slot_layers_as_is,
 )
 from backend.services.photo_canvas import MATCH_HEIGHT, MATCH_WIDTH
@@ -99,31 +97,6 @@ def test_as_is_keeps_uploads_stored_at_cutout_paths(tmp_path):
         assert "/clothes_layer.png" in (slot.clothes or "")
         assert "/bikini_layer.png" in (slot.bikini or "")
     assert Image.open(slot_dir / "clothes_layer.png").tobytes() == garment_only
-
-
-async def _upload_layer(root, sets_dir, layer, image: Image.Image, name: str):
-    buf = BytesIO()
-    image.save(buf, format="PNG")
-    buf.seek(0)
-    upload = UploadFile(filename=name, file=buf)
-    return await upload_photo_scratch_layer(
-        root, sets_dir, SET_ID, SLOT_ID, layer, upload
-    )
-
-
-def test_layer_change_clears_as_is_match_meta(tmp_path):
-    root, sets_dir = _write_layers(tmp_path, transparent=True)
-    use_photo_scratch_slot_layers_as_is(root, sets_dir, SET_ID, SLOT_ID)
-    assert photo_scratch_slot_match_meta_path(sets_dir, SET_ID, SLOT_ID).is_file()
-
-    bikini = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
-    bikini.paste((200, 100, 50, 255), (4, 4, 28, 28))
-
-    import asyncio
-
-    asyncio.run(_upload_layer(root, sets_dir, "bikini", bikini, "bikini_new.png"))
-
-    assert not photo_scratch_slot_match_meta_path(sets_dir, SET_ID, SLOT_ID).is_file()
 
 
 def test_delete_layer_removes_layer_layer_copy(tmp_path):

@@ -783,6 +783,29 @@ def _write_zoom_meta(sets_dir: Path, set_id: str, slot_id: str, meta: dict) -> N
     path.write_text(json.dumps(meta, indent=2) + "\n")
 
 
+def _invalidate_photo_scratch_match_pipeline(
+    sets_dir: Path, set_id: str, slot_id: str
+) -> None:
+    """Drop match/cutout/zoom/mesh artifacts when girl layers change."""
+    photo_scratch_slot_match_meta_path(sets_dir, set_id, slot_id).unlink(
+        missing_ok=True
+    )
+    for path in (
+        photo_scratch_slot_matched_clothes_path(sets_dir, set_id, slot_id),
+        photo_scratch_slot_matched_bikini_path(sets_dir, set_id, slot_id),
+        photo_scratch_slot_match_overlay_path(sets_dir, set_id, slot_id),
+        photo_scratch_slot_match_blend_path(sets_dir, set_id, slot_id),
+        photo_scratch_slot_garment_mask_path(sets_dir, set_id, slot_id),
+        photo_scratch_slot_mesh_path(sets_dir, set_id, slot_id),
+    ):
+        path.unlink(missing_ok=True)
+    for layer in ("bikini", "clothes"):
+        photo_scratch_slot_cutout_path(sets_dir, set_id, slot_id, layer).unlink(
+            missing_ok=True
+        )
+    _clear_zoom_artifacts(sets_dir, set_id, slot_id)
+
+
 def _clear_zoom_artifacts(sets_dir: Path, set_id: str, slot_id: str) -> None:
     photo_scratch_slot_zoom_meta_path(sets_dir, set_id, slot_id).unlink(
         missing_ok=True
@@ -1183,8 +1206,6 @@ async def upload_photo_scratch_layer(
         target, _photo_scratch_public_rel(sets_dir, set_id, slot_id, f"{layer}{ext}")
     )
     setattr(slot, layer, src)
-    if layer in ("bikini", "clothes"):
-        _invalidate_photo_scratch_match_pipeline(sets_dir, set_id, slot_id)
     _save_photo_scratch_slots(sets_dir, set_id, slots)
     return slot
 
@@ -1202,8 +1223,6 @@ def delete_photo_scratch_layer(
     layer_dir = _photo_scratch_dir(sets_dir, set_id) / slot_id
     _remove_photo_scratch_layer_files(layer_dir, layer)
     setattr(slot, layer, None)
-    if layer in ("bikini", "clothes"):
-        _invalidate_photo_scratch_match_pipeline(sets_dir, set_id, slot_id)
     _save_photo_scratch_slots(sets_dir, set_id, slots)
     return slot
 
@@ -1310,8 +1329,6 @@ def approve_photo_scratch_layer(
     setattr(slot, approved_field, picked)
     setattr(slot, pending_field, None)
     setattr(slot, choice_field, [])
-    if layer_type in ("bikini", "clothes"):
-        _invalidate_photo_scratch_match_pipeline(sets_dir, set_id, slot_id)
     _save_photo_scratch_slots(sets_dir, set_id, slots)
     return slot
 

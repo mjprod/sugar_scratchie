@@ -1,19 +1,32 @@
+from collections.abc import Generator
+
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 
-from backend import app as app_module
+from backend.photo_scratch_store import ensure_photo_set
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
-    root = tmp_path
-    sets_dir = root / "public" / "photo-scratch"
-    sets_dir.mkdir(parents=True)
-    (sets_dir / "demo_set").mkdir()
-    (sets_dir / "demo_set" / "index.json").write_text("[]")
+def client(db_session: Session, tmp_path, monkeypatch) -> Generator[TestClient, None, None]:
+    from backend.app import app
+    from backend.db.engine import get_session
+    import backend.app as app_module
+
+    root = tmp_path.resolve()
     monkeypatch.setattr(app_module, "ROOT", root)
-    monkeypatch.setattr(app_module, "PHOTO_SETS_DIR", sets_dir)
-    return TestClient(app_module.app)
+    monkeypatch.setattr(app_module, "PHOTO_SETS_DIR", root / "public" / "photo-scratch")
+    ensure_photo_set(db_session, root, "demo_set", title="Demo")
+
+    def _session() -> Generator[Session, None, None]:
+        yield db_session
+
+    app.dependency_overrides[get_session] = _session
+    try:
+        with TestClient(app) as test_client:
+            yield test_client
+    finally:
+        app.dependency_overrides.pop(get_session, None)
 
 
 def test_match_as_is_rejects_combined_relock(client):
