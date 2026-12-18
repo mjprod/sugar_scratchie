@@ -1452,6 +1452,29 @@ def _resolve_public_media(root: Path, src: str) -> Path:
     return path
 
 
+def validate_photo_scratch_match_options(
+    *,
+    as_is: bool = False,
+    relock: bool = False,
+    confirm_adjust: bool = False,
+    scale: float = 1.0,
+    tx: float = 0.0,
+    ty: float = 0.0,
+) -> None:
+    """Reject API combinations that as-is match cannot honor."""
+    if as_is and (
+        relock
+        or confirm_adjust
+        or scale != 1.0
+        or tx != 0.0
+        or ty != 0.0
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="as_is cannot be combined with relock, nudge or confirm_adjust",
+        )
+
+
 def match_photo_scratch_slot(
     root: Path,
     sets_dir: Path,
