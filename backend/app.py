@@ -1239,6 +1239,17 @@ def create_photo_scratch_slot_match(
         raise HTTPException(status_code=400, detail="scale must be between 0.1 and 3.0")
     if abs(tx) > 500 or abs(ty) > 500:
         raise HTTPException(status_code=400, detail="tx/ty must be within ±500 px")
+    if as_is and (
+        relock
+        or confirm_adjust
+        or scale != 1.0
+        or tx != 0.0
+        or ty != 0.0
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="as_is cannot be combined with relock, nudge or confirm_adjust",
+        )
 
     def _run_match() -> None:
         if as_is:
