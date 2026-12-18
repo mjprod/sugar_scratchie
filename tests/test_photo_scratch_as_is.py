@@ -3,6 +3,7 @@ import json
 from PIL import Image, ImageChops
 
 from backend.cards import (
+    delete_photo_scratch_layer,
     photo_scratch_slot_cutout_path,
     photo_scratch_slot_cutout_src_path,
     use_photo_scratch_slot_layers_as_is,
@@ -88,6 +89,18 @@ def test_as_is_keeps_uploads_stored_at_cutout_paths(tmp_path):
         assert "/clothes_layer.png" in (slot.clothes or "")
         assert "/bikini_layer.png" in (slot.bikini or "")
     assert Image.open(slot_dir / "clothes_layer.png").tobytes() == garment_only
+
+
+def test_delete_layer_removes_layer_layer_copy(tmp_path):
+    root, sets_dir = _write_layers(tmp_path, transparent=True, name="{layer}")
+    use_photo_scratch_slot_layers_as_is(root, sets_dir, SET_ID, SLOT_ID)
+    slot_dir = sets_dir / SET_ID / SLOT_ID
+    assert (slot_dir / "clothes_layer.png").is_file()
+
+    delete_photo_scratch_layer(sets_dir, SET_ID, SLOT_ID, "clothes")
+
+    assert not (slot_dir / "clothes_layer.png").exists()
+    assert not (slot_dir / "clothes.png").exists()
 
 
 def test_as_is_opaque_layers_still_need_cutout(tmp_path):

@@ -1141,6 +1141,13 @@ def _get_slot(slots: list[PhotoScratchSlot], slot_id: str) -> PhotoScratchSlot |
     return next((s for s in slots if s.id == slot_id), None)
 
 
+def _remove_photo_scratch_layer_files(layer_dir: Path, layer: str) -> None:
+    """Remove on-disk files for one layer, including as-is preserved copies."""
+    for pattern in (f"{layer}.*", f"{layer}_layer.*"):
+        for path in layer_dir.glob(pattern):
+            path.unlink(missing_ok=True)
+
+
 async def upload_photo_scratch_layer(
     root: Path,
     sets_dir: Path,
@@ -1168,8 +1175,7 @@ async def upload_photo_scratch_layer(
     layer_dir = _photo_scratch_dir(sets_dir, set_id) / slot_id
     layer_dir.mkdir(parents=True, exist_ok=True)
     # Replace any existing file for this layer.
-    for old in layer_dir.glob(f"{layer}.*"):
-        old.unlink(missing_ok=True)
+    _remove_photo_scratch_layer_files(layer_dir, layer)
     target = layer_dir / f"{layer}{ext}"
     target.write_bytes(data)
 
@@ -1192,8 +1198,7 @@ def delete_photo_scratch_layer(
         raise HTTPException(status_code=404, detail=f"Slot not found: {slot_id}")
 
     layer_dir = _photo_scratch_dir(sets_dir, set_id) / slot_id
-    for path in layer_dir.glob(f"{layer}.*"):
-        path.unlink(missing_ok=True)
+    _remove_photo_scratch_layer_files(layer_dir, layer)
     setattr(slot, layer, None)
     _save_photo_scratch_slots(sets_dir, set_id, slots)
     return slot
@@ -1610,6 +1615,8 @@ def use_photo_scratch_slot_layers_as_is(
         }
         if source.resolve() not in occupied:
             continue
+        for stale in slot_dir.glob(f"{layer}_layer.*"):
+            stale.unlink(missing_ok=True)
         kept = slot_dir / f"{layer}_layer{source.suffix.lower()}"
         shutil.copy2(source, kept)
         setattr(
