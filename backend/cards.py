@@ -1183,6 +1183,8 @@ async def upload_photo_scratch_layer(
         target, _photo_scratch_public_rel(sets_dir, set_id, slot_id, f"{layer}{ext}")
     )
     setattr(slot, layer, src)
+    if layer in ("bikini", "clothes"):
+        _invalidate_photo_scratch_match_pipeline(sets_dir, set_id, slot_id)
     _save_photo_scratch_slots(sets_dir, set_id, slots)
     return slot
 
@@ -1200,6 +1202,8 @@ def delete_photo_scratch_layer(
     layer_dir = _photo_scratch_dir(sets_dir, set_id) / slot_id
     _remove_photo_scratch_layer_files(layer_dir, layer)
     setattr(slot, layer, None)
+    if layer in ("bikini", "clothes"):
+        _invalidate_photo_scratch_match_pipeline(sets_dir, set_id, slot_id)
     _save_photo_scratch_slots(sets_dir, set_id, slots)
     return slot
 
@@ -1306,6 +1310,8 @@ def approve_photo_scratch_layer(
     setattr(slot, approved_field, picked)
     setattr(slot, pending_field, None)
     setattr(slot, choice_field, [])
+    if layer_type in ("bikini", "clothes"):
+        _invalidate_photo_scratch_match_pipeline(sets_dir, set_id, slot_id)
     _save_photo_scratch_slots(sets_dir, set_id, slots)
     return slot
 
@@ -1596,9 +1602,15 @@ def use_photo_scratch_slot_layers_as_is(
         clothes = cover_to_canvas(
             src, width=MATCH_WIDTH, height=MATCH_HEIGHT, keep_alpha=True
         )
-    transparent = bikini_alpha and clothes_alpha
-    if transparent:
-        clothes = Image.alpha_composite(bikini, clothes)
+    both_transparent = bikini_alpha and clothes_alpha
+    clothes_for_plates = clothes
+    if both_transparent:
+        clothes_for_plates = Image.alpha_composite(bikini, clothes)
+    source_alpha_layers: list[str] = []
+    if bikini_alpha:
+        source_alpha_layers.append("bikini")
+    if clothes_alpha:
+        source_alpha_layers.append("clothes")
 
     slot_dir = _photo_scratch_dir(sets_dir, set_id) / slot_id
     slot_dir.mkdir(parents=True, exist_ok=True)
@@ -1631,12 +1643,15 @@ def use_photo_scratch_slot_layers_as_is(
     if moved:
         _save_photo_scratch_slots(sets_dir, set_id, slots)
 
-    def _flatten(image):
-        plate = Image.new("RGB", image.size, (0, 0, 0))
-        plate.paste(image, mask=image.getchannel("A"))
+    def _flatten(image, *, bg=(255, 255, 255)):
+        plate = Image.new("RGB", image.size, bg)
+        if image.mode == "RGBA":
+            plate.paste(image, mask=image.getchannel("A"))
+        else:
+            plate.paste(image)
         return plate
 
-    _flatten(clothes).save(
+    _flatten(clothes_for_plates).save(
         photo_scratch_slot_matched_clothes_path(sets_dir, set_id, slot_id),
         format="JPEG",
         quality=95,
@@ -1659,15 +1674,23 @@ def use_photo_scratch_slot_layers_as_is(
         stale.unlink(missing_ok=True)
     _clear_zoom_artifacts(sets_dir, set_id, slot_id)
 
-    if transparent:
-        for layer, image in (("bikini", bikini), ("clothes", clothes)):
-            out = photo_scratch_slot_cutout_path(sets_dir, set_id, slot_id, layer)
-            image.save(out, format="PNG", optimize=True)
-            image.save(
-                photo_scratch_slot_cutout_src_path(sets_dir, set_id, slot_id, layer),
-                format="PNG",
-                optimize=True,
-            )
+    cutout_writes: list[tuple[str, Image.Image]] = []
+    if both_transparent:
+        cutout_writes = [("bikini", bikini), ("clothes", clothes_for_plates)]
+    else:
+        if bikini_alpha:
+            cutout_writes.append(("bikini", bikini))
+        if clothes_alpha:
+            cutout_writes.append(("clothes", clothes))
+
+    for layer, image in cutout_writes:
+        out = photo_scratch_slot_cutout_path(sets_dir, set_id, slot_id, layer)
+        image.save(out, format="PNG", optimize=True)
+        image.save(
+            photo_scratch_slot_cutout_src_path(sets_dir, set_id, slot_id, layer),
+            format="PNG",
+            optimize=True,
+        )
 
     _write_match_meta(
         sets_dir,
@@ -1677,7 +1700,8 @@ def use_photo_scratch_slot_layers_as_is(
             "method": "as-is",
             "pose_ok": True,
             "adjust_ok": True,
-            "cutout_from_source": transparent,
+            "cutout_from_source": both_transparent,
+            "source_alpha_layers": source_alpha_layers,
         },
     )
     return next(
@@ -1698,7 +1722,10 @@ def cutout_photo_scratch_slot(
     byte-for-byte; the top only extends alpha where the garment grows past the
     bikini silhouette (skirts / loose sleeves).
     """
-    from backend.services.photo_cutout import cutout_matched_pair
+    from backend.services.photo_cutout import (
+        cutout_matched_pair,
+        cutout_matched_pair_with_preserved_alpha,
+    )
 
     slots = list_photo_scratch_slots(sets_dir, set_id, theme)
     slot = _get_slot(slots, slot_id)
@@ -1728,13 +1755,30 @@ def cutout_photo_scratch_slot(
     garment_mask = photo_scratch_slot_garment_mask_path(sets_dir, set_id, slot_id)
     bikini_out = photo_scratch_slot_cutout_path(sets_dir, set_id, slot_id, "bikini")
     clothes_out = photo_scratch_slot_cutout_path(sets_dir, set_id, slot_id, "clothes")
-    cutout_matched_pair(
-        matched_bikini,
-        matched_clothes,
-        bikini_out,
-        clothes_out,
-        garment_mask_path=garment_mask if garment_mask.is_file() else None,
-    )
+    match_meta = _read_match_meta(sets_dir, set_id, slot_id)
+    source_alpha_layers = match_meta.get("source_alpha_layers")
+    if source_alpha_layers is None and match_meta.get("cutout_from_source"):
+        source_alpha_layers = ["bikini", "clothes"]
+    preserve = set(source_alpha_layers or [])
+    garment = garment_mask if garment_mask.is_file() else None
+    if preserve:
+        cutout_matched_pair_with_preserved_alpha(
+            matched_bikini,
+            matched_clothes,
+            bikini_out,
+            clothes_out,
+            preserve_bikini="bikini" in preserve,
+            preserve_clothes="clothes" in preserve,
+            garment_mask_path=garment,
+        )
+    else:
+        cutout_matched_pair(
+            matched_bikini,
+            matched_clothes,
+            bikini_out,
+            clothes_out,
+            garment_mask_path=garment,
+        )
 
     # Pristine sources for Zooming; reset any prior zoom.
     import shutil

@@ -1,11 +1,15 @@
 import json
+from io import BytesIO
 
 from PIL import Image, ImageChops
+from starlette.datastructures import UploadFile
 
 from backend.cards import (
     delete_photo_scratch_layer,
     photo_scratch_slot_cutout_path,
     photo_scratch_slot_cutout_src_path,
+    photo_scratch_slot_match_meta_path,
+    upload_photo_scratch_layer,
     use_photo_scratch_slot_layers_as_is,
 )
 from backend.services.photo_canvas import MATCH_HEIGHT, MATCH_WIDTH
@@ -14,21 +18,27 @@ SET_ID = "as_is_set"
 SLOT_ID = "slot_01"
 
 
-def _write_layers(tmp_path, *, transparent: bool, name: str = "{layer}_src_layer"):
+def _write_layers(
+    tmp_path, *, transparent: bool, bikini_transparent: bool | None = None, name: str = "{layer}_src_layer"
+):
     root = tmp_path
     sets_dir = root / "public" / "photo-scratch"
     slot_dir = sets_dir / SET_ID / SLOT_ID
     slot_dir.mkdir(parents=True)
     size = (MATCH_WIDTH // 6, MATCH_HEIGHT // 6)
 
-    mode = "RGBA" if transparent else "RGB"
-    clear = (0, 0, 0, 0) if transparent else (0, 0, 0)
-    bikini = Image.new(mode, size, clear)
-    clothes = Image.new(mode, size, clear)
+    if bikini_transparent is None:
+        bikini_transparent = transparent
+    bikini_mode = "RGBA" if bikini_transparent else "RGB"
+    clothes_mode = "RGBA" if transparent else "RGB"
+    bikini_clear = (0, 0, 0, 0) if bikini_transparent else (0, 0, 0)
+    clothes_clear = (0, 0, 0, 0) if transparent else (0, 0, 0)
+    bikini = Image.new(bikini_mode, size, bikini_clear)
+    clothes = Image.new(clothes_mode, size, clothes_clear)
     w, h = size
     # Girl silhouette on the bikini; garment-only patch on the top.
-    bikini.paste((230, 180, 160, 255)[: len(mode)], (w // 4, h // 8, 3 * w // 4, h))
-    clothes.paste((20, 30, 90, 255)[: len(mode)], (w // 4, h // 3, 3 * w // 4, 2 * h // 3))
+    bikini.paste((230, 180, 160, 255)[: len(bikini_mode)], (w // 4, h // 8, 3 * w // 4, h))
+    clothes.paste((20, 30, 90, 255)[: len(clothes_mode)], (w // 4, h // 3, 3 * w // 4, 2 * h // 3))
 
     entry = {"id": SLOT_ID, "background": None}
     for layer, image in (("bikini", bikini), ("clothes", clothes)):
@@ -91,6 +101,31 @@ def test_as_is_keeps_uploads_stored_at_cutout_paths(tmp_path):
     assert Image.open(slot_dir / "clothes_layer.png").tobytes() == garment_only
 
 
+async def _upload_layer(root, sets_dir, layer, image: Image.Image, name: str):
+    buf = BytesIO()
+    image.save(buf, format="PNG")
+    buf.seek(0)
+    upload = UploadFile(filename=name, file=buf)
+    return await upload_photo_scratch_layer(
+        root, sets_dir, SET_ID, SLOT_ID, layer, upload
+    )
+
+
+def test_layer_change_clears_as_is_match_meta(tmp_path):
+    root, sets_dir = _write_layers(tmp_path, transparent=True)
+    use_photo_scratch_slot_layers_as_is(root, sets_dir, SET_ID, SLOT_ID)
+    assert photo_scratch_slot_match_meta_path(sets_dir, SET_ID, SLOT_ID).is_file()
+
+    bikini = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+    bikini.paste((200, 100, 50, 255), (4, 4, 28, 28))
+
+    import asyncio
+
+    asyncio.run(_upload_layer(root, sets_dir, "bikini", bikini, "bikini_new.png"))
+
+    assert not photo_scratch_slot_match_meta_path(sets_dir, SET_ID, SLOT_ID).is_file()
+
+
 def test_delete_layer_removes_layer_layer_copy(tmp_path):
     root, sets_dir = _write_layers(tmp_path, transparent=True, name="{layer}")
     use_photo_scratch_slot_layers_as_is(root, sets_dir, SET_ID, SLOT_ID)
@@ -101,6 +136,25 @@ def test_delete_layer_removes_layer_layer_copy(tmp_path):
 
     assert not (slot_dir / "clothes_layer.png").exists()
     assert not (slot_dir / "clothes.png").exists()
+
+
+def test_as_is_bikini_alpha_only_writes_bikini_cutout(tmp_path):
+    root, sets_dir = _write_layers(
+        tmp_path, transparent=False, bikini_transparent=True
+    )
+
+    slot = use_photo_scratch_slot_layers_as_is(root, sets_dir, SET_ID, SLOT_ID)
+
+    assert slot.has_match
+    assert not slot.has_cutout
+    assert photo_scratch_slot_cutout_path(sets_dir, SET_ID, SLOT_ID, "bikini").is_file()
+    assert not photo_scratch_slot_cutout_path(
+        sets_dir, SET_ID, SLOT_ID, "clothes"
+    ).is_file()
+    meta = json.loads(
+        (sets_dir / SET_ID / SLOT_ID / "match_meta.json").read_text()
+    )
+    assert meta["source_alpha_layers"] == ["bikini"]
 
 
 def test_as_is_opaque_layers_still_need_cutout(tmp_path):

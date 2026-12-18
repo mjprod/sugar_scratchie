@@ -14,6 +14,6 @@ def test_cover_to_canvas_rgba_resize_avoids_black_fringe():
     out = cover_to_canvas(src, width=120, height=240, keep_alpha=True)
     cx = out.width // 2
     edge_y = out.height // 2
-  # Center of the bar should stay bright white after premultiplied resize.
+    # Center of the bar should stay bright white after premultiplied resize.
     assert out.getpixel((cx, edge_y))[:3] == (255, 255, 255)
     assert out.getpixel((cx, edge_y))[3] >= 200
