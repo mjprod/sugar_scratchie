@@ -86,6 +86,7 @@ from backend.cards import (
     strip_media_query,
     upload_photo_scratch_layer,
     use_photo_scratch_slot_layers_as_is,
+    validate_photo_scratch_match_options,
     write_photo_scratch_slot_symbols,
     zoom_photo_scratch_slot,
 )
