@@ -132,7 +132,7 @@ def test_delete_layer_removes_layer_layer_copy(tmp_path):
     slot_dir = sets_dir / SET_ID / SLOT_ID
     assert (slot_dir / "clothes_layer.png").is_file()
 
-    delete_photo_scratch_layer(sets_dir, SET_ID, SLOT_ID, "clothes")
+    delete_photo_scratch_layer(root, sets_dir, SET_ID, SLOT_ID, "clothes")
 
     assert not (slot_dir / "clothes_layer.png").exists()
     assert not (slot_dir / "clothes.png").exists()
