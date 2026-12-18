@@ -1767,8 +1767,7 @@ def use_photo_scratch_slot_layers_as_is(
         if bikini_alpha:
             cutout_writes.append(("bikini", bikini))
         if clothes_alpha:
-            base = bikini if bikini.mode == "RGBA" else bikini.convert("RGBA")
-            cutout_writes.append(("clothes", Image.alpha_composite(base, clothes)))
+            cutout_writes.append(("clothes", clothes))
 
     for layer, image in cutout_writes:
         out = photo_scratch_slot_cutout_path(sets_dir, set_id, slot_id, layer)
