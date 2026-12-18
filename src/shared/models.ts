@@ -715,6 +715,7 @@ export type PhotoScratchSlot = {
   match_blend?: string;
   match_pose_ok?: boolean;
   match_iou?: number | null;
+  match_method?: string | null;
   /** Adjust step confirmed (or cutout already exists). */
   has_adjust?: boolean;
   /** Last manual nudge from match_meta. */
@@ -1106,11 +1107,13 @@ export async function matchPhotoScratchSlot(
     tx?: number;
     ty?: number;
     confirmAdjust?: boolean;
+    asIs?: boolean;
   },
 ): Promise<{ id: string; status: string }> {
   const params = new URLSearchParams();
   if (theme.trim()) params.set("theme", theme.trim());
   if (options?.relock) params.set("relock", "true");
+  if (options?.asIs) params.set("as_is", "true");
   if (options?.scale != null) params.set("scale", String(options.scale));
   if (options?.tx != null) params.set("tx", String(options.tx));
   if (options?.ty != null) params.set("ty", String(options.ty));

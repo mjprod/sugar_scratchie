@@ -802,6 +802,28 @@ def _matte_person(
     return clean_rgb, alpha_f, source.size
 
 
+def _image_from_rgb_alpha(rgb: np.ndarray, alpha_f: np.ndarray) -> Image.Image:
+    alpha = (np.clip(alpha_f, 0.0, 1.0) * 255.0).astype(np.uint8)
+    return Image.fromarray(np.dstack([rgb, alpha]), mode="RGBA")
+
+
+def _write_preserved_cutout_png(
+    rgb: np.ndarray,
+    alpha_f: np.ndarray,
+    output_path: Path,
+) -> Path:
+    """Write approved-source RGBA without BiRefNet alpha hardening."""
+    from backend.services.photo_canvas import write_preserved_rgba_png
+
+    write_preserved_rgba_png(
+        _image_from_rgb_alpha(rgb, alpha_f),
+        output_path,
+        width=OUTPUT_WIDTH,
+        height=OUTPUT_HEIGHT,
+    )
+    return output_path
+
+
 def _write_cutout_png(
     rgb: np.ndarray,
     alpha_f: np.ndarray,
@@ -846,6 +868,110 @@ def _load_garment_alpha(
     return np.asarray(mask, dtype=np.float32) / 255.0
 
 
+def _rgba_plate_from_path(image_path: Path) -> tuple[np.ndarray, np.ndarray, tuple[int, int]]:
+    source = Image.open(image_path).convert("RGBA")
+    arr = np.asarray(source)
+    rgb = arr[..., :3].copy()
+    alpha_f = arr[..., 3].astype(np.float32) / 255.0
+    return rgb, alpha_f, source.size
+
+
+def _shared_clothes_alpha(
+    b_a: np.ndarray,
+    c_a: np.ndarray,
+    *,
+    garment_mask_path: Path | None,
+) -> np.ndarray:
+    g_a = _load_garment_alpha(garment_mask_path, b_a.shape)
+    if g_a is not None:
+        g_hard = g_a >= 0.35
+        g_hard = ndimage.binary_dilation(g_hard, iterations=2)
+        extend = g_hard & (c_a >= 0.35) & (b_a < 0.40)
+        clothes_a = b_a.copy()
+        clothes_a[extend] = np.maximum(clothes_a[extend], c_a[extend])
+        soft = (g_a > 0.05) & (c_a > 0.05)
+        clothes_a[soft] = np.maximum(
+            clothes_a[soft], c_a[soft] * np.clip(g_a[soft], 0.0, 1.0)
+        )
+        print(
+            f"Shared matte: garment extend={(extend.sum())} px "
+            f"(mask={garment_mask_path.name if garment_mask_path else 'none'})",
+            flush=True,
+        )
+        lock = g_a < 0.05
+        clothes_a[lock] = b_a[lock]
+    else:
+        extend = (c_a >= 0.50) & (b_a < 0.35)
+        extend = ndimage.binary_opening(extend, iterations=1)
+        clothes_a = b_a.copy()
+        clothes_a[extend] = np.maximum(clothes_a[extend], c_a[extend])
+        print(
+            f"Shared matte: no garment_mask — silhouette extend={extend.sum()} px",
+            flush=True,
+        )
+    return np.clip(clothes_a, 0.0, 1.0)
+
+
+def cutout_matched_pair_with_preserved_alpha(
+    bikini_path: Path,
+    clothes_path: Path,
+    bikini_out: Path,
+    clothes_out: Path,
+    *,
+    preserve_bikini: bool = False,
+    preserve_clothes: bool = False,
+    garment_mask_path: Path | None = None,
+) -> None:
+    """Like cutout_matched_pair, but reuse approved RGBA for selected layers."""
+    if preserve_bikini:
+        src = bikini_out if bikini_out.is_file() else bikini_path
+        b_rgb, b_a, b_size = _rgba_plate_from_path(src)
+    else:
+        b_rgb, b_a, b_size = _matte_person(bikini_path)
+
+    if preserve_clothes:
+        src = clothes_out if clothes_out.is_file() else clothes_path
+        c_rgb, c_a, c_size = _rgba_plate_from_path(src)
+    else:
+        c_rgb, c_a, c_size = _matte_person(clothes_path)
+
+    if b_a.shape != c_a.shape:
+        c_rgba = Image.fromarray(
+            np.dstack(
+                [c_rgb, (np.clip(c_a, 0.0, 1.0) * 255.0).astype(np.uint8)]
+            ),
+            mode="RGBA",
+        ).resize((b_a.shape[1], b_a.shape[0]), Image.Resampling.LANCZOS)
+        c_arr = np.asarray(c_rgba)
+        c_rgb = c_arr[..., :3].copy()
+        c_a = c_arr[..., 3].astype(np.float32) / 255.0
+
+    if preserve_clothes and not preserve_bikini:
+        composited = Image.alpha_composite(
+            _image_from_rgb_alpha(b_rgb, b_a), _image_from_rgb_alpha(c_rgb, c_a)
+        )
+        comp = np.asarray(composited)
+        c_rgb = comp[..., :3].copy()
+        c_a = comp[..., 3].astype(np.float32) / 255.0
+
+    if preserve_clothes and preserve_bikini:
+        clothes_a = c_a
+    else:
+        clothes_a = _shared_clothes_alpha(b_a, c_a, garment_mask_path=garment_mask_path)
+
+    if preserve_bikini:
+        _write_preserved_cutout_png(b_rgb, b_a, bikini_out)
+    else:
+        _write_cutout_png(b_rgb, b_a, bikini_out, src_size=b_size, label="bikini")
+    if preserve_clothes:
+        _write_preserved_cutout_png(c_rgb, clothes_a, clothes_out)
+    else:
+        _write_cutout_png(
+            c_rgb, clothes_a, clothes_out, src_size=c_size, label="clothes"
+        )
+    sync_pose_matched_cutout_holes(bikini_out, clothes_out)
+
+
 def cutout_matched_pair(
     bikini_path: Path,
     clothes_path: Path,
@@ -874,41 +1000,7 @@ def cutout_matched_pair(
         c_rgb = c_arr[..., :3].copy()
         c_a = c_arr[..., 3].astype(np.float32) / 255.0
 
-    g_a = _load_garment_alpha(garment_mask_path, b_a.shape)
-    if g_a is not None:
-        g_hard = g_a >= 0.35
-        g_hard = ndimage.binary_dilation(g_hard, iterations=2)
-        # Extend only where fabric sticks out past the bikini person.
-        extend = g_hard & (c_a >= 0.35) & (b_a < 0.40)
-        clothes_a = b_a.copy()
-        clothes_a[extend] = np.maximum(clothes_a[extend], c_a[extend])
-        # Soft garment rim: blend clothes matte into shared alpha on fabric.
-        soft = (g_a > 0.05) & (c_a > 0.05)
-        clothes_a[soft] = np.maximum(
-            clothes_a[soft], c_a[soft] * np.clip(g_a[soft], 0.0, 1.0)
-        )
-        print(
-            f"Shared matte: garment extend={(extend.sum())} px "
-            f"(mask={garment_mask_path.name})",
-            flush=True,
-        )
-    else:
-        # No garment mask — still lock hair/skin to bikini; grow only where the
-        # clothes matte is solid outside the bikini silhouette.
-        extend = (c_a >= 0.50) & (b_a < 0.35)
-        extend = ndimage.binary_opening(extend, iterations=1)
-        clothes_a = b_a.copy()
-        clothes_a[extend] = np.maximum(clothes_a[extend], c_a[extend])
-        print(
-            f"Shared matte: no garment_mask — silhouette extend={extend.sum()} px",
-            flush=True,
-        )
-
-    clothes_a = np.clip(clothes_a, 0.0, 1.0)
-    # Outside garment, force exact bikini alpha so edges never pop while scratching.
-    if g_a is not None:
-        lock = g_a < 0.05
-        clothes_a[lock] = b_a[lock]
+    clothes_a = _shared_clothes_alpha(b_a, c_a, garment_mask_path=garment_mask_path)
 
     _write_cutout_png(
         b_rgb, b_a, bikini_out, src_size=b_size, label="bikini"

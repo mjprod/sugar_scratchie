@@ -1,4 +1,4 @@
-import { ExternalLink, Gamepad2, Loader2, Play, Sparkles, Square } from "lucide-react";
+import { Check, ExternalLink, Gamepad2, Loader2, Play, Sparkles, Square } from "lucide-react";
 import {
   Badge,
   Button,
@@ -618,13 +618,23 @@ export function PictureFlowPage() {
     });
   }
 
-  async function handleMatch(slotId: string, relock = false) {
+  async function handleMatch(
+    slotId: string,
+    options: { relock?: boolean; asIs?: boolean } = {},
+  ) {
     if (!setId || busy) return;
     setMatchBusy(slotId);
     setError("");
     try {
-      const job = await matchPhotoScratchSlot(setId, slotId, "", { relock });
-      await pollJob(job.id, relock ? "AI re-dress top" : "Register layers");
+      const job = await matchPhotoScratchSlot(setId, slotId, "", options);
+      await pollJob(
+        job.id,
+        options.asIs
+          ? "Use layers as is"
+          : options.relock
+            ? "AI re-dress top"
+            : "Register layers",
+      );
       clearManualStep(slotId);
       await refresh();
     } catch (caught) {
@@ -843,10 +853,11 @@ export function PictureFlowPage() {
           entry = next;
         };
 
-        // Always press Register / Re-register layers (same as the red Match button).
+        // Press Register / Re-register layers (same as the red Match button),
+        // unless the operator chose to use the approved layers as is.
         throwIfStopped();
-        setRunning("match", "Re-registering bikini + top layers…");
-        {
+        if (entry.match_method !== "as-is") {
+          setRunning("match", "Re-registering bikini + top layers…");
           const job = await matchPhotoScratchSlot(setId, entry.id);
           await waitJob(job.id, "Register layers");
           await reloadSlot();
@@ -1364,7 +1375,19 @@ export function PictureFlowPage() {
                         />
                       ) : null}
                     </Flex>
-                    {slot.has_match && slot.match_pose_ok === false ? (
+                    {slot.has_match && slot.match_method === "as-is" ? (
+                      <Callout.Root color="green">
+                        <Callout.Text>
+                          Using approved layers untouched — no alignment or re-dress.
+                          {slot.has_cutout
+                            ? " Cutout is done from the transparent PNGs; proceed to Zooming."
+                            : " Sources aren't transparent, so run Cutout next."}
+                        </Callout.Text>
+                      </Callout.Root>
+                    ) : null}
+                    {slot.has_match &&
+                    slot.match_method !== "as-is" &&
+                    slot.match_pose_ok === false ? (
                       <Callout.Root color="orange">
                         <Callout.Text>
                           Arms/stance look different between bikini and top. Re-generate the
@@ -1374,7 +1397,9 @@ export function PictureFlowPage() {
                         </Callout.Text>
                       </Callout.Root>
                     ) : null}
-                    {slot.has_match && slot.match_pose_ok ? (
+                    {slot.has_match &&
+                    slot.match_method !== "as-is" &&
+                    slot.match_pose_ok ? (
                       <Callout.Root color="green">
                         <Callout.Text>
                           Judge <strong>Top (matched)</strong> only — that is the game
@@ -1393,7 +1418,7 @@ export function PictureFlowPage() {
                         </Callout.Text>
                       </Callout.Root>
                     ) : null}
-                    {slot.has_match ? (
+                    {slot.has_match && slot.match_method !== "as-is" ? (
                       <Callout.Root color="blue">
                         <Callout.Text>
                           Next: <strong>Cutout</strong> when the matched top looks
@@ -1703,9 +1728,27 @@ export function PictureFlowPage() {
                     <Flex direction="column" gap="3" style={{ width: "100%" }}>
                       <Flex direction="column" gap="1" style={{ maxWidth: 420 }}>
                         <Button
+                          color="green"
+                          disabled={busy || !slot.bikini || !slot.clothes}
+                          onClick={() => void handleMatch(slot.id, { asIs: true })}
+                        >
+                          {matchBusy === slot.id ? (
+                            <Loader2 {...iconProps} className="spin" />
+                          ) : (
+                            <Check {...iconProps} />
+                          )}
+                          Use layers as is
+                        </Button>
+                        <Text color="gray" size="1">
+                          Dress Flow layers already line up — use them untouched
+                          (skips Cutout when both are transparent PNGs).
+                        </Text>
+                      </Flex>
+                      <Flex direction="column" gap="1" style={{ maxWidth: 420 }}>
+                        <Button
                           color="red"
                           disabled={busy || !slot.bikini || !slot.clothes}
-                          onClick={() => void handleMatch(slot.id, false)}
+                          onClick={() => void handleMatch(slot.id)}
                         >
                           {matchBusy === slot.id ? (
                             <Loader2 {...iconProps} className="spin" />
@@ -1724,7 +1767,7 @@ export function PictureFlowPage() {
                         <Button
                           variant="soft"
                           disabled={busy || !slot.bikini || !slot.clothes}
-                          onClick={() => void handleMatch(slot.id, true)}
+                          onClick={() => void handleMatch(slot.id, { relock: true })}
                         >
                           AI re-dress
                         </Button>
