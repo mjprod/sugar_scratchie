@@ -12,6 +12,11 @@ from PIL import Image
 CANVAS_WIDTH = 390
 CANVAS_HEIGHT = 672
 
+# Match / cutout plates are rendered at this multiple of the game canvas.
+MATCH_SCALE = 3
+MATCH_WIDTH = CANVAS_WIDTH * MATCH_SCALE
+MATCH_HEIGHT = CANVAS_HEIGHT * MATCH_SCALE
+
 
 def cover_to_canvas(
     image: Image.Image,
