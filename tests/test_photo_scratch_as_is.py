@@ -1,20 +1,19 @@
 import json
 
-import numpy as np
-from PIL import Image
+from PIL import Image, ImageChops
 
 from backend.cards import (
     photo_scratch_slot_cutout_path,
     photo_scratch_slot_cutout_src_path,
     use_photo_scratch_slot_layers_as_is,
 )
-from backend.services.photo_match import MATCH_HEIGHT, MATCH_WIDTH
+from backend.services.photo_canvas import MATCH_HEIGHT, MATCH_WIDTH
 
 SET_ID = "as_is_set"
 SLOT_ID = "slot_01"
 
 
-def _write_layers(tmp_path, *, transparent: bool):
+def _write_layers(tmp_path, *, transparent: bool, name: str = "{layer}_src_layer"):
     root = tmp_path
     sets_dir = root / "public" / "photo-scratch"
     slot_dir = sets_dir / SET_ID / SLOT_ID
@@ -29,19 +28,20 @@ def _write_layers(tmp_path, *, transparent: bool):
     # Girl silhouette on the bikini; garment-only patch on the top.
     bikini.paste((230, 180, 160, 255)[: len(mode)], (w // 4, h // 8, 3 * w // 4, h))
     clothes.paste((20, 30, 90, 255)[: len(mode)], (w // 4, h // 3, 3 * w // 4, 2 * h // 3))
-    bikini.save(slot_dir / "bikini_src_layer.png")
-    clothes.save(slot_dir / "clothes_src_layer.png")
 
-    index = [
-        {
-            "id": SLOT_ID,
-            "background": None,
-            "bikini": f"/photo-scratch/{SET_ID}/{SLOT_ID}/bikini_src_layer.png",
-            "clothes": f"/photo-scratch/{SET_ID}/{SLOT_ID}/clothes_src_layer.png",
-        }
-    ]
-    (sets_dir / SET_ID / "index.json").write_text(json.dumps(index))
+    entry = {"id": SLOT_ID, "background": None}
+    for layer, image in (("bikini", bikini), ("clothes", clothes)):
+        filename = f"{name.format(layer=layer)}.png"
+        image.save(slot_dir / filename)
+        entry[layer] = f"/photo-scratch/{SET_ID}/{SLOT_ID}/{filename}"
+    (sets_dir / SET_ID / "index.json").write_text(json.dumps([entry]))
     return root, sets_dir
+
+
+def _alpha_never_below(top: Image.Image, base: Image.Image) -> bool:
+    # Pixels where base alpha exceeds top alpha survive the subtraction.
+    deficit = ImageChops.subtract(base.getchannel("A"), top.getchannel("A"))
+    return deficit.getextrema()[1] == 0
 
 
 def test_as_is_transparent_layers_skip_cutout(tmp_path):
@@ -58,37 +58,27 @@ def test_as_is_transparent_layers_skip_cutout(tmp_path):
     for layer in ("bikini", "clothes"):
         assert photo_scratch_slot_cutout_src_path(sets_dir, SET_ID, SLOT_ID, layer).is_file()
 
-    bikini = np.asarray(
-        Image.open(photo_scratch_slot_cutout_path(sets_dir, SET_ID, SLOT_ID, "bikini"))
-    )
-    clothes = np.asarray(
-        Image.open(photo_scratch_slot_cutout_path(sets_dir, SET_ID, SLOT_ID, "clothes"))
-    )
-    assert bikini.shape == (MATCH_HEIGHT, MATCH_WIDTH, 4)
-    assert clothes.shape == bikini.shape
+    bikini = Image.open(photo_scratch_slot_cutout_path(sets_dir, SET_ID, SLOT_ID, "bikini"))
+    clothes = Image.open(photo_scratch_slot_cutout_path(sets_dir, SET_ID, SLOT_ID, "clothes"))
+    assert bikini.mode == clothes.mode == "RGBA"
+    assert bikini.size == clothes.size == (MATCH_WIDTH, MATCH_HEIGHT)
     # Top covers at least the full bikini silhouette.
-    assert (clothes[..., 3] >= bikini[..., 3]).all()
+    assert _alpha_never_below(clothes, bikini)
 
-    cy, cx = MATCH_HEIGHT // 2, MATCH_WIDTH // 2
+    cx, cy = MATCH_WIDTH // 2, MATCH_HEIGHT // 2
     # Garment pixels come from the top, untouched.
-    assert tuple(clothes[cy, cx, :3]) == (20, 30, 90)
+    assert clothes.getpixel((cx, cy))[:3] == (20, 30, 90)
     # Skin outside the garment is byte-identical to the bikini.
-    leg_y = MATCH_HEIGHT - 10
-    assert tuple(clothes[leg_y, cx]) == tuple(bikini[leg_y, cx])
-    assert tuple(bikini[cy, cx, :3]) == (230, 180, 160)
+    leg = (cx, MATCH_HEIGHT - 10)
+    assert clothes.getpixel(leg) == bikini.getpixel(leg)
+    assert bikini.getpixel((cx, cy))[:3] == (230, 180, 160)
 
 
 def test_as_is_keeps_uploads_stored_at_cutout_paths(tmp_path):
-    root, sets_dir = _write_layers(tmp_path, transparent=True)
-    slot_dir = sets_dir / SET_ID / SLOT_ID
     # Uploads are saved as slot_XX/{layer}.png — the same file Cutout writes.
-    for layer in ("bikini", "clothes"):
-        (slot_dir / f"{layer}_src_layer.png").rename(slot_dir / f"{layer}.png")
-    index = json.loads((sets_dir / SET_ID / "index.json").read_text())
-    index[0]["bikini"] = f"/photo-scratch/{SET_ID}/{SLOT_ID}/bikini.png"
-    index[0]["clothes"] = f"/photo-scratch/{SET_ID}/{SLOT_ID}/clothes.png"
-    (sets_dir / SET_ID / "index.json").write_text(json.dumps(index))
-    garment_only = np.asarray(Image.open(slot_dir / "clothes.png"))
+    root, sets_dir = _write_layers(tmp_path, transparent=True, name="{layer}")
+    slot_dir = sets_dir / SET_ID / SLOT_ID
+    garment_only = Image.open(slot_dir / "clothes.png").tobytes()
 
     first = use_photo_scratch_slot_layers_as_is(root, sets_dir, SET_ID, SLOT_ID)
     second = use_photo_scratch_slot_layers_as_is(root, sets_dir, SET_ID, SLOT_ID)
@@ -97,7 +87,7 @@ def test_as_is_keeps_uploads_stored_at_cutout_paths(tmp_path):
         assert slot.has_cutout
         assert "/clothes_layer.png" in (slot.clothes or "")
         assert "/bikini_layer.png" in (slot.bikini or "")
-    assert np.array_equal(np.asarray(Image.open(slot_dir / "clothes_layer.png")), garment_only)
+    assert Image.open(slot_dir / "clothes_layer.png").tobytes() == garment_only
 
 
 def test_as_is_opaque_layers_still_need_cutout(tmp_path):

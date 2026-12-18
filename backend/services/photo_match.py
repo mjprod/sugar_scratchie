@@ -19,6 +19,8 @@ from PIL import Image
 from scipy import ndimage
 
 from backend.services.photo_canvas import (
+    CANVAS_HEIGHT,
+    CANVAS_WIDTH,
     MATCH_HEIGHT,
     MATCH_SCALE,
     MATCH_WIDTH,

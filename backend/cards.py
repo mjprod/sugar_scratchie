@@ -1563,8 +1563,7 @@ def use_photo_scratch_slot_layers_as_is(
     """
     from PIL import Image
 
-    from backend.services.photo_canvas import cover_to_canvas
-    from backend.services.photo_match import MATCH_HEIGHT, MATCH_WIDTH
+    from backend.services.photo_canvas import MATCH_HEIGHT, MATCH_WIDTH, cover_to_canvas
 
     slots = list_photo_scratch_slots(sets_dir, set_id, theme)
     slot = _get_slot(slots, slot_id)
