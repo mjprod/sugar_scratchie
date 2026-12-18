@@ -960,10 +960,16 @@ def cutout_matched_pair_with_preserved_alpha(
     else:
         clothes_a = _shared_clothes_alpha(b_a, c_a, garment_mask_path=garment_mask_path)
 
-    _write_cutout_png(b_rgb, b_a, bikini_out, src_size=b_size, label="bikini")
-    _write_cutout_png(
-        c_rgb, clothes_a, clothes_out, src_size=c_size, label="clothes"
-    )
+    if preserve_bikini:
+        _write_preserved_cutout_png(b_rgb, b_a, bikini_out)
+    else:
+        _write_cutout_png(b_rgb, b_a, bikini_out, src_size=b_size, label="bikini")
+    if preserve_clothes:
+        _write_preserved_cutout_png(c_rgb, clothes_a, clothes_out)
+    else:
+        _write_cutout_png(
+            c_rgb, clothes_a, clothes_out, src_size=c_size, label="clothes"
+        )
     sync_pose_matched_cutout_holes(bikini_out, clothes_out)
 
 
