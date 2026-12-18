@@ -47,7 +47,7 @@ async def _upload(root, sets_dir, layer: str, image: Image.Image):
 def test_upload_invalidates_match_but_keeps_other_layer_png(tmp_path):
     root, sets_dir, bikini_img, _ = _slot_with_png_layers(tmp_path)
     slot_dir = sets_dir / SET_ID / SLOT_ID
-    use_photo_scratch_slot_layers_as_is(root, sets_dir, SET_ID, SLOT_ID)
+    (slot_dir / "match_meta.json").write_text('{"method": "as-is"}')
     bikini_before = (slot_dir / "bikini.png").read_bytes()
 
     new_top = Image.new("RGBA", (48, 48), (0, 0, 0, 0))
