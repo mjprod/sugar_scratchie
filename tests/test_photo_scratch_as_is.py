@@ -157,6 +157,21 @@ def test_as_is_bikini_alpha_only_writes_bikini_cutout(tmp_path):
     assert meta["source_alpha_layers"] == ["bikini"]
 
 
+def test_as_is_clothes_alpha_composites_over_opaque_bikini(tmp_path):
+    root, sets_dir = _write_layers(
+        tmp_path, transparent=True, bikini_transparent=False
+    )
+
+    use_photo_scratch_slot_layers_as_is(root, sets_dir, SET_ID, SLOT_ID)
+
+    clothes = Image.open(
+        photo_scratch_slot_cutout_path(sets_dir, SET_ID, SLOT_ID, "clothes")
+    )
+    leg = (MATCH_WIDTH // 2, MATCH_HEIGHT - 10)
+    assert clothes.getpixel(leg)[:3] == (230, 180, 160)
+    assert clothes.getpixel((MATCH_WIDTH // 2, MATCH_HEIGHT // 2))[:3] == (20, 30, 90)
+
+
 def test_as_is_opaque_layers_still_need_cutout(tmp_path):
     root, sets_dir = _write_layers(tmp_path, transparent=False)
 

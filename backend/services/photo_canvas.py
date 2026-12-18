@@ -7,6 +7,8 @@ mesh, Symbols, and the game all see the same pixels.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PIL import Image
 
 CANVAS_WIDTH = 390
@@ -45,3 +47,18 @@ def cover_to_canvas(
     left = max(0, (new_w - width) // 2)
     top = max(0, (new_h - height) // 2)
     return resized.crop((left, top, left + width, top + height))
+
+
+def write_preserved_rgba_png(
+    image: Image.Image,
+    output_path: Path,
+    *,
+    width: int = MATCH_WIDTH,
+    height: int = MATCH_HEIGHT,
+) -> None:
+    """Save RGBA without BiRefNet-style alpha hardening."""
+    rgba = image.convert("RGBA")
+    if rgba.size != (width, height):
+        rgba = cover_to_canvas(rgba, width=width, height=height, keep_alpha=True)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    rgba.save(output_path, format="PNG", optimize=True)

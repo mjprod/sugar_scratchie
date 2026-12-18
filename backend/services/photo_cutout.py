@@ -813,15 +813,14 @@ def _write_preserved_cutout_png(
     output_path: Path,
 ) -> Path:
     """Write approved-source RGBA without BiRefNet alpha hardening."""
-    from backend.services.photo_canvas import cover_to_canvas
+    from backend.services.photo_canvas import write_preserved_rgba_png
 
-    rgba = _image_from_rgb_alpha(rgb, alpha_f)
-    if rgba.size != (OUTPUT_WIDTH, OUTPUT_HEIGHT):
-        rgba = cover_to_canvas(
-            rgba, width=OUTPUT_WIDTH, height=OUTPUT_HEIGHT, keep_alpha=True
-        )
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    rgba.save(output_path, format="PNG", optimize=True)
+    write_preserved_rgba_png(
+        _image_from_rgb_alpha(rgb, alpha_f),
+        output_path,
+        width=OUTPUT_WIDTH,
+        height=OUTPUT_HEIGHT,
+    )
     return output_path
 
 
