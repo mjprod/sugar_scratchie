@@ -1685,9 +1685,13 @@ def use_photo_scratch_slot_layers_as_is(
             src, width=MATCH_WIDTH, height=MATCH_HEIGHT, keep_alpha=True
         )
     both_transparent = bikini_alpha and clothes_alpha
+    only_clothes_transparent = clothes_alpha and not bikini_alpha
     clothes_for_plates = clothes
     if both_transparent:
         clothes_for_plates = Image.alpha_composite(bikini, clothes)
+    elif only_clothes_transparent:
+        bikini_rgba = bikini if bikini.mode == "RGBA" else bikini.convert("RGBA")
+        clothes_for_plates = Image.alpha_composite(bikini_rgba, clothes)
     source_alpha_layers: list[str] = []
     if bikini_alpha:
         source_alpha_layers.append("bikini")
@@ -1763,8 +1767,7 @@ def use_photo_scratch_slot_layers_as_is(
         if bikini_alpha:
             cutout_writes.append(("bikini", bikini))
         if clothes_alpha:
-            base = bikini if bikini.mode == "RGBA" else bikini.convert("RGBA")
-            cutout_writes.append(("clothes", Image.alpha_composite(base, clothes)))
+            cutout_writes.append(("clothes", clothes))
 
     for layer, image in cutout_writes:
         out = photo_scratch_slot_cutout_path(sets_dir, set_id, slot_id, layer)
