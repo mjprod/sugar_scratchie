@@ -16,7 +16,7 @@ def client(db_session: Session, tmp_path, monkeypatch) -> Generator[TestClient, 
     root = tmp_path.resolve()
     monkeypatch.setattr(app_module, "ROOT", root)
     monkeypatch.setattr(app_module, "PHOTO_SETS_DIR", root / "public" / "photo-scratch")
-    ensure_photo_set(db_session, root, "demo_set", title="Demo")
+    ensure_photo_set(db_session, root, "demo_set", label="Demo", model_id=None, theme_id=None)
 
     def _session() -> Generator[Session, None, None]:
         yield db_session

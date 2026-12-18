@@ -1206,6 +1206,8 @@ async def upload_photo_scratch_layer(
         target, _photo_scratch_public_rel(sets_dir, set_id, slot_id, f"{layer}{ext}")
     )
     setattr(slot, layer, src)
+    if layer in ("bikini", "clothes"):
+        _invalidate_photo_scratch_match_pipeline(sets_dir, set_id, slot_id)
     _save_photo_scratch_slots(sets_dir, set_id, slots)
     return slot
 
@@ -1223,6 +1225,8 @@ def delete_photo_scratch_layer(
     layer_dir = _photo_scratch_dir(sets_dir, set_id) / slot_id
     _remove_photo_scratch_layer_files(layer_dir, layer)
     setattr(slot, layer, None)
+    if layer in ("bikini", "clothes"):
+        _invalidate_photo_scratch_match_pipeline(sets_dir, set_id, slot_id)
     _save_photo_scratch_slots(sets_dir, set_id, slots)
     return slot
 
@@ -1329,6 +1333,8 @@ def approve_photo_scratch_layer(
     setattr(slot, approved_field, picked)
     setattr(slot, pending_field, None)
     setattr(slot, choice_field, [])
+    if layer_type in ("bikini", "clothes"):
+        _invalidate_photo_scratch_match_pipeline(sets_dir, set_id, slot_id)
     _save_photo_scratch_slots(sets_dir, set_id, slots)
     return slot
 
