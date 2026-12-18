@@ -421,6 +421,8 @@ class PhotoScratchSlot(BaseModel):
     match_blend: str | None = None
     match_pose_ok: bool = False
     match_iou: float | None = None
+    # How Match produced the plates ("as-is" = approved layers used untouched).
+    match_method: str | None = None
     # Picture Flow Adjust step confirmed (or cutout already exists — legacy).
     has_adjust: bool = False
     # Last manual nudge applied during match (from match_meta.json).
@@ -1056,6 +1058,7 @@ def list_photo_scratch_slots(
                     if isinstance(match_meta.get("iou"), (int, float))
                     else None
                 ),
+                match_method=_optional_str(match_meta.get("method")),
                 has_adjust=has_cutout or bool(match_meta.get("adjust_ok")),
                 match_nudge_scale=(
                     float(match_meta["nudge_scale"])
@@ -1111,6 +1114,7 @@ def _save_photo_scratch_slots(
         "match_blend",
         "match_pose_ok",
         "match_iou",
+        "match_method",
         "has_adjust",
         "match_nudge_scale",
         "match_nudge_tx",
@@ -1534,6 +1538,116 @@ def match_photo_scratch_slot(
     )
     _clear_zoom_artifacts(sets_dir, set_id, slot_id)
 
+    return next(
+        s for s in list_photo_scratch_slots(sets_dir, set_id, theme) if s.id == slot_id
+    )
+
+
+def _has_real_alpha(image) -> bool:
+    if image.mode not in ("RGBA", "LA", "PA") and "transparency" not in image.info:
+        return False
+    extrema = image.convert("RGBA").getchannel("A").getextrema()
+    return extrema is not None and extrema[0] < 250
+
+
+def use_photo_scratch_slot_layers_as_is(
+    root: Path, sets_dir: Path, set_id: str, slot_id: str, theme: str = ""
+) -> PhotoScratchSlot:
+    """Use the approved bikini + top untouched (no registration, no re-matting).
+
+    Both layers are only cover-cropped to the match canvas. When both already
+    carry transparency (Dress Flow PNGs) the cutouts are written directly and
+    Cutout is skipped; the top is composited over the bikini so a garment-only
+    top still covers the full bikini silhouette. Opaque sources get matched
+    plates only and still go through Cutout.
+    """
+    from PIL import Image
+
+    from backend.services.photo_canvas import cover_to_canvas
+    from backend.services.photo_match import MATCH_HEIGHT, MATCH_WIDTH
+
+    slots = list_photo_scratch_slots(sets_dir, set_id, theme)
+    slot = _get_slot(slots, slot_id)
+    if slot is None:
+        raise HTTPException(status_code=404, detail=f"Slot not found: {slot_id}")
+    if not (slot.bikini and slot.clothes):
+        raise HTTPException(
+            status_code=400,
+            detail="Approve bikini and top first — match needs both girl layers",
+        )
+    bikini_path = _resolve_public_media(root, slot.bikini)
+    clothes_path = _resolve_public_media(root, slot.clothes)
+    if not bikini_path.is_file():
+        raise HTTPException(status_code=404, detail=f"Bikini image not found: {slot.bikini}")
+    if not clothes_path.is_file():
+        raise HTTPException(status_code=404, detail=f"Top image not found: {slot.clothes}")
+
+    with Image.open(bikini_path) as src:
+        bikini_alpha = _has_real_alpha(src)
+        bikini = cover_to_canvas(
+            src, width=MATCH_WIDTH, height=MATCH_HEIGHT, keep_alpha=True
+        )
+    with Image.open(clothes_path) as src:
+        clothes_alpha = _has_real_alpha(src)
+        clothes = cover_to_canvas(
+            src, width=MATCH_WIDTH, height=MATCH_HEIGHT, keep_alpha=True
+        )
+    transparent = bikini_alpha and clothes_alpha
+    if transparent:
+        clothes = Image.alpha_composite(bikini, clothes)
+
+    slot_dir = _photo_scratch_dir(sets_dir, set_id) / slot_id
+    slot_dir.mkdir(parents=True, exist_ok=True)
+
+    def _flatten(image):
+        plate = Image.new("RGB", image.size, (0, 0, 0))
+        plate.paste(image, mask=image.getchannel("A"))
+        return plate
+
+    _flatten(clothes).save(
+        photo_scratch_slot_matched_clothes_path(sets_dir, set_id, slot_id),
+        format="JPEG",
+        quality=95,
+        optimize=True,
+    )
+    _flatten(bikini).save(
+        photo_scratch_slot_matched_bikini_path(sets_dir, set_id, slot_id),
+        format="JPEG",
+        quality=95,
+        optimize=True,
+    )
+    for stale in (
+        photo_scratch_slot_match_overlay_path(sets_dir, set_id, slot_id),
+        photo_scratch_slot_match_blend_path(sets_dir, set_id, slot_id),
+        photo_scratch_slot_garment_mask_path(sets_dir, set_id, slot_id),
+        photo_scratch_slot_cutout_path(sets_dir, set_id, slot_id, "bikini"),
+        photo_scratch_slot_cutout_path(sets_dir, set_id, slot_id, "clothes"),
+        photo_scratch_slot_mesh_path(sets_dir, set_id, slot_id),
+    ):
+        stale.unlink(missing_ok=True)
+    _clear_zoom_artifacts(sets_dir, set_id, slot_id)
+
+    if transparent:
+        for layer, image in (("bikini", bikini), ("clothes", clothes)):
+            out = photo_scratch_slot_cutout_path(sets_dir, set_id, slot_id, layer)
+            image.save(out, format="PNG", optimize=True)
+            image.save(
+                photo_scratch_slot_cutout_src_path(sets_dir, set_id, slot_id, layer),
+                format="PNG",
+                optimize=True,
+            )
+
+    _write_match_meta(
+        sets_dir,
+        set_id,
+        slot_id,
+        {
+            "method": "as-is",
+            "pose_ok": True,
+            "adjust_ok": True,
+            "cutout_from_source": transparent,
+        },
+    )
     return next(
         s for s in list_photo_scratch_slots(sets_dir, set_id, theme) if s.id == slot_id
     )

@@ -18,9 +18,10 @@ def cover_to_canvas(
     *,
     width: int = CANVAS_WIDTH,
     height: int = CANVAS_HEIGHT,
+    keep_alpha: bool = False,
 ) -> Image.Image:
     """Resize with aspect preserved, center-crop to canvas (no stretch)."""
-    rgb = image.convert("RGB")
+    rgb = image.convert("RGBA" if keep_alpha else "RGB")
     src_w, src_h = rgb.size
     if src_w <= 0 or src_h <= 0:
         raise ValueError("Image has empty dimensions")

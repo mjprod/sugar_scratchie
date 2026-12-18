@@ -85,6 +85,7 @@ from backend.cards import (
     set_photo_scratch_slot_prompt,
     strip_media_query,
     upload_photo_scratch_layer,
+    use_photo_scratch_slot_layers_as_is,
     write_photo_scratch_slot_symbols,
     zoom_photo_scratch_slot,
 )
@@ -1224,8 +1225,12 @@ def create_photo_scratch_slot_match(
     tx: float = 0.0,
     ty: float = 0.0,
     confirm_adjust: bool = False,
+    as_is: bool = False,
 ) -> dict:
-    """Register bikini + top on the game canvas (optional AI re-dress / manual nudge)."""
+    """Register bikini + top on the game canvas (optional AI re-dress / manual nudge).
+
+    ``as_is=true`` uses the approved layers untouched (Dress Flow PNGs).
+    """
     if not re.fullmatch(r"[a-z0-9_]+", set_id):
         raise HTTPException(status_code=400, detail="Invalid photo set id")
     if not re.fullmatch(r"slot_\d{2}", slot_id):
@@ -1236,6 +1241,11 @@ def create_photo_scratch_slot_match(
         raise HTTPException(status_code=400, detail="tx/ty must be within ±500 px")
 
     def _run_match() -> None:
+        if as_is:
+            use_photo_scratch_slot_layers_as_is(
+                ROOT, PHOTO_SETS_DIR, set_id, slot_id, theme
+            )
+            return
         match_photo_scratch_slot(
             ROOT,
             PHOTO_SETS_DIR,
@@ -1251,7 +1261,12 @@ def create_photo_scratch_slot_match(
 
     job = enqueue(
         "photo-scratch-match",
-        ["photo-scratch-match", set_id, slot_id, "relock" if relock else "pass"],
+        [
+            "photo-scratch-match",
+            set_id,
+            slot_id,
+            "as-is" if as_is else "relock" if relock else "pass",
+        ],
         _run_match,
     )
     return job.public()
