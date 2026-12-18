@@ -1599,6 +1599,32 @@ def use_photo_scratch_slot_layers_as_is(
     slot_dir = _photo_scratch_dir(sets_dir, set_id) / slot_id
     slot_dir.mkdir(parents=True, exist_ok=True)
 
+    # Uploaded PNG layers live at slot_XX/{layer}.png — the cutout path. Move
+    # them aside so writing cutouts never destroys the approved originals.
+    import shutil
+
+    moved = False
+    for layer, source in (("bikini", bikini_path), ("clothes", clothes_path)):
+        occupied = {
+            photo_scratch_slot_cutout_path(sets_dir, set_id, slot_id, layer).resolve(),
+            photo_scratch_slot_cutout_src_path(sets_dir, set_id, slot_id, layer).resolve(),
+        }
+        if source.resolve() not in occupied:
+            continue
+        kept = slot_dir / f"{layer}_layer{source.suffix.lower()}"
+        shutil.copy2(source, kept)
+        setattr(
+            slot,
+            layer,
+            versioned_public_url(
+                kept,
+                _photo_scratch_public_rel(sets_dir, set_id, slot_id, kept.name),
+            ),
+        )
+        moved = True
+    if moved:
+        _save_photo_scratch_slots(sets_dir, set_id, slots)
+
     def _flatten(image):
         plate = Image.new("RGB", image.size, (0, 0, 0))
         plate.paste(image, mask=image.getchannel("A"))

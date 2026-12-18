@@ -78,6 +78,28 @@ def test_as_is_transparent_layers_skip_cutout(tmp_path):
     assert tuple(bikini[cy, cx, :3]) == (230, 180, 160)
 
 
+def test_as_is_keeps_uploads_stored_at_cutout_paths(tmp_path):
+    root, sets_dir = _write_layers(tmp_path, transparent=True)
+    slot_dir = sets_dir / SET_ID / SLOT_ID
+    # Uploads are saved as slot_XX/{layer}.png — the same file Cutout writes.
+    for layer in ("bikini", "clothes"):
+        (slot_dir / f"{layer}_src_layer.png").rename(slot_dir / f"{layer}.png")
+    index = json.loads((sets_dir / SET_ID / "index.json").read_text())
+    index[0]["bikini"] = f"/photo-scratch/{SET_ID}/{SLOT_ID}/bikini.png"
+    index[0]["clothes"] = f"/photo-scratch/{SET_ID}/{SLOT_ID}/clothes.png"
+    (sets_dir / SET_ID / "index.json").write_text(json.dumps(index))
+    garment_only = np.asarray(Image.open(slot_dir / "clothes.png"))
+
+    first = use_photo_scratch_slot_layers_as_is(root, sets_dir, SET_ID, SLOT_ID)
+    second = use_photo_scratch_slot_layers_as_is(root, sets_dir, SET_ID, SLOT_ID)
+
+    for slot in (first, second):
+        assert slot.has_cutout
+        assert "/clothes_layer.png" in (slot.clothes or "")
+        assert "/bikini_layer.png" in (slot.bikini or "")
+    assert np.array_equal(np.asarray(Image.open(slot_dir / "clothes_layer.png")), garment_only)
+
+
 def test_as_is_opaque_layers_still_need_cutout(tmp_path):
     root, sets_dir = _write_layers(tmp_path, transparent=False)
 
