@@ -1,8 +1,70 @@
 import { Play, Square } from "lucide-react";
 import { Badge, Box, Button, Flex, Grid, Heading, Separator, Text } from "@radix-ui/themes";
-import { useEffect, useRef, useState } from "react";
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from "react";
 import { api } from "../shared/api";
 import { Field, iconProps, previewSource } from "./ui";
+
+const BRUSH_RADIUS_MIN = 8;
+const BRUSH_RADIUS_MAX = 80;
+const BRUSH_RADIUS_KEY_STEP = 2;
+const MASK_ZOOM_MIN = 1;
+const MASK_ZOOM_MAX = 4;
+const MASK_ZOOM_STEP = 0.5;
+/** Pixel delta that matches one button or keyboard zoom step. */
+const MASK_ZOOM_WHEEL_PIXELS = 100;
+/** Firefox reports wheel notches in lines; one notch is about this many pixels. */
+const MASK_WHEEL_LINE_PIXELS = 40;
+
+function clampZoom(value: number) {
+  const stepped = Math.round(value * 100) / 100;
+  return Math.min(MASK_ZOOM_MAX, Math.max(MASK_ZOOM_MIN, stepped));
+}
+
+function wheelDeltaPixels(delta: number, deltaMode: number, pagePixels: number) {
+  if (deltaMode === WheelEvent.DOM_DELTA_LINE) return delta * MASK_WHEEL_LINE_PIXELS;
+  if (deltaMode === WheelEvent.DOM_DELTA_PAGE) return delta * (pagePixels || 800);
+  return delta;
+}
+
+function wheelEventPixels(event: WheelEvent, pagePixels: number) {
+  return wheelDeltaPixels(event.deltaY, event.deltaMode, pagePixels);
+}
+
+function wheelPanPixels(event: WheelEvent, stage: HTMLElement) {
+  let deltaX = event.deltaX;
+  let deltaY = event.deltaY;
+  // Some browsers leave Shift+wheel on deltaY and scroll horizontally themselves.
+  if (event.shiftKey && deltaX === 0) {
+    deltaX = deltaY;
+    deltaY = 0;
+  }
+  return {
+    x: wheelDeltaPixels(deltaX, event.deltaMode, stage.clientWidth),
+    y: wheelDeltaPixels(deltaY, event.deltaMode, stage.clientHeight),
+  };
+}
+
+function wheelZoomDelta(event: WheelEvent, pagePixels: number) {
+  return -(wheelEventPixels(event, pagePixels) / MASK_ZOOM_WHEEL_PIXELS) * MASK_ZOOM_STEP;
+}
+
+function isTypingTarget(target: EventTarget | null) {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  if (tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (tag === "INPUT") {
+    const type = (target as HTMLInputElement).type;
+    return type !== "range" && type !== "button" && type !== "checkbox" && type !== "radio";
+  }
+  return false;
+}
 
 type TrackedMeshFrame = {
   t: number;
@@ -42,6 +104,11 @@ function frameForTime(frames: TrackedMeshFrame[], time: number) {
   return Math.abs(previous.t - target) < Math.abs(current.t - target) ? previous : current;
 }
 
+function formatPlayhead(seconds: number) {
+  if (!Number.isFinite(seconds) || seconds < 0) return "0.0s";
+  return `${seconds.toFixed(1)}s`;
+}
+
 function coverFit(videoWidth: number, videoHeight: number, width: number, height: number) {
   const scale = Math.max(width / videoWidth, height / videoHeight);
   const drawWidth = videoWidth * scale;
@@ -66,9 +133,20 @@ export type MaskEditorProps = {
   onError: (message: string) => void;
   onSaved?: () => void;
   title?: string;
+  /** Stage-only (no left chrome) for Leo Adjust Mask overlay. */
+  embedded?: boolean;
 };
 
-export function MaskEditor({
+export type MaskEditorHandle = {
+  setBrushMode: (mode: "add" | "erase") => void;
+  setBrushRadius: (radius: number) => void;
+  getBrush: () => { mode: "add" | "erase"; radius: number };
+  /** Resolves true when the garment mask was written. */
+  save: () => Promise<boolean>;
+};
+
+export const MaskEditor = forwardRef<MaskEditorHandle, MaskEditorProps>(function MaskEditor(
+  {
   meshFile,
   meshSavePath,
   videoSrc = "",
@@ -77,8 +155,18 @@ export function MaskEditor({
   onError,
   onSaved,
   title = "Mask Editor",
-}: MaskEditorProps) {
+  embedded = false,
+}: MaskEditorProps,
+  ref,
+) {
   const stillMode = Boolean(imageSrc.trim());
+  const rootRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const viewZoomRef = useRef(1);
+  const zoomPointerRef = useRef<{ x: number; y: number } | null>(null);
+  const pendingZoomScrollRef = useRef<{ left: number; top: number } | null>(null);
+  const zoomCarryRef = useRef(0);
+  const zoomStepRef = useRef<(delta: number) => void>(() => {});
   const videoRef = useRef<HTMLVideoElement>(null);
   const imageRef = useRef<HTMLImageElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -86,6 +174,8 @@ export function MaskEditor({
   const framesRef = useRef<TrackedMeshFrame[]>([]);
   const dimsRef = useRef({ cols: 0, rows: 0, width: 390, height: 672 });
   const brushRef = useRef({ mode: "add" as "add" | "erase", radius: 26 });
+  const persistentModeRef = useRef<"add" | "erase">("add");
+  const eraseHoldRef = useRef({ holding: false });
   const drawingRef = useRef(false);
   const cursorRef = useRef<{ x: number; y: number } | null>(null);
 
@@ -98,6 +188,10 @@ export function MaskEditor({
   const [brushMode, setBrushMode] = useState<"add" | "erase">("add");
   const [brushRadius, setBrushRadius] = useState(26);
   const [playing, setPlaying] = useState(false);
+  const [playhead, setPlayhead] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [viewZoom, setViewZoom] = useState(1);
+  const scrubbingRef = useRef(false);
   const [reloadToken, setReloadToken] = useState(0);
   const [autoRunning, setAutoRunning] = useState(false);
 
@@ -106,11 +200,120 @@ export function MaskEditor({
     (meshFile.startsWith("/") ? meshFile : previewSource(`public/mesh/${meshFile}`));
 
   useEffect(() => {
+    if (!eraseHoldRef.current.holding) persistentModeRef.current = brushMode;
     brushRef.current.mode = brushMode;
   }, [brushMode]);
   useEffect(() => {
     brushRef.current.radius = brushRadius;
   }, [brushRadius]);
+
+  useEffect(() => {
+    const editorVisible = () => {
+      const root = rootRef.current;
+      return root != null && root.getClientRects().length > 0;
+    };
+
+    const canHoldErase = (target: EventTarget | null) =>
+      editorVisible() && !isTypingTarget(target) && !isTypingTarget(document.activeElement);
+
+    const engageErase = () => {
+      const hold = eraseHoldRef.current;
+      if (hold.holding) return;
+      hold.holding = true;
+      if (persistentModeRef.current === "erase") return;
+      brushRef.current.mode = "erase";
+      setBrushMode("erase");
+    };
+
+    const releaseErase = () => {
+      const hold = eraseHoldRef.current;
+      if (!hold.holding) return;
+      hold.holding = false;
+      const restore = persistentModeRef.current;
+      brushRef.current.mode = restore;
+      setBrushMode(restore);
+    };
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Meta") {
+        if (event.repeat || !canHoldErase(event.target)) return;
+        engageErase();
+        return;
+      }
+      if (!editorVisible() || isTypingTarget(event.target) || event.metaKey || event.ctrlKey || event.altKey) {
+        return;
+      }
+      if (event.key === "+" || event.key === "=" || event.key === "-" || event.key === "_") {
+        event.preventDefault();
+        const zoomIn = event.key === "+" || event.key === "=";
+        zoomStepRef.current(zoomIn ? MASK_ZOOM_STEP : -MASK_ZOOM_STEP);
+        return;
+      }
+      const smaller = event.key === "{" || event.key === "[";
+      const larger = event.key === "}" || event.key === "]";
+      if (!smaller && !larger) return;
+      event.preventDefault();
+      const delta = smaller ? -BRUSH_RADIUS_KEY_STEP : BRUSH_RADIUS_KEY_STEP;
+      setBrushRadius((radius) =>
+        Math.min(BRUSH_RADIUS_MAX, Math.max(BRUSH_RADIUS_MIN, radius + delta)),
+      );
+    };
+
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key !== "Meta") return;
+      releaseErase();
+    };
+
+    const onBlur = () => {
+      releaseErase();
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) releaseErase();
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
+
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return undefined;
+    const onWheel = (event: WheelEvent) => {
+      // Keep the wheel on the canvas. At 100% and at the scroll edges the stage
+      // cannot consume it, and the dashboard would scroll the editor away.
+      event.preventDefault();
+      const zoomGesture = (event.ctrlKey || event.metaKey) && event.deltaY !== 0;
+      if (!zoomGesture) {
+        const pan = wheelPanPixels(event, stage);
+        stage.scrollLeft += pan.x;
+        stage.scrollTop += pan.y;
+        return;
+      }
+      zoomPointerRef.current = { x: event.clientX, y: event.clientY };
+      zoomCarryRef.current += wheelZoomDelta(event, stage.clientHeight);
+      const next = clampZoom(viewZoomRef.current + zoomCarryRef.current);
+      const applied = next - viewZoomRef.current;
+      zoomCarryRef.current -= applied;
+      if (
+        (next <= MASK_ZOOM_MIN && zoomCarryRef.current < 0) ||
+        (next >= MASK_ZOOM_MAX && zoomCarryRef.current > 0)
+      ) {
+        zoomCarryRef.current = 0;
+      }
+      if (applied !== 0) zoomStepRef.current(applied);
+    };
+    stage.addEventListener("wheel", onWheel, { passive: false });
+    return () => stage.removeEventListener("wheel", onWheel);
+  }, []);
 
   function recomputeCoverage() {
     const garment = garmentRef.current;
@@ -169,6 +372,24 @@ export function MaskEditor({
       cancelled = true;
     };
   }, [meshFetchUrl, reloadToken]);
+
+  useEffect(() => {
+    if (stillMode) return undefined;
+    const video = videoRef.current;
+    if (!video) return undefined;
+    let cancelled = false;
+    void video.play().then(
+      () => {
+        if (!cancelled) setPlaying(true);
+      },
+      () => {
+        if (!cancelled) setPlaying(false);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [meshReady, stillMode, videoSrc]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -362,7 +583,7 @@ export function MaskEditor({
   async function save() {
     const garment = garmentRef.current;
     const savePath = meshSavePath ?? meshFile;
-    if (!garment || !savePath) return;
+    if (!garment || !savePath) return false;
     setSaving(true);
     setSaveMsg("");
     onError("");
@@ -374,10 +595,12 @@ export function MaskEditor({
       setDirty(false);
       setSaveMsg(`Saved ${result.sum}/${result.total} scratchable cells.`);
       onSaved?.();
+      return true;
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : String(caught);
       setSaveMsg("");
       onError(message);
+      return false;
     } finally {
       setSaving(false);
     }
@@ -417,6 +640,51 @@ export function MaskEditor({
     }
   }
 
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || stillMode) return undefined;
+
+    const syncTime = () => {
+      if (!scrubbingRef.current) setPlayhead(video.currentTime || 0);
+    };
+    const syncDuration = () => {
+      const next = Number.isFinite(video.duration) ? video.duration : 0;
+      setDuration(next);
+      syncTime();
+    };
+    const onPlay = () => setPlaying(true);
+    const onPause = () => setPlaying(false);
+
+    video.addEventListener("timeupdate", syncTime);
+    video.addEventListener("seeked", syncTime);
+    video.addEventListener("loadedmetadata", syncDuration);
+    video.addEventListener("durationchange", syncDuration);
+    video.addEventListener("play", onPlay);
+    video.addEventListener("pause", onPause);
+    syncDuration();
+
+    return () => {
+      video.removeEventListener("timeupdate", syncTime);
+      video.removeEventListener("seeked", syncTime);
+      video.removeEventListener("loadedmetadata", syncDuration);
+      video.removeEventListener("durationchange", syncDuration);
+      video.removeEventListener("play", onPlay);
+      video.removeEventListener("pause", onPause);
+    };
+  }, [stillMode, videoSrc]);
+
+  function seek(seconds: number) {
+    const video = videoRef.current;
+    if (!video) return;
+    const limit =
+      Number.isFinite(video.duration) && video.duration > 0
+        ? Math.max(0, video.duration - 0.001)
+        : Math.max(0, seconds);
+    const next = Math.min(limit, Math.max(0, seconds));
+    video.currentTime = next;
+    setPlayhead(next);
+  }
+
   function togglePlay() {
     const video = videoRef.current;
     if (!video) return;
@@ -440,10 +708,138 @@ export function MaskEditor({
     );
   }
 
+  function changeZoom(next: number) {
+    const stage = stageRef.current;
+    const clamped = clampZoom(next);
+    const prev = viewZoomRef.current;
+    if (!stage || prev <= 0 || clamped === prev) {
+      viewZoomRef.current = clamped;
+      setViewZoom(clamped);
+      return;
+    }
+    const ratio = clamped / prev;
+    const scrollLeft = pendingZoomScrollRef.current?.left ?? stage.scrollLeft;
+    const scrollTop = pendingZoomScrollRef.current?.top ?? stage.scrollTop;
+    const rect = stage.getBoundingClientRect();
+    const pointer = zoomPointerRef.current;
+    const localX = pointer ? pointer.x - rect.left : stage.clientWidth / 2;
+    const localY = pointer ? pointer.y - rect.top : stage.clientHeight / 2;
+    const offsetX = Math.min(stage.clientWidth, Math.max(0, localX));
+    const offsetY = Math.min(stage.clientHeight, Math.max(0, localY));
+    const nextLeft = (scrollLeft + offsetX) * ratio - offsetX;
+    const nextTop = (scrollTop + offsetY) * ratio - offsetY;
+    pendingZoomScrollRef.current = { left: nextLeft, top: nextTop };
+    viewZoomRef.current = clamped;
+    setViewZoom(clamped);
+    requestAnimationFrame(() => {
+      const pending = pendingZoomScrollRef.current;
+      if (!pending || pending.left !== nextLeft || pending.top !== nextTop) return;
+      stage.scrollLeft = nextLeft;
+      stage.scrollTop = nextTop;
+      pendingZoomScrollRef.current = null;
+    });
+  }
+
+  zoomStepRef.current = (delta) => changeZoom(viewZoomRef.current + delta);
+
+  function selectBrushMode(mode: "add" | "erase") {
+    persistentModeRef.current = mode;
+    if (eraseHoldRef.current.holding) return;
+    brushRef.current.mode = mode;
+    setBrushMode(mode);
+  }
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      setBrushMode: selectBrushMode,
+      setBrushRadius: (radius: number) => {
+        const next = Math.min(
+          BRUSH_RADIUS_MAX,
+          Math.max(BRUSH_RADIUS_MIN, Math.round(radius)),
+        );
+        brushRef.current.radius = next;
+        setBrushRadius(next);
+      },
+      getBrush: () => ({
+        mode: brushRef.current.mode,
+        radius: brushRef.current.radius,
+      }),
+      save: () => save(),
+    }),
+    // No deps: save() closes over meshFile / meshSavePath / onSaved from the latest render.
+  );
+
   const coveragePct = coverage.total > 0 ? Math.round((coverage.on / coverage.total) * 100) : 0;
 
+  const stage = (
+        <Box
+          className="mask-editor-stage"
+          ref={stageRef}
+          onPointerMove={(event) => {
+            zoomPointerRef.current = { x: event.clientX, y: event.clientY };
+          }}
+        >
+          <div className="mask-editor-zoom" style={{ width: `${viewZoom * 100}%` }}>
+            {stillMode ? (
+              <img
+                ref={imageRef}
+                alt="Photo scratch layer"
+                className="mask-editor-video"
+                src={imageSrc}
+              />
+            ) : (
+              <video
+                autoPlay
+                className="mask-editor-video"
+                loop
+                muted
+                playsInline
+                preload="auto"
+                ref={videoRef}
+                src={videoSrc}
+                onPause={() => setPlaying(false)}
+                onPlay={() => setPlaying(true)}
+              />
+            )}
+            <canvas
+              ref={canvasRef}
+              className="mask-editor-canvas"
+              onPointerDown={(event) => {
+                event.currentTarget.setPointerCapture(event.pointerId);
+                drawingRef.current = true;
+                paintAt(event.clientX, event.clientY);
+              }}
+              onPointerMove={(event) => paintAt(event.clientX, event.clientY)}
+              onPointerUp={() => {
+                drawingRef.current = false;
+                recomputeCoverage();
+              }}
+              onPointerLeave={() => {
+                drawingRef.current = false;
+                cursorRef.current = null;
+                recomputeCoverage();
+              }}
+            />
+          </div>
+        </Box>
+  );
+
+  if (embedded) {
+    return (
+      <div className="mask-editor-embedded" ref={rootRef}>
+        {stage}
+        {loadError ? (
+          <Text as="div" color="orange" size="1" weight="medium">
+            {loadError}
+          </Text>
+        ) : null}
+      </div>
+    );
+  }
+
   return (
-    <Grid columns={{ initial: "1", md: "2" }} gap="5">
+    <Grid ref={rootRef} columns={{ initial: "1", md: "2" }} gap="5">
       <Flex direction="column" gap="4">
         <Flex align="center" justify="between">
           <Heading size="4">{title}</Heading>
@@ -478,32 +874,44 @@ export function MaskEditor({
         )}
 
         <Field label="Brush">
-          <Flex gap="2" wrap="wrap">
+          <Flex align="center" gap="2" wrap="wrap">
             <Button
               color={brushMode === "add" ? "green" : "gray"}
               variant={brushMode === "add" ? "solid" : "soft"}
-              onClick={() => setBrushMode("add")}
+              onClick={() => selectBrushMode("add")}
             >
               Add
             </Button>
             <Button
               color={brushMode === "erase" ? "red" : "gray"}
               variant={brushMode === "erase" ? "solid" : "soft"}
-              onClick={() => setBrushMode("erase")}
+              onClick={() => selectBrushMode("erase")}
             >
               Erase
             </Button>
+            <Text color="gray" size="1">
+              hold ⌘ to erase
+            </Text>
           </Flex>
         </Field>
 
         <Field label={`Brush size (${brushRadius}px)`}>
-          <input
-            max={80}
-            min={8}
-            onChange={(event) => setBrushRadius(Number(event.currentTarget.value))}
-            type="range"
-            value={brushRadius}
-          />
+          <Flex align="center" gap="2">
+            <Text color="gray" size="1" title="Smaller brush">
+              {"{"}
+            </Text>
+            <input
+              max={BRUSH_RADIUS_MAX}
+              min={BRUSH_RADIUS_MIN}
+              onChange={(event) => setBrushRadius(Number(event.currentTarget.value))}
+              style={{ flex: 1, minWidth: 0 }}
+              type="range"
+              value={brushRadius}
+            />
+            <Text color="gray" size="1" title="Larger brush">
+              {"}"}
+            </Text>
+          </Flex>
         </Field>
 
         {stillMode ? null : (
@@ -572,52 +980,69 @@ export function MaskEditor({
       </Flex>
 
       <Flex direction="column" gap="3">
-        <Heading size="3">Canvas</Heading>
+        <Flex align="center" justify="between" gap="3">
+          <Heading size="3">Canvas</Heading>
+          <Flex align="center" gap="1">
+            <Button
+              color="gray"
+              disabled={viewZoom <= MASK_ZOOM_MIN}
+              onClick={() => changeZoom(viewZoom - MASK_ZOOM_STEP)}
+              size="1"
+              type="button"
+              variant="soft"
+            >
+              −
+            </Button>
+            <Text color="gray" size="1" style={{ fontVariantNumeric: "tabular-nums", minWidth: "3.2em", textAlign: "center" }}>
+              {Math.round(viewZoom * 100)}%
+            </Text>
+            <Button
+              color="gray"
+              disabled={viewZoom >= MASK_ZOOM_MAX}
+              onClick={() => changeZoom(viewZoom + MASK_ZOOM_STEP)}
+              size="1"
+              type="button"
+              variant="soft"
+            >
+              +
+            </Button>
+          </Flex>
+        </Flex>
         <Separator size="4" />
-        <Box className="mask-editor-stage">
-          {stillMode ? (
-            <img
-              ref={imageRef}
-              alt="Photo scratch layer"
-              className="mask-editor-video"
-              src={imageSrc}
+        {stage}
+        {stillMode ? null : (
+          <Flex align="center" className="mask-editor-seek" gap="2">
+            <input
+              aria-label="Seek"
+              className="mask-editor-seek-bar"
+              disabled={duration <= 0}
+              max={duration > 0.001 ? duration - 0.001 : 0}
+              min={0}
+              onChange={(event) => seek(Number(event.currentTarget.value))}
+              onLostPointerCapture={() => {
+                scrubbingRef.current = false;
+              }}
+              onPointerDown={(event) => {
+                scrubbingRef.current = true;
+                event.currentTarget.setPointerCapture(event.pointerId);
+              }}
+              onPointerUp={() => {
+                scrubbingRef.current = false;
+              }}
+              step={0.01}
+              type="range"
+              value={Math.min(playhead, duration > 0.001 ? duration - 0.001 : 0)}
             />
-          ) : (
-            <video
-              ref={videoRef}
-              className="mask-editor-video"
-              loop
-              muted
-              playsInline
-              preload="auto"
-              src={videoSrc}
-            />
-          )}
-          <canvas
-            ref={canvasRef}
-            className="mask-editor-canvas"
-            onPointerDown={(event) => {
-              event.currentTarget.setPointerCapture(event.pointerId);
-              drawingRef.current = true;
-              paintAt(event.clientX, event.clientY);
-            }}
-            onPointerMove={(event) => paintAt(event.clientX, event.clientY)}
-            onPointerUp={() => {
-              drawingRef.current = false;
-              recomputeCoverage();
-            }}
-            onPointerLeave={() => {
-              drawingRef.current = false;
-              cursorRef.current = null;
-              recomputeCoverage();
-            }}
-          />
-        </Box>
+            <Text color="gray" size="1" style={{ fontVariantNumeric: "tabular-nums" }}>
+              {formatPlayhead(playhead)} / {formatPlayhead(duration)}
+            </Text>
+          </Flex>
+        )}
         <Text color="gray" size="1">
           Green cells are scratchable. Red are off. Backdrop is cover-fit so painting matches the
-          live scratch area.
+          live scratch area. Scroll to pan. Pinch or Ctrl/⌘-scroll to zoom.
         </Text>
       </Flex>
     </Grid>
   );
-}
+});

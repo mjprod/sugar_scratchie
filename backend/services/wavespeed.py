@@ -12,14 +12,22 @@ from backend.services.grok import (
     DEFAULT_PORTRAIT_PROMPT,
     DRESS_ENHANCE_SYSTEM,
     FACE_GUIDED_PORTRAIT_PROMPT,
+    INFLUENCER_POSITION,
+    with_influencer_position,
     FACE_SWAP_PROMPT,
+    _scenery_prompt_with_face,
+    face_replace_prompt,
     POLL_INTERVAL_S,
     POLL_TIMEOUT_S,
+    VIDEO_POLL_TIMEOUT_S,
     PROMPT_WITH_FACE_PREFIX,
     API_MAX_RETRIES,
     API_RETRY_BASE_S,
     API_TIMEOUT_S,
+    MAX_DURATION_S as GROK_MAX_DURATION_S,
+    MAX_SHORT_SIDE as GROK_MAX_SHORT_SIDE,
     check_grok_limits,
+    check_video_limits,
     download_image,
     download_video,
     is_stock_portrait_prompt,
@@ -37,17 +45,22 @@ SEEDREAM_T2I_PATH = "/bytedance/seedream-v5.0-lite"
 SEEDREAM_EDIT_PATH = "/bytedance/seedream-v5.0-lite/edit"
 WAN_SPICY_I2V_PATH = "/wavespeed-ai/wan-2.2-spicy/image-to-video"
 WAN_VIDEO_EDIT_PATH = "/wavespeed-ai/wan-2.2/video-edit"
+WAN30_VIDEO_EDIT_PATH = "/alibaba/wan-3.0/video-edit"
+SEEDANCE2_VIDEO_EDIT_PATH = "/bytedance/seedance-2.0/video-edit"
 VIDEO_I2V_PATH = "/x-ai/grok-imagine-video-v1.5/image-to-video"
 VIDEO_EDIT_PATH = "/x-ai/grok-imagine-video/edit-video"
 POLL_PATH = "/predictions/{request_id}/result"
 
-SEEDREAM_FACE_SWAP_PROMPT = (
-    "Replace the face in Figure 1 with the face from Figure 2. "
-    "Keep body, pose, outfit, background, and lighting identical."
-)
+WAN30_MAX_DURATION_S = 15.0
+WAN30_MAX_SHORT_SIDE = 1080
+SEEDANCE2_MAX_DURATION_S = 15.0
+SEEDANCE2_MAX_SHORT_SIDE = 2160
+
+SEEDREAM_FACE_SWAP_PROMPT = face_replace_prompt(seedream=True)
 SEEDREAM_FACE_GUIDED_PORTRAIT_PROMPT = (
-    "Full-body portrait photo of the person from Figure 1, matching their face and identity. "
-    "Casual fitted resort wear, plain white studio background, facing camera, fashion editorial."
+    "Portrait photo of the person from Figure 1, matching their face and identity. "
+    "Casual fitted resort wear, plain white studio background, facing camera, fashion editorial. "
+    f"{INFLUENCER_POSITION}"
 )
 SEEDREAM_PROMPT_WITH_FACE_PREFIX = (
     "Full-body portrait photo of the person from Figure 1, matching their face and identity. "
@@ -159,11 +172,17 @@ def submit_task(path: str, payload: dict, key: str, *, label: str) -> str:
     return str(request_id)
 
 
-def poll_task(request_id: str, key: str, *, label: str) -> list[str]:
+def poll_task(
+    request_id: str,
+    key: str,
+    *,
+    label: str,
+    timeout_s: float = POLL_TIMEOUT_S,
+) -> list[str]:
     print(f"WaveSpeed task {request_id} — polling ...")
     started = time.time()
     while True:
-        if time.time() - started > POLL_TIMEOUT_S:
+        if time.time() - started > timeout_s:
             raise RuntimeError(f"Timed out waiting for WaveSpeed {label}.")
         result = unwrap_data(api_get(POLL_PATH.format(request_id=request_id), key))
         status = result.get("status")
@@ -179,7 +198,7 @@ def poll_task(request_id: str, key: str, *, label: str) -> list[str]:
                     f"WaveSpeed {label} completed but outputs were empty:\n{json.dumps(result, indent=2)}"
                 )
             return urls
-        if status in ("failed", "expired", "cancelled"):
+        if status in ("failed", "expired", "cancelled", "timeout", "deleted"):
             err = result.get("error")
             if isinstance(err, str) and err.strip():
                 raise RuntimeError(f"WaveSpeed {label} failed: {err}")
@@ -228,7 +247,7 @@ def finish_video_job(request_id: str, out: Path, *, label: str) -> None:
     if not request_id:
         return
     key = api_key()
-    urls = poll_task(request_id, key, label=label)
+    urls = poll_task(request_id, key, label=label, timeout_s=VIDEO_POLL_TIMEOUT_S)
     download_video(urls[0], out)
     request_id_sidecar(out).unlink(missing_ok=True)
 
@@ -244,12 +263,23 @@ def aspect_ratio_to_seedream_size(aspect_ratio: str) -> str:
     return mapping.get(aspect_ratio.strip(), "1440*2560")
 
 
+def seedream_paths(endpoint: str | None) -> tuple[str, str]:
+    """Split a catalog path into text-to-image and ``/edit`` endpoints."""
+    path = (endpoint or "").strip() or SEEDREAM_T2I_PATH
+    if path.endswith("/edit"):
+        base = path[: -len("/edit")] or SEEDREAM_T2I_PATH
+        return base, path
+    return path, f"{path}/edit"
+
+
 def generate_portrait_image_seedream(
     *,
     prompt: str,
     out: Path,
     face_image: str | Path | None = None,
     aspect_ratio: str = "9:16",
+    endpoint: str | None = None,
+    lock_position: bool = False,
 ) -> Path:
     text = prompt.strip() or DEFAULT_PORTRAIT_PROMPT
     size = aspect_ratio_to_seedream_size(aspect_ratio)
@@ -260,6 +290,11 @@ def generate_portrait_image_seedream(
             if user_customized
             else SEEDREAM_FACE_GUIDED_PORTRAIT_PROMPT
         )
+    else:
+        final_prompt = text
+    if lock_position:
+        final_prompt = with_influencer_position(final_prompt)
+    if face_image:
         payload = {
             "prompt": final_prompt,
             "images": [media_url(face_image, "image/png")],
@@ -268,16 +303,18 @@ def generate_portrait_image_seedream(
             "enable_base64_output": False,
             "enable_sync_mode": False,
         }
-        run_image_task(SEEDREAM_EDIT_PATH, payload, out, label="seedream portrait edit")
+        _, edit_path = seedream_paths(endpoint)
+        run_image_task(edit_path, payload, out, label="seedream portrait edit")
     else:
         payload = {
-            "prompt": text,
+            "prompt": final_prompt,
             "size": size,
             "output_format": "png",
             "enable_base64_output": False,
             "enable_sync_mode": False,
         }
-        run_image_task(SEEDREAM_T2I_PATH, payload, out, label="seedream portrait generation")
+        t2i_path, _ = seedream_paths(endpoint)
+        run_image_task(t2i_path, payload, out, label="seedream portrait generation")
     return out
 
 
@@ -287,6 +324,7 @@ def generate_portrait_image(
     out: Path,
     face_image: str | Path | None = None,
     aspect_ratio: str = "9:16",
+    lock_position: bool = False,
 ) -> Path:
     text = prompt.strip() or DEFAULT_PORTRAIT_PROMPT
     if face_image:
@@ -294,6 +332,11 @@ def generate_portrait_image(
         final_prompt = (
             f"{PROMPT_WITH_FACE_PREFIX}{text}" if user_customized else FACE_GUIDED_PORTRAIT_PROMPT
         )
+    else:
+        final_prompt = text
+    if lock_position:
+        final_prompt = with_influencer_position(final_prompt)
+    if face_image:
         payload = {
             "prompt": final_prompt,
             "image": media_url(face_image, "image/png"),
@@ -305,7 +348,7 @@ def generate_portrait_image(
         run_image_task(IMAGE_EDIT_PATH, payload, out, label="portrait edit")
     else:
         payload = {
-            "prompt": text,
+            "prompt": final_prompt,
             "aspect_ratio": aspect_ratio,
             "resolution": "2k",
             "num_images": 1,
@@ -322,6 +365,7 @@ def swap_face_on_image_seedream(
     out: Path,
     prompt: str | None = None,
     aspect_ratio: str = "9:16",
+    endpoint: str | None = None,
 ) -> Path:
     final_prompt = prompt.strip() if prompt and prompt.strip() else SEEDREAM_FACE_SWAP_PROMPT
     payload = {
@@ -335,7 +379,8 @@ def swap_face_on_image_seedream(
         "enable_base64_output": False,
         "enable_sync_mode": False,
     }
-    run_image_task(SEEDREAM_EDIT_PATH, payload, out, label="seedream face swap")
+    _, edit_path = seedream_paths(endpoint)
+    run_image_task(edit_path, payload, out, label="seedream face swap")
     return out
 
 
@@ -345,18 +390,28 @@ def edit_image_scenery_seedream(
     theme: str,
     out: Path,
     aspect_ratio: str = "9:16",
+    endpoint: str | None = None,
+    variation: str = "",
+    prompt: str = "",
+    face_image: str | Path | None = None,
 ) -> Path:
-    from backend.services.grok import scenery_edit_prompt
+    from backend.services.grok import resolve_scenery_prompt
 
+    text = resolve_scenery_prompt(theme, variation, prompt)
+    images = [media_url(image, "image/png")]
+    if face_image is not None:
+        text = _scenery_prompt_with_face(text, seedream=True)
+        images.append(media_url(face_image, "image/png"))
     payload = {
-        "prompt": scenery_edit_prompt(theme),
-        "images": [media_url(image, "image/png")],
+        "prompt": text,
+        "images": images,
         "size": aspect_ratio_to_seedream_size(aspect_ratio),
         "output_format": "png",
         "enable_base64_output": False,
         "enable_sync_mode": False,
     }
-    run_image_task(SEEDREAM_EDIT_PATH, payload, out, label="seedream scenery edit")
+    _, edit_path = seedream_paths(endpoint)
+    run_image_task(edit_path, payload, out, label="seedream scenery edit")
     return out
 
 
@@ -366,11 +421,17 @@ def edit_image_scenery(
     theme: str,
     out: Path,
     aspect_ratio: str = "9:16",
+    variation: str = "",
+    prompt: str = "",
+    face_image: str | Path | None = None,
 ) -> Path:
-    from backend.services.grok import scenery_edit_prompt
+    from backend.services.grok import resolve_scenery_prompt
 
+    text = resolve_scenery_prompt(theme, variation, prompt)
+    if face_image is not None:
+        text = _scenery_prompt_with_face(text, seedream=False)
     payload = {
-        "prompt": scenery_edit_prompt(theme),
+        "prompt": text,
         "image": media_url(image, "image/png"),
         "aspect_ratio": aspect_ratio,
         "resolution": "2k",
@@ -478,6 +539,8 @@ def image_to_video_wan_spicy(
     out: Path,
     resolution: str = "720p",
     duration: int = 5,
+    path: str | None = None,
+    label: str = "wan-2.2-spicy image-to-video",
 ) -> None:
     res = resolution if resolution in ("480p", "720p") else "720p"
     dur = 8 if duration == 8 else 5
@@ -489,12 +552,28 @@ def image_to_video_wan_spicy(
         "seed": -1,
     }
     request_id = submit_video_job(
-        path=WAN_SPICY_I2V_PATH,
+        path=(path or "").strip() or WAN_SPICY_I2V_PATH,
         payload=payload,
         out=out,
-        label="wan-2.2-spicy image-to-video",
+        label=label,
     )
-    finish_video_job(request_id, out, label="wan-2.2-spicy image-to-video")
+    finish_video_job(request_id, out, label=label)
+
+
+def _edit_input_video_url(
+    video: str | Path, *, max_duration_s: float, max_short_side: int, model_label: str
+) -> str:
+    video_str = str(video)
+    if video_str.startswith(("http://", "https://", "data:")):
+        return video_str
+    src = Path(video_str)
+    if not src.exists():
+        raise RuntimeError(f"Video not found: {src}")
+    src = prepare_compatible_video(src, max_short_side=max_short_side, model_label=model_label)
+    check_video_limits(
+        src, max_duration_s=max_duration_s, max_short_side=max_short_side, model_label=model_label
+    )
+    return media_url(src, "video/mp4")
 
 
 def edit_video_wan22(
@@ -504,17 +583,15 @@ def edit_video_wan22(
     out: Path,
     resolution: str = "720p",
     reference_image: str | Path | None = None,
+    path: str | None = None,
+    label: str = "wan-2.2 video edit",
 ) -> None:
-    video_str = str(video)
-    if video_str.startswith(("http://", "https://", "data:")):
-        video_url = video_str
-    else:
-        src = Path(video_str)
-        if not src.exists():
-            raise RuntimeError(f"Video not found: {src}")
-        src = prepare_compatible_video(src)
-        check_grok_limits(src)
-        video_url = media_url(src, "video/mp4")
+    video_url = _edit_input_video_url(
+        video,
+        max_duration_s=GROK_MAX_DURATION_S,
+        max_short_side=GROK_MAX_SHORT_SIDE,
+        model_label="WAN 2.2",
+    )
 
     final_prompt = prompt.strip()
     reference_str = str(reference_image).strip() if reference_image is not None else ""
@@ -529,12 +606,102 @@ def edit_video_wan22(
         "seed": -1,
     }
     request_id = submit_video_job(
-        path=WAN_VIDEO_EDIT_PATH,
+        path=(path or "").strip() or WAN_VIDEO_EDIT_PATH,
         payload=payload,
         out=out,
-        label="wan-2.2 video edit",
+        label=label,
     )
-    finish_video_job(request_id, out, label="wan-2.2 video edit")
+    finish_video_job(request_id, out, label=label)
+
+
+def _reference_image_urls(*images: str | Path | None) -> list[str]:
+    urls: list[str] = []
+    for image in images:
+        if image is None:
+            continue
+        if isinstance(image, (list, tuple)):
+            urls.extend(_reference_image_urls(*image))
+            continue
+        reference_str = str(image).strip()
+        if reference_str:
+            urls.append(media_url(reference_str, "image/png"))
+    return urls
+
+
+def edit_video_wan30(
+    *,
+    video: str | Path,
+    prompt: str,
+    out: Path,
+    resolution: str = "720p",
+    reference_image: str | Path | None = None,
+    reference_images: list[str | Path] | None = None,
+    path: str | None = None,
+    label: str = "wan-3.0 video edit",
+) -> None:
+    """Alibaba WAN 3.0 video edit. The prompt refers to the reference as ``Image 1``."""
+    res = resolution if resolution in ("480p", "720p", "1080p") else "720p"
+    payload: dict = {
+        "prompt": prompt.strip(),
+        "video": _edit_input_video_url(
+            video,
+            max_duration_s=WAN30_MAX_DURATION_S,
+            max_short_side=WAN30_MAX_SHORT_SIDE,
+            model_label="WAN 3.0",
+        ),
+        "resolution": res,
+        # False keeps the source audio track instead of paying for generated audio.
+        "generate_audio": False,
+        "enable_prompt_expansion": False,
+        "seed": -1,
+    }
+    references = _reference_image_urls(reference_images, reference_image)
+    if references:
+        payload["reference_images"] = references
+    request_id = submit_video_job(
+        path=(path or "").strip() or WAN30_VIDEO_EDIT_PATH,
+        payload=payload,
+        out=out,
+        label=label,
+    )
+    finish_video_job(request_id, out, label=label)
+
+
+def edit_video_seedance2(
+    *,
+    video: str | Path,
+    prompt: str,
+    out: Path,
+    resolution: str = "720p",
+    reference_image: str | Path | None = None,
+    reference_images: list[str | Path] | None = None,
+    path: str | None = None,
+    label: str = "seedance-2.0 video edit",
+) -> None:
+    """ByteDance Seedance 2.0 video edit. The prompt refers to the reference as ``@Image 1``."""
+    res = resolution if resolution in ("480p", "720p", "1080p", "4k") else "720p"
+    payload: dict = {
+        "prompt": prompt.strip(),
+        "video": _edit_input_video_url(
+            video,
+            max_duration_s=SEEDANCE2_MAX_DURATION_S,
+            max_short_side=SEEDANCE2_MAX_SHORT_SIDE,
+            model_label="Seedance 2.0",
+        ),
+        "resolution": res,
+        "generate_audio": False,
+        "enable_web_search": False,
+    }
+    references = _reference_image_urls(reference_images, reference_image)
+    if references:
+        payload["reference_images"] = references
+    request_id = submit_video_job(
+        path=(path or "").strip() or SEEDANCE2_VIDEO_EDIT_PATH,
+        payload=payload,
+        out=out,
+        label=label,
+    )
+    finish_video_job(request_id, out, label=label)
 
 
 def edit_video(

@@ -1,9 +1,17 @@
 import { api } from "../shared/api";
-import { SYMBOL_POINT_COUNT } from "../meshGeometry";
+import { PHOTO_SYMBOL_POINT_COUNT, SYMBOL_POINT_COUNT } from "../meshGeometry";
 
 export const TOP_SYMBOL_COUNT = 6;
-export const BODY_SYMBOL_COUNT = SYMBOL_POINT_COUNT;
-export const SYMBOL_TYPE_COUNT = 12;
+/** Symbol catalog size (ids 01-16); photo scratch draws from all of them. */
+export const SYMBOL_TYPE_COUNT = 16;
+/** Motion cards draw symbol types from the first 12 catalog slots. */
+export const MOTION_SYMBOL_TYPE_COUNT = 12;
+export const PHOTO_SYMBOL_TYPE_COUNT = 16;
+export const MOTION_BODY_SYMBOL_COUNT = SYMBOL_POINT_COUNT;
+export const PHOTO_BODY_SYMBOL_COUNT = PHOTO_SYMBOL_POINT_COUNT;
+export const BODY_SYMBOL_COUNT = MOTION_BODY_SYMBOL_COUNT;
+
+export type SymbolCardKind = "motion" | "photo";
 
 /** Matches → prize units (photo scratches or diamonds). */
 const PRIZE_BY_MATCHES: ReadonlyArray<number> = [0, 0, 0, 1, 2, 3, 5];
@@ -16,7 +24,12 @@ export type MatchGameOutcome = {
   result: "win" | "lose";
 };
 
-export type SymbolTypeEntry = { src: string; label: string };
+export type SymbolTypeEntry = {
+  src: string;
+  label: string;
+  /** False while a catalog slot has no uploaded .lottie yet; never rolled into a round. */
+  ready?: boolean;
+};
 
 export const DEFAULT_SYMBOL_TYPES: SymbolTypeEntry[] = [
   { src: "/lotties/01-Heart.lottie", label: "Heart" },
@@ -31,6 +44,11 @@ export const DEFAULT_SYMBOL_TYPES: SymbolTypeEntry[] = [
   { src: "/lotties/10-Treasure%20Chest.lottie", label: "Treasure Chest" },
   { src: "/lotties/11-Diamond%20Cards.lottie", label: "Diamond Cards" },
   { src: "/lotties/12-WinnerTrophy.lottie", label: "Trophy" },
+  // Photo-scratch-only slots until a .lottie is uploaded on the Symbols page.
+  { src: "/lotties/13-Symbol%2013.lottie", label: "Symbol 13", ready: false },
+  { src: "/lotties/14-Symbol%2014.lottie", label: "Symbol 14", ready: false },
+  { src: "/lotties/15-Symbol%2015.lottie", label: "Symbol 15", ready: false },
+  { src: "/lotties/16-Symbol%2016.lottie", label: "Symbol 16", ready: false },
 ];
 
 /** Live catalog used by the match game (mutated when index loads / admin saves). */
@@ -44,6 +62,7 @@ type CatalogRow = {
   label?: string;
   src?: string;
   updated_at?: number;
+  ready?: boolean;
 };
 
 function encodeLottiePath(file: string, updatedAt = 0): string {
@@ -59,7 +78,7 @@ function encodeLottiePath(file: string, updatedAt = 0): string {
 }
 
 function rowsToEntries(rows: CatalogRow[]): SymbolTypeEntry[] | null {
-  if (!Array.isArray(rows) || rows.length < SYMBOL_TYPE_COUNT) return null;
+  if (!Array.isArray(rows) || rows.length < MOTION_SYMBOL_TYPE_COUNT) return null;
   const byId = new Map<string, CatalogRow>();
   for (const row of rows) {
     if (row && typeof row.id === "string") byId.set(row.id, row);
@@ -68,7 +87,11 @@ function rowsToEntries(rows: CatalogRow[]): SymbolTypeEntry[] | null {
   for (let i = 0; i < SYMBOL_TYPE_COUNT; i += 1) {
     const id = String(i + 1).padStart(2, "0");
     const row = byId.get(id) ?? rows[i];
-    if (!row) return null;
+    if (!row) {
+      if (i < MOTION_SYMBOL_TYPE_COUNT) return null;
+      next.push({ ...DEFAULT_SYMBOL_TYPES[i]!, ready: false });
+      continue;
+    }
     const label =
       typeof row.label === "string" && row.label.trim()
         ? row.label.trim()
@@ -86,7 +109,7 @@ function rowsToEntries(rows: CatalogRow[]): SymbolTypeEntry[] | null {
     if (updatedAt > 0 && !src.includes("?v=")) {
       src = `${src}${src.includes("?") ? "&" : "?"}v=${Math.floor(updatedAt)}`;
     }
-    next.push({ src, label });
+    next.push({ src, label, ready: row.ready !== false });
   }
   return next;
 }
@@ -134,18 +157,295 @@ export async function loadSymbolTypes(): Promise<boolean> {
   return loadPromise;
 }
 
-function randomSymbolIds(count: number): number[] {
-  return Array.from({ length: count }, () =>
-    Math.floor(Math.random() * SYMBOL_TYPE_COUNT),
+function randomSymbolIds(count: number, pool: readonly number[]): number[] {
+  return Array.from(
+    { length: count },
+    () => pool[Math.floor(Math.random() * pool.length)]!,
   );
 }
 
-export function buildTopSymbols(): number[] {
-  return randomSymbolIds(TOP_SYMBOL_COUNT);
+/** Symbol type ids a round may roll. Photo skips slots with no animation yet. */
+function symbolPool(kind: SymbolCardKind): number[] {
+  const size =
+    kind === "photo" ? PHOTO_SYMBOL_TYPE_COUNT : MOTION_SYMBOL_TYPE_COUNT;
+  const ids: number[] = [];
+  for (let i = 0; i < size; i += 1) {
+    if (kind === "motion" || SYMBOL_TYPES[i]?.ready !== false) ids.push(i);
+  }
+  return ids.length > 0
+    ? ids
+    : Array.from({ length: MOTION_SYMBOL_TYPE_COUNT }, (_, i) => i);
 }
 
-export function buildBodySymbols(): number[] {
-  return randomSymbolIds(BODY_SYMBOL_COUNT);
+export function buildTopSymbols(kind: SymbolCardKind = "motion"): number[] {
+  return randomSymbolIds(TOP_SYMBOL_COUNT, symbolPool(kind));
+}
+
+/**
+ * Body-symbol count a photo mesh can hunt.
+ * New cards place 16 points. Cards published before that still have 12,
+ * and a point dropped while parsing lands in between. Shorter or longer
+ * lists are unfinished meshes and must not start a hunt.
+ */
+export function photoHuntSymbolCount(pointCount: number): number {
+  if (
+    Number.isInteger(pointCount) &&
+    pointCount >= MOTION_BODY_SYMBOL_COUNT &&
+    pointCount <= PHOTO_BODY_SYMBOL_COUNT
+  ) {
+    return pointCount;
+  }
+  return 0;
+}
+
+/** A photo symbol is placed once, twice, or three times. Three share one color. */
+export const PHOTO_SYMBOL_REPEAT_MAX = 3;
+/** Only these bubble arts exist — never assign more triples than this or colors collide. */
+export const COLOR_BUBBLE_SLOTS = ["blue", "green", "pink", "orange"] as const;
+
+function shuffleIds(ids: number[]): number[] {
+  const next = ids.slice();
+  for (let i = next.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const swap = next[i]!;
+    next[i] = next[j]!;
+    next[j] = swap;
+  }
+  return next;
+}
+
+function countTriples(sizes: readonly number[]): number {
+  return sizes.filter((size) => size === PHOTO_SYMBOL_REPEAT_MAX).length;
+}
+
+/**
+ * At most one triple per bubble color, and never more groups than symbol types.
+ * A spare type takes the extra copy as 2 + 1. A single already in the list can
+ * take it (1 → 2). Both stay inside 1–3 repeats.
+ * When every remaining group is already a pair or a triple, the only splits
+ * left would be a 4th copy. Leave the extra triples instead of breaking the
+ * repeat cap.
+ */
+function limitTripleGroups(
+  sizes: number[],
+  maxTriples: number = COLOR_BUBBLE_SLOTS.length,
+  maxGroups: number = sizes.length,
+): number[] {
+  const next = sizes.slice();
+  while (countTriples(next) > maxTriples) {
+    const tripleAt = next.findIndex((size) => size === PHOTO_SYMBOL_REPEAT_MAX);
+    if (tripleAt === -1) break;
+
+    if (next.length < maxGroups) {
+      next[tripleAt] = 2;
+      next.push(1);
+      continue;
+    }
+
+    const absorbAt = next.findIndex(
+      (size, index) => index !== tripleAt && size === 1,
+    );
+    if (absorbAt !== -1) {
+      next[tripleAt] = 2;
+      next[absorbAt] = 2;
+      continue;
+    }
+
+    break;
+  }
+  return next;
+}
+
+/** Split `count` slots into groups of 1, 2, or 3, never more groups than `typeCount`. */
+function partitionPhotoRepeats(count: number, typeCount: number): number[] {
+  const sizes: number[] = [];
+  let left = count;
+  const types = Math.max(1, typeCount);
+  while (left > 0 && sizes.length < types) {
+    const groupsLeft = types - sizes.length;
+    const minSize = Math.max(1, left - (groupsLeft - 1) * PHOTO_SYMBOL_REPEAT_MAX);
+    const maxSize = Math.min(PHOTO_SYMBOL_REPEAT_MAX, left);
+    let size = maxSize;
+    if (minSize < PHOTO_SYMBOL_REPEAT_MAX && left > PHOTO_SYMBOL_REPEAT_MAX) {
+      const roll = Math.random();
+      const pick = roll < 0.4 ? 1 : roll < 0.7 ? 2 : 3;
+      size = Math.min(maxSize, Math.max(minSize, pick));
+    }
+    const triplesSoFar = sizes.filter((s) => s === PHOTO_SYMBOL_REPEAT_MAX).length;
+    if (
+      size === PHOTO_SYMBOL_REPEAT_MAX &&
+      triplesSoFar >= COLOR_BUBBLE_SLOTS.length &&
+      minSize < PHOTO_SYMBOL_REPEAT_MAX
+    ) {
+      // Room to stay a pair. Forcing a pair when minSize is already 3
+      // would leave a copy that can only land as a 4th repeat.
+      size = Math.min(2, maxSize);
+    }
+    sizes.push(size);
+    left -= size;
+  }
+  while (left > 0) {
+    let at = -1;
+    for (let i = 0; i < sizes.length; i += 1) {
+      if (sizes[i]! >= PHOTO_SYMBOL_REPEAT_MAX) continue;
+      if (at === -1 || sizes[i]! < sizes[at]!) at = i;
+    }
+    if (at === -1) break;
+    sizes[at] = sizes[at]! + 1;
+    left -= 1;
+  }
+  return limitTripleGroups(sizes, COLOR_BUBBLE_SLOTS.length, types);
+}
+
+/** Photo body: each symbol appears 1–3 times. Motion stays a free roll. */
+export function buildPhotoBodySymbols(
+  count: number,
+  pool: readonly number[] = symbolPool("photo"),
+): number[] {
+  const types = shuffleIds(pool.length > 0 ? [...pool] : [0]);
+  const sizes = partitionPhotoRepeats(count, types.length);
+  const symbols: number[] = [];
+  sizes.forEach((size, group) => {
+    const typeId = types[group];
+    if (typeId === undefined) return;
+    for (let n = 0; n < size; n += 1) symbols.push(typeId);
+  });
+  return shuffleIds(symbols);
+}
+
+/**
+ * Symbol types that appear exactly three times, in the order their first
+ * copy sits on the body. Each gets a unique bubble color (no palette wrap).
+ */
+export function tripleBubbleColors(body: readonly number[]): Map<number, string> {
+  const counts = new Map<number, number>();
+  const firstAt = new Map<number, number>();
+  body.forEach((id, index) => {
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+    if (!firstAt.has(id)) firstAt.set(id, index);
+  });
+  const triples = [...counts.entries()]
+    .filter(([, count]) => count === PHOTO_SYMBOL_REPEAT_MAX)
+    .sort((a, b) => (firstAt.get(a[0]) ?? 0) - (firstAt.get(b[0]) ?? 0));
+  const colors = new Map<number, string>();
+  triples.forEach(([typeId], index) => {
+    const slot = COLOR_BUBBLE_SLOTS[index];
+    if (slot) colors.set(typeId, slot);
+  });
+  return colors;
+}
+
+export type ColorSequence = {
+  /** Symbol type in play, or null when any set may start. One color per set. */
+  typeId: number | null;
+  /** How many copies of that symbol have been tapped. */
+  step: number;
+  /** Symbol types whose three copies are finished. */
+  done: readonly number[];
+};
+
+export const EMPTY_COLOR_SEQUENCE: ColorSequence = {
+  typeId: null,
+  step: 0,
+  done: [],
+};
+
+/**
+ * Tap any remaining copy of the same-color set in play. A different color does
+ * not advance. Returns null when the tap does not count — caller treats that
+ * as a wrong tap. Colors are unique per set (see COLOR_BUBBLE_SLOTS).
+ */
+export function clickColorSequence(
+  body: readonly number[],
+  colors: ReadonlyMap<number, string>,
+  sequence: ColorSequence,
+  index: number,
+): ColorSequence | null {
+  const typeId = body[index];
+  if (typeId === undefined) return null;
+  if (!colors.has(typeId) || sequence.done.includes(typeId)) return null;
+  if (sequence.typeId !== null && sequence.typeId !== typeId) return null;
+  const step = sequence.typeId === typeId ? sequence.step + 1 : 1;
+  let copies = 0;
+  for (const id of body) if (id === typeId) copies += 1;
+  if (step >= copies) {
+    return { typeId: null, step: 0, done: [...sequence.done, typeId] };
+  }
+  return { typeId, step, done: sequence.done };
+}
+
+/** Drop in-progress taps; finished sets in `done` stay. */
+export function clearInProgressSequence(sequence: ColorSequence): ColorSequence {
+  if (sequence.typeId === null && sequence.step === 0) return sequence;
+  return { typeId: null, step: 0, done: sequence.done };
+}
+
+/**
+ * Mark every body copy of `typeId` as popped. Used so a wrong-color tap removes
+ * the whole set with a single error pop.
+ */
+export function popEntireColorSet(
+  body: readonly number[],
+  popped: readonly boolean[],
+  typeId: number,
+): boolean[] {
+  const next = popped.slice();
+  body.forEach((id, index) => {
+    if (id === typeId) next[index] = true;
+  });
+  return next;
+}
+
+/** Un-mark clicked copies of an interrupted in-progress set so it can restart. */
+export function unclickColorSet(
+  body: readonly number[],
+  clicked: readonly boolean[],
+  typeId: number,
+): boolean[] {
+  const next = clicked.slice();
+  body.forEach((id, index) => {
+    if (id === typeId) next[index] = false;
+  });
+  return next;
+}
+
+/**
+ * Triple sets that can no longer finish because one of their copies popped
+ * after a wrong tap. Finished sets are never lost.
+ */
+export function lostColorSets(
+  body: readonly number[],
+  colors: ReadonlyMap<number, string>,
+  popped: readonly boolean[],
+  done: readonly number[],
+): Set<number> {
+  const lost = new Set<number>();
+  popped.forEach((isPopped, index) => {
+    const typeId = body[index];
+    if (!isPopped || typeId === undefined) return;
+    if (colors.has(typeId) && !done.includes(typeId)) lost.add(typeId);
+  });
+  return lost;
+}
+
+export function outcomeForColorSets(completed: number): MatchGameOutcome {
+  const prize = prizeForMatches(completed);
+  return {
+    matches: completed,
+    prize,
+    result: prize > 0 ? "win" : "lose",
+  };
+}
+
+export function buildBodySymbols(
+  kind: SymbolCardKind = "motion",
+  count?: number,
+): number[] {
+  const total =
+    count ??
+    (kind === "photo" ? PHOTO_BODY_SYMBOL_COUNT : MOTION_BODY_SYMBOL_COUNT);
+  if (kind === "photo") return buildPhotoBodySymbols(total);
+  return randomSymbolIds(total, symbolPool(kind));
 }
 
 /** Pair-off: each top symbol consumes one matching body symbol (once). */

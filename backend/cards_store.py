@@ -17,30 +17,32 @@ from backend.cards import (
     ORIGINAL_FOREGROUND,
     ORIGINAL_ID,
     ORIGINAL_MESH,
+    MOTION_POSTER_STEM,
     PHOTO_EXTENSIONS,
     TRAILER_EXTENSIONS,
+    TRAILER_POSTER_STEM,
     CardInfo,
     CreateCardRequest,
     PhotoInfo,
     UpdateCardRequest,
+    card_hd_paths,
     card_paths,
     card_photos_dir,
     copy_video,
+    find_card_motion_poster,
     find_card_trailer,
+    find_card_trailer_poster,
     mesh_names,
     public_url,
     relative,
+    remove_card_motion_poster_files,
+    remove_card_trailer_poster_files,
     resolve_source,
     safe_card_id,
+    versioned_workspace_path,
 )
-from backend.photo_scratch_store import prune_published_photo_scratch
 from backend.db.models import Creator, MotionCard, Theme
-
-
-def _photo_counts(cards_dir: Path, card_id: str) -> tuple[int, int, int, int]:
-    from backend.cards import _photo_scratch_card_counts
-
-    return _photo_scratch_card_counts(cards_dir, card_id)
+from backend.services.video_prep import remove_hd_variants
 
 
 def _read_legacy_meta(card_dir: Path, default_label: str) -> dict:
@@ -101,28 +103,84 @@ def _row_to_info(
         return None
     meshes = mesh_names(mesh_dir)
     mesh = f"{row.id}.json"
-    done, draft, mesh_count, symbols_count = _photo_counts(cards_dir, row.id)
+    hd = card_hd_paths(root, cards_dir, row.id)
     return CardInfo(
         id=row.id,
         label=row.label,
-        background=relative(root, background),
-        foreground=relative(root, foreground),
+        background=versioned_workspace_path(root, background),
+        foreground=versioned_workspace_path(root, foreground),
+        background_hd=versioned_workspace_path(root, hd[0]) if hd else None,
+        foreground_hd=versioned_workspace_path(root, hd[1]) if hd else None,
         mesh=mesh,
         has_mesh=mesh in meshes,
         model_id=row.model_id,
         sort_order=row.sort_order,
         photos=_photos_from_json(row.photos),
-        photo_scratch_done=done,
-        photo_scratch_draft=draft,
-        photo_scratch_mesh_count=mesh_count,
-        photo_scratch_symbols_count=symbols_count,
         theme_id=row.theme_id,
         trailer=find_card_trailer(card_dir, row.id),
+        trailerPoster=find_card_trailer_poster(card_dir, row.id),
+        motionPoster=find_card_motion_poster(card_dir, row.id),
+        price=row.price,
+        tier=row.tier,
+        replay_price=row.replay_price,
+        max_win=row.max_win,
+        status=row.status if row.status in ("published", "unpublished") else "published",
     )
+
+
+def _demote_unscoped_tier(row: MotionCard) -> None:
+    """Detaching a card from its creator (or a premium card from its theme) makes it standard."""
+    if row.tier == "standard":
+        return
+    if not row.model_id or (row.tier == "premium" and not row.theme_id):
+        row.tier = "standard"
+
+
+def _validate_tier(db: Session, row: MotionCard) -> None:
+    """Premium: one per creator x theme. Ultra: one per creator.
+
+    Standard cards have no replay price or max win, so those are cleared.
+    """
+    if row.tier == "standard":
+        row.replay_price = 0
+        row.max_win = 0
+        return
+    if not row.model_id:
+        raise HTTPException(status_code=400, detail=f"A {row.tier} card needs a model")
+    clash = select(MotionCard.id).where(
+        MotionCard.id != row.id,
+        MotionCard.tier == row.tier,
+        MotionCard.model_id == row.model_id,
+    )
+    if row.tier == "premium":
+        if not row.theme_id:
+            raise HTTPException(status_code=400, detail="A premium card needs a theme")
+        clash = clash.where(MotionCard.theme_id == row.theme_id)
+    # Autoflush would hit the partial unique index before this friendlier check.
+    with db.no_autoflush:
+        existing = db.scalar(clash.limit(1))
+    if existing is not None:
+        scope = f"{row.model_id} / {row.theme_id}" if row.tier == "premium" else row.model_id
+        raise HTTPException(
+            status_code=409,
+            detail=f"{scope} already has a {row.tier} card: {existing}",
+        )
 
 
 def _card_count(db: Session) -> int:
     return int(db.scalar(select(func.count()).select_from(MotionCard)) or 0)
+
+
+def _clear_models_defaulting_to_card(db: Session, card_id: str) -> None:
+    """Drop invite-demo flags that pointed at this card (delete or reassign)."""
+    cleaned = (card_id or "").strip()
+    if not cleaned:
+        return
+    for creator in db.scalars(
+        select(Creator).where(Creator.default_modal_card_id == cleaned)
+    ).all():
+        creator.default_modal = False
+        creator.default_modal_card_id = None
 
 
 def _validate_model_id(db: Session, model_id: str | None) -> str | None:
@@ -231,16 +289,142 @@ def list_cards(
     root: Path,
     cards_dir: Path,
     mesh_dir: Path,
+    *,
+    player_catalog: bool = False,
 ) -> list[CardInfo]:
+    # player_catalog drops unpublished rows. Owned unpublished cards resolve via the board.
     cards = [_original_card(root, cards_dir, mesh_dir)]
     rows = db.scalars(
         select(MotionCard).order_by(MotionCard.model_id.nullsfirst(), MotionCard.sort_order, MotionCard.id)
     ).all()
     for row in rows:
+        if player_catalog and row.status != "published":
+            continue
         info = _row_to_info(row, root, cards_dir, mesh_dir)
         if info is not None:
             cards.append(info)
     return cards
+
+
+def _motion_poster_url(root: Path, cards_dir: Path, card_id: str) -> str | None:
+    del root  # poster helpers take card_dir + card_id
+    card_dir = cards_dir / card_id
+    poster = find_card_motion_poster(card_dir, card_id)
+    if poster:
+        return poster
+    return find_card_trailer_poster(card_dir, card_id)
+
+
+def motion_shelf_dict(
+    row: MotionCard,
+    root: Path,
+    cards_dir: Path,
+    mesh_dir: Path,
+) -> dict[str, Any] | None:
+    """Slim player shelf row — same readiness gate as play (mp4s + mesh)."""
+    card_dir = cards_dir / row.id
+    if not (card_dir / "background.mp4").is_file() or not (card_dir / "foreground.mp4").is_file():
+        return None
+    if f"{row.id}.json" not in mesh_names(mesh_dir):
+        return None
+    return {
+        "id": row.id,
+        "label": row.label,
+        "modelId": row.model_id,
+        "themeId": row.theme_id,
+        "tier": row.tier,
+        "sortOrder": row.sort_order,
+        "price": row.price,
+        "replayPrice": row.replay_price,
+        "maxWin": row.max_win,
+        "poster": _motion_poster_url(root, cards_dir, row.id),
+    }
+
+
+def motion_play_dict(
+    row: MotionCard,
+    root: Path,
+    cards_dir: Path,
+    mesh_dir: Path,
+) -> dict[str, Any] | None:
+    """Player play payload for one published motion card."""
+    card_dir = cards_dir / row.id
+    background = card_dir / "background.mp4"
+    foreground = card_dir / "foreground.mp4"
+    if not background.is_file() or not foreground.is_file():
+        return None
+    meshes = mesh_names(mesh_dir)
+    mesh_name = f"{row.id}.json"
+    if mesh_name not in meshes:
+        return None
+    hd = card_hd_paths(root, cards_dir, row.id)
+    return {
+        "id": row.id,
+        "label": row.label,
+        "modelId": row.model_id,
+        "themeId": row.theme_id,
+        "background": public_url(versioned_workspace_path(root, background)),
+        "foreground": public_url(versioned_workspace_path(root, foreground)),
+        "backgroundHd": (
+            public_url(versioned_workspace_path(root, hd[0])) if hd else None
+        ),
+        "foregroundHd": (
+            public_url(versioned_workspace_path(root, hd[1])) if hd else None
+        ),
+        "mesh": public_url(f"mesh/{mesh_name}"),
+        "poster": _motion_poster_url(root, cards_dir, row.id),
+        "chromaKey": row.id == ORIGINAL_ID,
+    }
+
+
+def list_motion_shelf(
+    db: Session,
+    root: Path,
+    cards_dir: Path,
+    mesh_dir: Path,
+) -> list[dict[str, Any]]:
+    rows = db.scalars(
+        select(MotionCard)
+        .where(MotionCard.status == "published")
+        .order_by(MotionCard.model_id.nullsfirst(), MotionCard.sort_order, MotionCard.id)
+    ).all()
+    shelf: list[dict[str, Any]] = []
+    for row in rows:
+        entry = motion_shelf_dict(row, root, cards_dir, mesh_dir)
+        if entry is not None:
+            shelf.append(entry)
+    return shelf
+
+
+def get_motion_play(
+    db: Session,
+    root: Path,
+    cards_dir: Path,
+    mesh_dir: Path,
+    card_id: str,
+) -> dict[str, Any] | None:
+    if card_id == ORIGINAL_ID:
+        # Lab / operator demo card — not a store shelf item, but playable.
+        meshes = mesh_names(mesh_dir)
+        if ORIGINAL_MESH not in meshes:
+            return None
+        return {
+            "id": ORIGINAL_ID,
+            "label": "Original",
+            "modelId": None,
+            "themeId": None,
+            "background": public_url(ORIGINAL_BACKGROUND),
+            "foreground": public_url(ORIGINAL_FOREGROUND),
+            "backgroundHd": None,
+            "foregroundHd": None,
+            "mesh": public_url(f"mesh/{ORIGINAL_MESH}"),
+            "poster": None,
+            "chromaKey": True,
+        }
+    row = db.get(MotionCard, card_id)
+    if row is None or row.status != "published":
+        return None
+    return motion_play_dict(row, root, cards_dir, mesh_dir)
 
 
 def get_card(
@@ -300,6 +484,7 @@ def create_card(
     card_dir.mkdir(parents=True, exist_ok=True)
     copy_video(resolve_source(root, request.background), background_dst)
     copy_video(resolve_source(root, request.foreground), foreground_dst)
+    remove_hd_variants(background_dst, foreground_dst)
 
     now = datetime.now(timezone.utc)
     row = MotionCard(
@@ -309,9 +494,14 @@ def create_card(
         theme_id=theme_id,
         sort_order=sort_order,
         photos=[],
+        price=request.price,
+        tier=request.tier,
+        replay_price=request.replay_price,
+        max_win=request.max_win,
         created_at=now,
         updated_at=now,
     )
+    _validate_tier(db, row)
     db.add(row)
     db.flush()
     write_cards_index(db, root, cards_dir, mesh_dir)
@@ -346,6 +536,9 @@ def update_card(
         copy_video(resolve_source(root, request.background), background_dst)
     if request.foreground is not None:
         copy_video(resolve_source(root, request.foreground), foreground_dst)
+    if request.background is not None or request.foreground is not None:
+        # Replacing either clip breaks the HD pair's sync with the new delivery pair.
+        remove_hd_variants(background_dst, foreground_dst)
 
     set_fields = request.model_fields_set
     if request.label is not None:
@@ -359,6 +552,9 @@ def update_card(
         new_model = _validate_model_id(db, request.model_id)
         if new_model and new_model != previous and request.sort_order is None:
             row.sort_order = _next_sort_order(db, new_model)
+        if new_model != previous:
+            # Card left its owner — drop any invite-demo flag that pointed at it.
+            _clear_models_defaulting_to_card(db, row.id)
         row.model_id = new_model
 
     if request.sort_order is not None:
@@ -366,6 +562,13 @@ def update_card(
 
     if "theme_id" in set_fields:
         row.theme_id = _validate_theme_id(db, request.theme_id)
+
+    _demote_unscoped_tier(row)
+    for field in ("price", "tier", "replay_price", "max_win", "status"):
+        value = getattr(request, field)
+        if value is not None:
+            setattr(row, field, value)
+    _validate_tier(db, row)
 
     row.updated_at = datetime.now(timezone.utc)
     db.flush()
@@ -388,6 +591,8 @@ def set_card_theme_id(
     if row is None:
         raise HTTPException(status_code=404, detail=f"Card not found: {card_id}")
     row.theme_id = _validate_theme_id(db, theme_id) if theme_id else None
+    _demote_unscoped_tier(row)
+    _validate_tier(db, row)
     row.updated_at = datetime.now(timezone.utc)
     db.flush()
     write_cards_index(db, root, cards_dir, mesh_dir)
@@ -447,13 +652,12 @@ def delete_card(
     work_dir = root / ".tmp" / "video-flow" / card_id
     found = row is not None or card_dir.exists() or mesh_path.exists() or work_dir.exists()
     if not found:
-        removed = prune_published_photo_scratch(db, root, card_id)
-        if not removed:
-            raise HTTPException(status_code=404, detail=f"Card not found: {card_id}")
-        write_cards_index(db, root, cards_dir, mesh_dir)
-        return
+        raise HTTPException(status_code=404, detail=f"Card not found: {card_id}")
 
     if row is not None:
+        # FK only nulls default_modal_card_id; clear the flag so dashboards
+        # and pick_default_modal_demo stay aligned.
+        _clear_models_defaulting_to_card(db, row.id)
         db.delete(row)
         db.flush()
 
@@ -462,8 +666,11 @@ def delete_card(
     if mesh_path.is_file():
         mesh_path.unlink()
     if work_dir.exists():
-        shutil.rmtree(work_dir)
-    prune_published_photo_scratch(db, root, card_id)
+        from backend.db.models import PhotoSet
+
+        # Migrated photo sets reuse the card id and still read Video Flow Setup paths.
+        if db.get(PhotoSet, card_id) is None:
+            shutil.rmtree(work_dir)
     write_cards_index(db, root, cards_dir, mesh_dir)
 
 
@@ -554,6 +761,58 @@ async def upload_card_trailer(
     return get_card(db, root, cards_dir, mesh_dir, card_id)
 
 
+async def upload_card_trailer_poster(
+    db: Session,
+    root: Path,
+    cards_dir: Path,
+    mesh_dir: Path,
+    card_id: str,
+    upload: UploadFile,
+) -> CardInfo:
+    if card_id == ORIGINAL_ID:
+        raise HTTPException(status_code=400, detail="Cannot upload a trailer poster for the original card")
+    get_card(db, root, cards_dir, mesh_dir, card_id)
+    original = Path(upload.filename or "").name
+    ext = Path(original).suffix.lower()
+    if ext not in PHOTO_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Trailer poster must be JPG, PNG, or WebP")
+    data = await upload.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="Uploaded trailer poster is empty")
+    card_dir = cards_dir / card_id
+    card_dir.mkdir(parents=True, exist_ok=True)
+    remove_card_trailer_poster_files(card_dir)
+    (card_dir / f"{TRAILER_POSTER_STEM}{ext}").write_bytes(data)
+    write_cards_index(db, root, cards_dir, mesh_dir)
+    return get_card(db, root, cards_dir, mesh_dir, card_id)
+
+
+async def upload_card_motion_poster(
+    db: Session,
+    root: Path,
+    cards_dir: Path,
+    mesh_dir: Path,
+    card_id: str,
+    upload: UploadFile,
+) -> CardInfo:
+    if card_id == ORIGINAL_ID:
+        raise HTTPException(status_code=400, detail="Cannot upload a motion poster for the original card")
+    get_card(db, root, cards_dir, mesh_dir, card_id)
+    original = Path(upload.filename or "").name
+    ext = Path(original).suffix.lower()
+    if ext not in PHOTO_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Motion poster must be JPG, PNG, or WebP")
+    data = await upload.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="Uploaded motion poster is empty")
+    card_dir = cards_dir / card_id
+    card_dir.mkdir(parents=True, exist_ok=True)
+    remove_card_motion_poster_files(card_dir)
+    (card_dir / f"{MOTION_POSTER_STEM}{ext}").write_bytes(data)
+    write_cards_index(db, root, cards_dir, mesh_dir)
+    return get_card(db, root, cards_dir, mesh_dir, card_id)
+
+
 def delete_card_trailer(
     db: Session,
     root: Path,
@@ -573,6 +832,41 @@ def delete_card_trailer(
             removed = True
     if not removed:
         raise HTTPException(status_code=404, detail=f"Trailer not found for card: {card_id}")
+    remove_card_trailer_poster_files(card_dir)
+    write_cards_index(db, root, cards_dir, mesh_dir)
+    return get_card(db, root, cards_dir, mesh_dir, card_id)
+
+
+def delete_card_trailer_poster(
+    db: Session,
+    root: Path,
+    cards_dir: Path,
+    mesh_dir: Path,
+    card_id: str,
+) -> CardInfo:
+    if card_id == ORIGINAL_ID:
+        raise HTTPException(status_code=400, detail="Cannot delete a trailer poster for the original card")
+    get_card(db, root, cards_dir, mesh_dir, card_id)
+    card_dir = cards_dir / card_id
+    if not remove_card_trailer_poster_files(card_dir):
+        raise HTTPException(status_code=404, detail=f"Trailer poster not found for card: {card_id}")
+    write_cards_index(db, root, cards_dir, mesh_dir)
+    return get_card(db, root, cards_dir, mesh_dir, card_id)
+
+
+def delete_card_motion_poster(
+    db: Session,
+    root: Path,
+    cards_dir: Path,
+    mesh_dir: Path,
+    card_id: str,
+) -> CardInfo:
+    if card_id == ORIGINAL_ID:
+        raise HTTPException(status_code=400, detail="Cannot delete a motion poster for the original card")
+    get_card(db, root, cards_dir, mesh_dir, card_id)
+    card_dir = cards_dir / card_id
+    if not remove_card_motion_poster_files(card_dir):
+        raise HTTPException(status_code=404, detail=f"Motion poster not found for card: {card_id}")
     write_cards_index(db, root, cards_dir, mesh_dir)
     return get_card(db, root, cards_dir, mesh_dir, card_id)
 
@@ -584,14 +878,22 @@ def card_model_theme_ids(db: Session, card_id: str) -> tuple[str | None, str | N
     return row.model_id, row.theme_id
 
 
-def list_cards_standalone(root: Path, cards_dir: Path, mesh_dir: Path) -> list[CardInfo]:
+def list_cards_standalone(
+    root: Path,
+    cards_dir: Path,
+    mesh_dir: Path,
+    *,
+    player_catalog: bool = False,
+) -> list[CardInfo]:
     import backend.db.engine as db_engine
 
     db_engine.get_engine()
     assert db_engine.SessionLocal is not None
     session = db_engine.SessionLocal()
     try:
-        return list_cards(session, root, cards_dir, mesh_dir)
+        return list_cards(
+            session, root, cards_dir, mesh_dir, player_catalog=player_catalog
+        )
     finally:
         session.close()
 

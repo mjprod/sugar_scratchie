@@ -18,17 +18,20 @@ import numpy as np
 from PIL import Image
 from scipy import ndimage
 
-from backend.services.photo_canvas import CANVAS_HEIGHT, CANVAS_WIDTH, cover_to_canvas
+from backend.services.photo_canvas import (
+    CANVAS_HEIGHT,
+    CANVAS_WIDTH,
+    MATCH_HEIGHT,
+    MATCH_SCALE,
+    MATCH_WIDTH,
+    cover_to_canvas,
+)
 from backend.services.photo_cutout import (
     MAX_SEG_SIDE,
     _load_generator,
     _person_mask_keep_holes,
     _resize_max_side,
 )
-
-MATCH_SCALE = 3
-MATCH_WIDTH = CANVAS_WIDTH * MATCH_SCALE
-MATCH_HEIGHT = CANVAS_HEIGHT * MATCH_SCALE
 
 POSE_WIDTH_RATIO_MIN = 0.72
 POSE_WIDTH_RATIO_MAX = 1.38

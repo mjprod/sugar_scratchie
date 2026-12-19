@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../shared/api";
+import { fetchModelMainPicturePath } from "../shared/models";
+import { readCurrentModelId, readMainPictureRequest, writeCurrentModelId } from "../shared/currentModel";
 import { labelFromProjectId } from "./projects";
 import type { VideoFlowProject } from "./projects";
 import {
@@ -10,7 +12,20 @@ import {
   dressPromptForThemeWithReference,
   isStockBackgroundMotionPromptText,
   isStockDressPromptText,
+  DEFAULT_PICTURE_MODELS,
+  defaultPicturePrompts,
+  isStockPictureTakePrompt,
+  normalizePictureModels,
+  normalizePicturePrompts,
   normalizeTheme,
+  pictureCompareModeOf,
+  picturePromptForTake,
+  pictureVariationCountOf,
+  type PictureCompareMode,
+  type PictureModels,
+  type PicturePrompts,
+  type PictureTake,
+  type PictureVariationCount,
   parseVideoFlowJson,
   stringifyVideoFlowJson,
   type VideoFlowJson,
@@ -53,12 +68,60 @@ type HealthResponse = {
   ok: boolean;
   xai_key_loaded: boolean;
   wavespeed_key_loaded: boolean;
+  bfl_key_loaded?: boolean;
+  flux_klein_url_set?: boolean;
 };
 
 function looksLikeWorkspaceRootPath(value: string): boolean {
   const trimmed = value.trim();
   if (!trimmed || trimmed === "/" || trimmed === ".") return true;
   return /(?:^|\/)sugar_scratchie\/?$/.test(trimmed);
+}
+
+const DRAFT_SAVE_ERROR_PREFIX = "Could not save card settings";
+
+function draftSaveErrorMessage(caught: unknown): string {
+  const raw = caught instanceof Error ? caught.message : String(caught);
+  if (raw.includes("operator-unauthorized")) {
+    return `${DRAFT_SAVE_ERROR_PREFIX}: dashboard session expired — sign in again at /dashboard/login, then re-pick the theme.`;
+  }
+  return `${DRAFT_SAVE_ERROR_PREFIX}: ${raw}`;
+}
+
+function isAbortError(caught: unknown): boolean {
+  return caught instanceof Error && caught.name === "AbortError";
+}
+
+type PromptSnapshot = {
+  picturePrompts: PicturePrompts;
+  backgroundMotionPrompt: string;
+  dressPrompt: string;
+  dressReferenceImage: string;
+  backgroundVideoModel: string;
+  dressVideoModel: string;
+  enhancePrompt: boolean;
+  overlapPrompt: string;
+  overlapPromptEnabled: boolean;
+};
+
+function promptFingerprint(input: PromptSnapshot): string {
+  return JSON.stringify([
+    input.picturePrompts,
+    input.backgroundMotionPrompt,
+    input.dressPrompt,
+    input.dressReferenceImage,
+    input.backgroundVideoModel,
+    input.dressVideoModel,
+    input.enhancePrompt,
+    input.overlapPrompt,
+    input.overlapPromptEnabled,
+  ]);
+}
+
+function serverUpdatedMs(updatedAt: number | undefined): number {
+  const stamp = updatedAt ?? 0;
+  if (!stamp) return 0;
+  return stamp > 10_000_000_000 ? stamp : stamp * 1000;
 }
 
 function draftPayload(
@@ -70,6 +133,10 @@ function draftPayload(
     // Never persist the workspace root as the source image (corrupt save).
     image: looksLikeWorkspaceRootPath(draft.image) ? "" : draft.image,
     theme: draft.theme || DEFAULT_THEME,
+    picture_prompts: draft.picturePrompts,
+    picture_variation_count: draft.pictureVariationCount,
+    picture_compare_mode: draft.pictureCompareMode,
+    picture_models: draft.pictureModels,
     background_motion_prompt:
       draft.backgroundMotionPrompt || flow.defaults.background_motion_prompt,
     foreground_motion_prompt:
@@ -85,18 +152,32 @@ function draftPayload(
     mesh_tune: meshTuneToApi(draft.meshTune),
     write_webm: draft.writeWebm,
     compress_preset: draft.compressPreset,
-    source_mode: draft.sourceMode,
+    source_mode: "upload",
     source_prompt: draft.sourcePrompt,
     face_image: draft.faceImage,
+    bikini_image: draft.bikiniImage,
     base_image: draft.baseImage,
     provider: draft.aiProvider,
     image_model: draft.sourceImageModel,
     background_video_model: draft.backgroundVideoModel,
     dress_video_model: draft.dressVideoModel,
+    overlap_prompt: draft.overlapPrompt,
+    overlap_prompt_enabled: draft.overlapPromptEnabled,
   };
 }
 
-export function useVideoFlowState() {
+export type UseVideoFlowStateOptions = {
+  /** Picture Flow: skip /api/jobs polling and background /api/health refresh. */
+  disableBackgroundRefresh?: boolean;
+  /** Picture Flow: skip localStorage + server draft autosave. */
+  disableDraftAutosave?: boolean;
+  /** Keep ?card= in the URL on boot (shareable Picture Flow links). */
+  preserveCardQuery?: boolean;
+};
+
+export function useVideoFlowState(options: UseVideoFlowStateOptions = {}) {
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
   const storedFlow = readStoredFlowJson();
   const initialFlow = storedFlow
     ? parseVideoFlowJson(stringifyVideoFlowJson(storedFlow))
@@ -120,14 +201,42 @@ export function useVideoFlowState() {
     typeof window !== "undefined"
       ? new URLSearchParams(window.location.search).get("card")?.trim() || ""
       : "";
+  const bootModelId =
+    typeof window !== "undefined" ? readCurrentModelId() : "";
   // URL ?card= wins over localStorage. Never hydrate image/label from a draft
   // that belongs to a different card — that caused Shine 4 to show Shine 3's image.
+  // A girl chosen on Models wins over another girl's last card. A draft with no
+  // girl does not belong to every girl — that kept the previous card open.
+  const storedModelId = storedDraft?.modelId?.trim() ?? "";
+  const storedMatchesGirl = !bootModelId || storedModelId === bootModelId;
   const hydrateFromStored =
-    Boolean(storedDraft?.cardId) && (!bootCardId || storedDraft?.cardId === bootCardId);
+    Boolean(storedDraft?.cardId) &&
+    (!bootCardId || storedDraft?.cardId === bootCardId) &&
+    storedMatchesGirl;
 
-  const [image, setImage] = useState(hydrateFromStored ? (storedDraft?.image ?? "") : "");
+  const [image, setImage] = useState(
+    hydrateFromStored && !looksLikeWorkspaceRootPath(storedDraft?.image ?? "")
+      ? (storedDraft?.image ?? "")
+      : "",
+  );
   const [theme, setTheme] = useState(
     hydrateFromStored ? (storedDraft?.theme?.trim() || DEFAULT_THEME) : DEFAULT_THEME,
+  );
+  const [pictureVariationCount, setPictureVariationCount] = useState<PictureVariationCount>(
+    hydrateFromStored ? pictureVariationCountOf(storedDraft?.pictureVariationCount) : 3,
+  );
+  const [pictureCompareMode, setPictureCompareMode] = useState<PictureCompareMode>(
+    hydrateFromStored ? pictureCompareModeOf(storedDraft?.pictureCompareMode) : "prompts",
+  );
+  const [pictureModels, setPictureModels] = useState<PictureModels>(
+    hydrateFromStored
+      ? normalizePictureModels(storedDraft?.pictureModels, storedDraft?.sourceImageModel)
+      : DEFAULT_PICTURE_MODELS,
+  );
+  const [picturePrompts, setPicturePrompts] = useState<PicturePrompts>(
+    hydrateFromStored
+      ? (storedDraft?.picturePrompts ?? defaultPicturePrompts(storedDraft?.theme ?? DEFAULT_THEME))
+      : defaultPicturePrompts(DEFAULT_THEME),
   );
   const [backgroundMotionPrompt, setBackgroundMotionPrompt] = useState(
     hydrateFromStored
@@ -144,13 +253,24 @@ export function useVideoFlowState() {
       ? (storedDraft?.dressReferenceImage ?? flow.defaults.dress_reference_image)
       : flow.defaults.dress_reference_image,
   );
-  const [cardId, setCardId] = useState(
-    () => bootCardId || storedDraft?.cardId || readActiveProjectId(),
-  );
+  // Another girl's last card must not become the open id. Hydrating her id with
+  // this girl's empty image and theme makes the persist effect overwrite her draft.
+  const [cardId, setCardId] = useState(() => {
+    if (bootCardId) return bootCardId;
+    if (!storedMatchesGirl) return "";
+    return storedDraft?.cardId || readActiveProjectId();
+  });
   const [cardLabel, setCardLabel] = useState(
     hydrateFromStored ? (storedDraft?.cardLabel ?? "") : "",
   );
-  const [modelId, setModelId] = useState(hydrateFromStored ? (storedDraft?.modelId ?? "") : "");
+  const [modelId, setModelIdState] = useState(
+    hydrateFromStored ? (storedDraft?.modelId ?? "") : bootModelId,
+  );
+  const modelIdRef = useRef(modelId);
+  const setModelId = useCallback((next: string) => {
+    modelIdRef.current = next;
+    setModelIdState(next);
+  }, []);
   const [writeWebm, setWriteWebm] = useState(storedDraft?.writeWebm ?? flow.defaults.write_webm);
   const [compressPreset, setCompressPreset] = useState<CompressPreset>(
     storedDraft?.compressPreset ?? parseCompressPreset(flow.defaults.compress_preset),
@@ -160,12 +280,13 @@ export function useVideoFlowState() {
     storedDraft?.tracker ?? flow.defaults.tracker,
   );
   const [meshTune, setMeshTune] = useState(storedDraft?.meshTune ?? DEFAULT_MESH_TUNE);
-  const [sourceMode, setSourceMode] = useState<SourceImageMode>(storedDraft?.sourceMode ?? "upload");
+  const [sourceMode, setSourceMode] = useState<SourceImageMode>("upload");
   const [sourcePrompt, setSourcePrompt] = useState(() => {
     const saved = storedDraft?.sourcePrompt || DEFAULT_PORTRAIT_PROMPT;
     return isStockPortraitPrompt(saved) ? DEFAULT_PORTRAIT_PROMPT : saved;
   });
   const [faceImage, setFaceImage] = useState(storedDraft?.faceImage ?? "");
+  const [bikiniImage, setBikiniImage] = useState(storedDraft?.bikiniImage ?? "");
   const [baseImage, setBaseImage] = useState(storedDraft?.baseImage ?? "");
   const [aiProvider, setAiProvider] = useState<AiProvider>(
     storedDraft?.aiProvider ?? DEFAULT_SOURCE_IMAGE_PROVIDER,
@@ -179,10 +300,17 @@ export function useVideoFlowState() {
   const [dressVideoModel, setDressVideoModel] = useState<DressVideoModel>(
     storedDraft?.dressVideoModel ?? DEFAULT_DRESS_VIDEO_MODEL,
   );
+  const [overlapPrompt, setOverlapPrompt] = useState(
+    hydrateFromStored ? (storedDraft?.overlapPrompt ?? "") : "",
+  );
+  const [overlapPromptEnabled, setOverlapPromptEnabled] = useState(
+    hydrateFromStored ? storedDraft?.overlapPromptEnabled === true : false,
+  );
 
   const canUseGrok = Boolean(health?.xai_key_loaded);
   const canUseWavespeed = Boolean(health?.wavespeed_key_loaded);
   const canUseSourceAi = canUseAiProvider(aiProvider, health);
+  const kleinReady = Boolean(health?.bfl_key_loaded || health?.flux_klein_url_set);
   const activeProjectId = cardId.trim();
 
   async function refreshHealth() {
@@ -209,6 +337,30 @@ export function useVideoFlowState() {
   const selectionTokenRef = useRef(0);
   const desiredCardIdRef = useRef(cardId.trim());
   const switchingCardRef = useRef(false);
+  // The mount effect may still be choosing her card. Saving before that lands
+  // posts the blank setup onto whoever cardId points at.
+  const bootPendingRef = useRef(true);
+  const draftSaveSeqRef = useRef(0);
+  const draftAbortRef = useRef<AbortController | null>(null);
+  const draftTimerRef = useRef(0);
+  const latestPersistRef = useRef<Promise<void>>(Promise.resolve());
+  const initialPromptFingerprint = promptFingerprint({
+    picturePrompts,
+    backgroundMotionPrompt,
+    dressPrompt,
+    dressReferenceImage,
+    backgroundVideoModel,
+    dressVideoModel,
+    enhancePrompt,
+    overlapPrompt,
+    overlapPromptEnabled,
+  });
+  const lastSavedPromptFingerprint = useRef(initialPromptFingerprint);
+  const latestPromptFingerprint = useRef(initialPromptFingerprint);
+  const enhancePromptRef = useRef(enhancePrompt);
+  enhancePromptRef.current = enhancePrompt;
+  const [promptsDirty, setPromptsDirty] = useState(false);
+  const [draftSaving, setDraftSaving] = useState(false);
   const projectsRef = useRef(projects);
   projectsRef.current = projects;
 
@@ -229,32 +381,84 @@ export function useVideoFlowState() {
         : serverTheme || DEFAULT_THEME;
     const serverRef = (draft.dressReferenceImage ?? "").trim();
     const localRef = sameCard ? (local.dressReferenceImage ?? "").trim() : "";
-    const dressRefToApply = serverRef || localRef;
-    // Face identity reference: a server draft saved before the debounced POST
-    // fires has an empty face_image — never let it wipe a freshly picked face.
+    let dressRefToApply = serverRef || localRef;
     const serverFace = (draft.faceImage ?? "").trim();
     const localFace = sameCard ? (local.faceImage ?? "").trim() : "";
-    const faceToApply = serverFace || localFace;
+    const serverBikini = (draft.bikiniImage ?? "").trim();
+    const localBikini = sameCard ? (local.bikiniImage ?? "").trim() : "";
     const serverBase = (draft.baseImage ?? "").trim();
     const localBase = sameCard ? (local.baseImage ?? "").trim() : "";
     const baseToApply = serverBase || localBase;
-    const localImage = sameCard ? (local.image ?? "").trim() : "";
-    const serverImage = (draft.image ?? "").trim();
-    // Never keep a path that is the workspace root (debounce/save race bug).
-    const imageLooksLikeRoot =
-      serverImage === "/" ||
-      serverImage.endsWith("/sugar_scratchie") ||
-      serverImage === ".";
+    const localImageRaw = sameCard ? (local.image ?? "").trim() : "";
+    const serverImageRaw = (draft.image ?? "").trim();
+    const localImage = looksLikeWorkspaceRootPath(localImageRaw) ? "" : localImageRaw;
+    const serverImage = looksLikeWorkspaceRootPath(serverImageRaw) ? "" : serverImageRaw;
+    // localStorage is written on each keystroke. A server draft fetched while
+    // that save is still in flight is older — keep the photo the operator just picked.
+    const localUpdatedMs = sameCard ? (local?.localUpdatedAt ?? 0) : 0;
+    const localPromptsNewer = localUpdatedMs > serverUpdatedMs(draft.updatedAt) + 1500;
     const imageToApply =
-      serverImage && !imageLooksLikeRoot
-        ? serverImage
-        : localImage && !localImage.endsWith("/sugar_scratchie")
-          ? localImage
-          : serverImage;
+      localPromptsNewer && localImage ? localImage : serverImage || localImage;
+    // A server draft saved before the debounced POST has the previous girl's
+    // face or bikini — never let it wipe the photo just picked.
+    const faceToApply = localPromptsNewer && localFace ? localFace : serverFace || localFace;
+    const bikiniToApply =
+      localPromptsNewer && localBikini ? localBikini : serverBikini || localBikini;
 
     let motion =
       draft.backgroundMotionPrompt || draft.foregroundMotionPrompt || "";
     let dress = draft.dressPrompt || "";
+    let picturePromptsToApply = normalizePicturePrompts(
+      draft.picturePrompts,
+      themeToApply,
+      undefined,
+    );
+    // Same clock as the photo above — keep prompts typed while the save is in flight.
+    if (localPromptsNewer) dressRefToApply = localRef;
+    const localPrompts = sameCard ? local?.picturePrompts : undefined;
+    if (localPromptsNewer && local) {
+      const localMotion = (local.backgroundMotionPrompt || local.foregroundMotionPrompt || "").trim();
+      const localDress = (local.dressPrompt || "").trim();
+      if (localMotion) motion = localMotion;
+      if (localDress) dress = localDress;
+      if (localPrompts?.some((text) => (text ?? "").trim())) {
+        picturePromptsToApply = normalizePicturePrompts(localPrompts, themeToApply);
+      }
+    } else if (localPrompts) {
+      picturePromptsToApply = picturePromptsToApply.map((text, index) => {
+        const take = (index + 1) as PictureTake;
+        const localText = (localPrompts[index] ?? "").trim();
+        if (
+          localText &&
+          !isStockPictureTakePrompt(localText, themeToApply, take) &&
+          isStockPictureTakePrompt(text, themeToApply, take)
+        ) {
+          return localText;
+        }
+        return text;
+      }) as PicturePrompts;
+    }
+    if (!localPromptsNewer && local) {
+      const localDress = (local.dressPrompt || "").trim();
+      if (
+        localDress &&
+        !isStockDressPromptText(localDress, themeToApply) &&
+        isStockDressPromptText(dress, themeToApply)
+      ) {
+        dress = localDress;
+      }
+      const localMotion = (local.backgroundMotionPrompt || local.foregroundMotionPrompt || "").trim();
+      if (
+        localMotion &&
+        !isStockBackgroundMotionPromptText(localMotion, themeToApply) &&
+        isStockBackgroundMotionPromptText(motion, themeToApply)
+      ) {
+        motion = localMotion;
+      }
+    }
+    if (isStockBackgroundMotionPromptText(motion, themeToApply)) {
+      motion = backgroundMotionPromptForTheme(themeToApply);
+    }
     // If we kept a local theme the server lacked, rewrite stock prompts to match.
     if (
       themeToApply !== serverTheme &&
@@ -272,40 +476,119 @@ export function useVideoFlowState() {
     } else if (dressRefToApply && isStockDressPromptText(dress, themeToApply)) {
       dress = dressPromptForThemeWithReference(themeToApply);
     }
+    picturePromptsToApply = picturePromptsToApply.map((text, index) => {
+      const take = (index + 1) as PictureTake;
+      if (
+        isStockPictureTakePrompt(text, serverTheme || DEFAULT_THEME, take) ||
+        isStockPictureTakePrompt(text, themeToApply, take)
+      ) {
+        return picturePromptForTake(themeToApply, take);
+      }
+      return text;
+    }) as PicturePrompts;
 
     setImage(imageToApply);
     setTheme(themeToApply);
+    setPicturePrompts(picturePromptsToApply);
+    setPictureVariationCount(pictureVariationCountOf(draft.pictureVariationCount));
+    setPictureCompareMode(pictureCompareModeOf(draft.pictureCompareMode));
+    setPictureModels(normalizePictureModels(draft.pictureModels, draft.sourceImageModel));
     setBackgroundMotionPrompt(motion);
     setDressPrompt(dress);
     setDressReferenceImage(dressRefToApply);
     setCardId(draft.cardId);
     setCardLabel(draft.cardLabel);
     setModelId(draft.modelId);
+    if (draft.modelId.trim()) writeCurrentModelId(draft.modelId);
     setWriteWebm(draft.writeWebm);
     setCompressPreset(draft.compressPreset ?? "mobile");
     setResolution(draft.resolution);
     setTracker(draft.tracker);
     setMeshTune(draft.meshTune ?? DEFAULT_MESH_TUNE);
-    setSourceMode(draft.sourceMode);
+    setSourceMode("upload");
     setSourcePrompt(
       isStockPortraitPrompt(draft.sourcePrompt) ? DEFAULT_PORTRAIT_PROMPT : draft.sourcePrompt || DEFAULT_PORTRAIT_PROMPT,
     );
     setFaceImage(faceToApply);
+    setBikiniImage(bikiniToApply);
     setBaseImage(baseToApply);
     setAiProvider(draft.aiProvider);
     setSourceImageModel(draft.sourceImageModel);
-    setBackgroundVideoModel(draft.backgroundVideoModel);
-    setDressVideoModel(draft.dressVideoModel ?? DEFAULT_DRESS_VIDEO_MODEL);
+    const backgroundVideoModelToApply =
+      localPromptsNewer && local?.backgroundVideoModel
+        ? local.backgroundVideoModel
+        : draft.backgroundVideoModel;
+    const dressVideoModelToApply =
+      localPromptsNewer && local?.dressVideoModel
+        ? local.dressVideoModel
+        : (draft.dressVideoModel ?? DEFAULT_DRESS_VIDEO_MODEL);
+    setBackgroundVideoModel(backgroundVideoModelToApply);
+    setDressVideoModel(dressVideoModelToApply);
+    let overlapPromptToApply = draft.overlapPrompt ?? "";
+    let overlapEnabledToApply = draft.overlapPromptEnabled === true;
+    if (sameCard && local) {
+      if (localPromptsNewer) {
+        overlapPromptToApply = local.overlapPrompt ?? "";
+        overlapEnabledToApply = local.overlapPromptEnabled === true;
+      } else if (!overlapPromptToApply.trim() && (local.overlapPrompt ?? "").trim()) {
+        overlapPromptToApply = local.overlapPrompt ?? "";
+        overlapEnabledToApply = local.overlapPromptEnabled === true;
+      }
+    }
+    setOverlapPrompt(overlapPromptToApply);
+    setOverlapPromptEnabled(overlapEnabledToApply);
+    const appliedFingerprint = promptFingerprint({
+      picturePrompts: picturePromptsToApply,
+      backgroundMotionPrompt: motion,
+      dressPrompt: dress,
+      dressReferenceImage: dressRefToApply,
+      backgroundVideoModel: backgroundVideoModelToApply,
+      dressVideoModel: dressVideoModelToApply,
+      enhancePrompt: enhancePromptRef.current,
+      overlapPrompt: overlapPromptToApply,
+      overlapPromptEnabled: overlapEnabledToApply,
+    });
+    latestPromptFingerprint.current = appliedFingerprint;
+    if (!localPromptsNewer) lastSavedPromptFingerprint.current = appliedFingerprint;
+    setPromptsDirty(appliedFingerprint !== lastSavedPromptFingerprint.current);
+    const girl = draft.modelId.trim();
+    if (girl && (!imageToApply.trim() || !faceToApply.trim())) {
+      void fetchModelMainPicturePath(girl)
+        .then((path) => {
+          if (!path) return;
+          if (desiredCardIdRef.current && draft.cardId !== desiredCardIdRef.current) return;
+          const latest = readStoredVideoFlowDraft();
+          if (latest?.cardId !== draft.cardId) return;
+          if ((latest?.modelId ?? "").trim() !== girl) return;
+          if (!imageToApply.trim()) setImage((current) => (current.trim() ? current : path));
+          if (!faceToApply.trim() && !readMainPictureRequest()) {
+            setFaceImage((current) => (current.trim() ? current : path));
+          }
+        })
+        .catch(() => undefined);
+    }
     writeStoredVideoFlowDraft({
       ...draft,
       image: imageToApply,
       theme: themeToApply,
+      picturePrompts: picturePromptsToApply,
+      pictureVariationCount: pictureVariationCountOf(draft.pictureVariationCount),
+      pictureCompareMode: pictureCompareModeOf(draft.pictureCompareMode),
+      pictureModels: normalizePictureModels(draft.pictureModels, draft.sourceImageModel),
       backgroundMotionPrompt: motion,
       foregroundMotionPrompt: motion,
       dressPrompt: dress,
       dressReferenceImage: dressRefToApply,
       faceImage: faceToApply,
+      bikiniImage: bikiniToApply,
       baseImage: baseToApply,
+      backgroundVideoModel: backgroundVideoModelToApply,
+      dressVideoModel: dressVideoModelToApply,
+      overlapPrompt: overlapPromptToApply,
+      overlapPromptEnabled: overlapEnabledToApply,
+      localUpdatedAt: localPromptsNewer
+        ? localUpdatedMs
+        : serverUpdatedMs(draft.updatedAt) || Date.now(),
     });
     writeActiveProjectId(draft.cardId);
     switchingCardRef.current = false;
@@ -323,6 +606,7 @@ export function useVideoFlowState() {
       selectionTokenRef.current = token;
       desiredCardIdRef.current = id;
       switchingCardRef.current = true;
+      try {
       const catalog = projectList ?? projectsRef.current;
       const listed = catalog.find((entry) => entry.card_id === id);
       const label = listed?.draft?.card_label?.trim() || labelFromProjectId(id);
@@ -383,6 +667,10 @@ export function useVideoFlowState() {
       applyIfCurrent({
         image: "",
         theme: DEFAULT_THEME,
+        picturePrompts: defaultPicturePrompts(DEFAULT_THEME),
+        pictureVariationCount: 3,
+        pictureCompareMode: "prompts",
+        pictureModels: DEFAULT_PICTURE_MODELS,
         backgroundMotionPrompt: flow.defaults.background_motion_prompt,
         foregroundMotionPrompt: flow.defaults.background_motion_prompt,
         dressPrompt: flow.defaults.dress_prompt,
@@ -398,17 +686,24 @@ export function useVideoFlowState() {
         sourceMode: "upload",
         sourcePrompt: DEFAULT_PORTRAIT_PROMPT,
         faceImage: "",
+        bikiniImage: "",
         baseImage: "",
         aiProvider: DEFAULT_SOURCE_IMAGE_PROVIDER,
         sourceImageModel: DEFAULT_SOURCE_IMAGE_MODEL,
         backgroundVideoModel: "grok-imagine",
         dressVideoModel: DEFAULT_DRESS_VIDEO_MODEL,
+        overlapPrompt: "",
+        overlapPromptEnabled: false,
       });
+      } finally {
+        if (selectionTokenRef.current === token) switchingCardRef.current = false;
+      }
     },
     [applyVideoFlowDraft, flow.defaults],
   );
 
   useEffect(() => {
+    if (optionsRef.current.disableBackgroundRefresh) return;
     // Health is fetched once, retried until the backend answers (it may still
     // be starting up), and re-checked when the window regains focus.
     let healthLoaded = false;
@@ -435,15 +730,36 @@ export function useVideoFlowState() {
 
   useEffect(() => {
     let cancelled = false;
-    const bootCard = new URLSearchParams(window.location.search).get("card")?.trim() || "";
+    const params = new URLSearchParams(window.location.search);
+    const bootCard = params.get("card")?.trim() || "";
+    const bootModel = readCurrentModelId();
+    const sendMainPicture = readMainPictureRequest();
+    const sendMain = async (girl: string) => {
+      const id = girl.trim();
+      if (!sendMainPicture || !id) return;
+      const path = await fetchModelMainPicturePath(id);
+      if (cancelled || !path) return;
+      if (modelIdRef.current.trim() !== id) return;
+      setImage(path);
+      setFaceImage((current) => (current.trim() === path ? "" : current));
+    };
     refreshProjects()
-      .then((list) => {
+      .then(async (list) => {
         if (cancelled) return;
+        const keepModel = (id: string) => {
+          const girl = id.trim();
+          if (!girl) return;
+          writeCurrentModelId(girl);
+          params.set("model", girl);
+        };
         if (bootCard) {
           // Consume ?card= immediately so a later projects refresh cannot re-open
-          // an older card from a stale URL.
-          const params = new URLSearchParams(window.location.search);
-          params.delete("card");
+          // an older card from a stale URL. Keep the girl that card belongs to.
+          const listed = list.find((entry) => entry.card_id === bootCard);
+          keepModel(listed?.draft?.model_id?.trim() || bootModel);
+          if (!optionsRef.current.preserveCardQuery) {
+            params.delete("card");
+          }
           const query = params.toString();
           window.history.replaceState(
             null,
@@ -451,18 +767,70 @@ export function useVideoFlowState() {
             `${window.location.pathname}${query ? `?${query}` : ""}`,
           );
           // Pass the fresh list — projectsRef may not have re-rendered yet.
-          void selectProject(bootCard, list);
+          await selectProject(bootCard, list);
+          await sendMain(modelIdRef.current);
+          return;
+        }
+        if (bootModel) {
+          keepModel(bootModel);
+          const query = params.toString();
+          window.history.replaceState(
+            null,
+            "",
+            `${window.location.pathname}${query ? `?${query}` : ""}`,
+          );
+          const storedId = storedDraft?.cardId?.trim() || readActiveProjectId();
+          const listedStored = list.find((entry) => entry.card_id === storedId);
+          const storedModel = (
+            listedStored?.draft?.model_id ||
+            storedDraft?.modelId ||
+            ""
+          ).trim();
+          if (storedId && storedModel === bootModel) {
+            await selectProject(storedId, list);
+            await sendMain(bootModel);
+            return;
+          }
+          const hers = list.find((entry) => (entry.draft?.model_id || "").trim() === bootModel);
+          if (hers) {
+            await selectProject(hers.card_id, list);
+            await sendMain(bootModel);
+            return;
+          }
+          // selectProject bumps this while the catalog request is in flight.
+          // The ref may still hold a hydrated id this branch is about to leave.
+          if (selectionTokenRef.current !== 0) return;
+          setCardId("");
+          desiredCardIdRef.current = "";
+          setModelId(bootModel);
+          if (sendMainPicture) {
+            await sendMain(bootModel);
+            return;
+          }
+          const requestedModel = bootModel;
+          void fetchModelMainPicturePath(requestedModel)
+            .then((path) => {
+              if (cancelled || !path) return;
+              if (selectionTokenRef.current !== 0 || desiredCardIdRef.current.trim()) return;
+              if (modelIdRef.current.trim() !== requestedModel) return;
+              setImage((current) => (current.trim() ? current : path));
+              setFaceImage((current) => (current.trim() ? current : path));
+            })
+            .catch(() => undefined);
           return;
         }
         const storedId = storedDraft?.cardId?.trim() || readActiveProjectId();
         if (storedId) {
           // Ensure server draft wins over a possibly mixed localStorage draft.
-          void selectProject(storedId, list);
+          await selectProject(storedId, list);
           return;
         }
         if (list.length > 0) {
-          void selectProject(list[0].card_id, list);
+          await selectProject(list[0].card_id, list);
         }
+      })
+      .finally(() => {
+        if (!cancelled) bootPendingRef.current = false;
       });
     return () => {
       cancelled = true;
@@ -471,53 +839,221 @@ export function useVideoFlowState() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  useEffect(() => {
-    const id = cardId.trim();
-    if (!id) return;
-    // Skip while switching — otherwise we persist Shine 4's id with Shine 3's image.
-    if (switchingCardRef.current) return;
-    if (desiredCardIdRef.current && id !== desiredCardIdRef.current) return;
+  const fieldsRef = useRef({
+    image,
+    theme,
+    picturePrompts,
+    pictureVariationCount,
+    pictureCompareMode,
+    pictureModels,
+    backgroundMotionPrompt,
+    dressPrompt,
+    dressReferenceImage,
+    cardId,
+    cardLabel,
+    modelId,
+    writeWebm,
+    compressPreset,
+    resolution,
+    tracker,
+    meshTune,
+    sourcePrompt,
+    faceImage,
+    bikiniImage,
+    baseImage,
+    aiProvider,
+    sourceImageModel,
+    backgroundVideoModel,
+    dressVideoModel,
+    enhancePrompt,
+    overlapPrompt,
+    overlapPromptEnabled,
+    flow,
+  });
+  fieldsRef.current = {
+    image,
+    theme,
+    picturePrompts,
+    pictureVariationCount,
+    pictureCompareMode,
+    pictureModels,
+    backgroundMotionPrompt,
+    dressPrompt,
+    dressReferenceImage,
+    cardId,
+    cardLabel,
+    modelId,
+    writeWebm,
+    compressPreset,
+    resolution,
+    tracker,
+    meshTune,
+    sourcePrompt,
+    faceImage,
+    bikiniImage,
+    baseImage,
+    aiProvider,
+    sourceImageModel,
+    backgroundVideoModel,
+    dressVideoModel,
+    enhancePrompt,
+    overlapPrompt,
+    overlapPromptEnabled,
+    flow,
+  };
+
+  const rememberDraft = useCallback((): StoredVideoFlowDraft | null => {
+    const fields = fieldsRef.current;
+    const id = fields.cardId.trim();
+    if (!id) return null;
+    if (desiredCardIdRef.current && id !== desiredCardIdRef.current) return null;
     const draft: StoredVideoFlowDraft = {
-      image,
-      theme,
-      backgroundMotionPrompt,
-      foregroundMotionPrompt: backgroundMotionPrompt,
-      dressPrompt,
-      dressReferenceImage,
+      image: fields.image,
+      theme: fields.theme,
+      picturePrompts: fields.picturePrompts,
+      pictureVariationCount: fields.pictureVariationCount,
+      pictureCompareMode: fields.pictureCompareMode,
+      pictureModels: fields.pictureModels,
+      backgroundMotionPrompt: fields.backgroundMotionPrompt,
+      foregroundMotionPrompt: fields.backgroundMotionPrompt,
+      dressPrompt: fields.dressPrompt,
+      dressReferenceImage: fields.dressReferenceImage,
       cardId: id,
-      cardLabel,
-      modelId,
-      writeWebm,
-      compressPreset,
-      resolution,
-      tracker,
-      meshTune,
-      sourceMode,
-      sourcePrompt,
-      faceImage,
-      baseImage,
-      aiProvider,
-      sourceImageModel,
-      backgroundVideoModel,
-      dressVideoModel,
+      cardLabel: fields.cardLabel,
+      modelId: fields.modelId,
+      writeWebm: fields.writeWebm,
+      compressPreset: fields.compressPreset,
+      resolution: fields.resolution,
+      tracker: fields.tracker,
+      meshTune: fields.meshTune,
+      sourceMode: "upload",
+      sourcePrompt: fields.sourcePrompt,
+      faceImage: fields.faceImage,
+      bikiniImage: fields.bikiniImage,
+      baseImage: fields.baseImage,
+      aiProvider: fields.aiProvider,
+      sourceImageModel: fields.sourceImageModel,
+      backgroundVideoModel: fields.backgroundVideoModel,
+      dressVideoModel: fields.dressVideoModel,
+      overlapPrompt: fields.overlapPrompt,
+      overlapPromptEnabled: fields.overlapPromptEnabled,
+      localUpdatedAt: Date.now(),
     };
     writeStoredVideoFlowDraft(draft);
     writeActiveProjectId(id);
+    return draft;
+  }, []);
 
-    // Persist theme (and other draft fields) to the server so reloads / Models
-    // don't wipe a typed theme that only lived in localStorage.
-    const timer = window.setTimeout(() => {
+  const saveDraft = useCallback(() => {
+    window.clearTimeout(draftTimerRef.current);
+    const id = fieldsRef.current.cardId.trim();
+    if (!id) {
+      const message = `${DRAFT_SAVE_ERROR_PREFIX}: enter a card id first.`;
+      setError(message);
+      return Promise.reject(new Error(message));
+    }
+    if (
+      switchingCardRef.current ||
+      (desiredCardIdRef.current && id !== desiredCardIdRef.current)
+    ) {
+      const message = `${DRAFT_SAVE_ERROR_PREFIX}: card is still loading.`;
+      setError(message);
+      return Promise.reject(new Error(message));
+    }
+    draftAbortRef.current?.abort();
+    const controller = new AbortController();
+    draftAbortRef.current = controller;
+    const seq = ++draftSaveSeqRef.current;
+    const draft = rememberDraft();
+    const liveFlow = fieldsRef.current.flow;
+    const liveEnhance = fieldsRef.current.enhancePrompt;
+    if (!draft) {
+      const message = `${DRAFT_SAVE_ERROR_PREFIX}: card is still loading.`;
+      setError(message);
+      return Promise.reject(new Error(message));
+    }
+    const fingerprint = promptFingerprint({
+      picturePrompts: draft.picturePrompts,
+      backgroundMotionPrompt: draft.backgroundMotionPrompt,
+      dressPrompt: draft.dressPrompt,
+      dressReferenceImage: draft.dressReferenceImage,
+      backgroundVideoModel: draft.backgroundVideoModel,
+      dressVideoModel: draft.dressVideoModel,
+      enhancePrompt: liveEnhance,
+      overlapPrompt: draft.overlapPrompt,
+      overlapPromptEnabled: draft.overlapPromptEnabled,
+    });
+    const task = (async () => {
+      setDraftSaving(true);
+      try {
+        await api(`/api/video-flow/${encodeURIComponent(draft.cardId)}/draft`, {
+          method: "POST",
+          body: JSON.stringify(draftPayload(draft, liveFlow, liveEnhance)),
+          signal: controller.signal,
+        });
+        if (seq !== draftSaveSeqRef.current) return;
+        lastSavedPromptFingerprint.current = fingerprint;
+        setPromptsDirty(latestPromptFingerprint.current !== fingerprint);
+        setError((current) => (current.startsWith(DRAFT_SAVE_ERROR_PREFIX) ? "" : current));
+      } catch (caught) {
+        if (seq !== draftSaveSeqRef.current || isAbortError(caught)) return;
+        const message = draftSaveErrorMessage(caught);
+        setError(message);
+        throw new Error(message);
+      } finally {
+        if (seq === draftSaveSeqRef.current) setDraftSaving(false);
+      }
+    })();
+    const waited = task.then(() => {
+      if (seq === draftSaveSeqRef.current) return;
+      return latestPersistRef.current;
+    });
+    latestPersistRef.current = waited.catch(() => undefined);
+    return waited;
+  }, [rememberDraft]);
+
+  useEffect(() => {
+    if (looksLikeWorkspaceRootPath(image)) setImage("");
+  }, [image]);
+
+  useEffect(() => {
+    if (optionsRef.current.disableDraftAutosave) return;
+    if (bootPendingRef.current) return;
+    const id = cardId.trim();
+    if (!id) return;
+    // Skip a different card's fields while a switch is in progress — otherwise
+    // Shine 4's id would be saved with Shine 3's image. Keystrokes on the card
+    // you are already on still flush below once the switch finishes.
+    if (desiredCardIdRef.current && id !== desiredCardIdRef.current) return;
+    const fingerprint = promptFingerprint({
+      picturePrompts,
+      backgroundMotionPrompt,
+      dressPrompt,
+      dressReferenceImage,
+      backgroundVideoModel,
+      dressVideoModel,
+      enhancePrompt,
+      overlapPrompt,
+      overlapPromptEnabled,
+    });
+    latestPromptFingerprint.current = fingerprint;
+    setPromptsDirty(fingerprint !== lastSavedPromptFingerprint.current);
+    if (switchingCardRef.current) return;
+    rememberDraft();
+    window.clearTimeout(draftTimerRef.current);
+    draftTimerRef.current = window.setTimeout(() => {
       if (switchingCardRef.current) return;
       if (desiredCardIdRef.current && id !== desiredCardIdRef.current) return;
-      void api(`/api/video-flow/${encodeURIComponent(id)}/draft`, {
-        method: "POST",
-        body: JSON.stringify(draftPayload(draft, flow, enhancePrompt)),
-      }).catch(() => undefined);
+      void saveDraft().catch(() => undefined);
     }, 500);
-    return () => window.clearTimeout(timer);
+    return () => window.clearTimeout(draftTimerRef.current);
   }, [
     image,
     theme,
+    picturePrompts,
+    pictureVariationCount,
+    pictureCompareMode,
+    pictureModels,
     backgroundMotionPrompt,
     dressPrompt,
     dressReferenceImage,
@@ -532,13 +1068,18 @@ export function useVideoFlowState() {
     sourceMode,
     sourcePrompt,
     faceImage,
+    bikiniImage,
     baseImage,
     aiProvider,
     sourceImageModel,
     backgroundVideoModel,
     dressVideoModel,
+    overlapPrompt,
+    overlapPromptEnabled,
     flow,
     enhancePrompt,
+    rememberDraft,
+    saveDraft,
   ]);
 
   const updateTheme = useCallback(
@@ -549,6 +1090,14 @@ export function useVideoFlowState() {
         ? dressPromptForThemeWithReference
         : dressPromptForTheme;
       setTheme(nextRaw);
+      setPicturePrompts((current) =>
+        current.map((text, index) => {
+          const take = (index + 1) as PictureTake;
+          return isStockPictureTakePrompt(text, previousTheme, take)
+            ? picturePromptForTake(themeForPrompts, take)
+            : text;
+        }) as PicturePrompts,
+      );
       setBackgroundMotionPrompt((current) =>
         isStockBackgroundMotionPromptText(current, previousTheme)
           ? backgroundMotionPromptForTheme(themeForPrompts)
@@ -565,6 +1114,7 @@ export function useVideoFlowState() {
 
   const applyThemeToPrompts = useCallback(() => {
     const themeForPrompts = normalizeTheme(theme);
+    setPicturePrompts(defaultPicturePrompts(themeForPrompts));
     setBackgroundMotionPrompt(backgroundMotionPromptForTheme(themeForPrompts));
     setDressPrompt(
       dressReferenceImage.trim()
@@ -592,6 +1142,7 @@ export function useVideoFlowState() {
     writeStoredFlowJson(next);
     setFlowJsonText(stringifyVideoFlowJson(next));
     setEnhancePrompt(next.defaults.enhance_dress_prompt);
+    setPicturePrompts(defaultPicturePrompts(theme));
     setBackgroundMotionPrompt(next.defaults.background_motion_prompt);
     setDressPrompt(next.defaults.dress_prompt);
     setDressReferenceImage(next.defaults.dress_reference_image);
@@ -622,6 +1173,14 @@ export function useVideoFlowState() {
     theme,
     updateTheme,
     applyThemeToPrompts,
+    picturePrompts,
+    setPicturePrompts,
+    pictureVariationCount,
+    setPictureVariationCount,
+    pictureCompareMode,
+    setPictureCompareMode,
+    pictureModels,
+    setPictureModels,
     backgroundMotionPrompt,
     setBackgroundMotionPrompt,
     dressPrompt,
@@ -650,6 +1209,8 @@ export function useVideoFlowState() {
     setSourcePrompt,
     faceImage,
     setFaceImage,
+    bikiniImage,
+    setBikiniImage,
     baseImage,
     setBaseImage,
     aiProvider,
@@ -660,13 +1221,21 @@ export function useVideoFlowState() {
     setBackgroundVideoModel,
     dressVideoModel,
     setDressVideoModel,
+    overlapPrompt,
+    setOverlapPrompt,
+    overlapPromptEnabled,
+    setOverlapPromptEnabled,
     canUseGrok,
     canUseWavespeed,
     canUseSourceAi,
+    kleinReady,
     refreshHealth,
     refreshJobs,
     refreshProjects,
     selectProject,
+    promptsDirty,
+    draftSaving,
+    saveDraft,
     applyFlowDefinition,
     applyVideoFlowDraft,
     applyJsonFromDesigner,

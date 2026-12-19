@@ -3,12 +3,12 @@
     {
       "id": "julianaval",
       "label": "julianaval",
-      "avatar": "/models/julianaval/avatar.jpeg",
+      "avatar": "/models/julianaval/avatar.webp",
       "influencerName": "Juliana",
       "influencerCity": "Buenos Aires",
       "influencerCountry": "Argentina",
       "influencerFlag": null,
-      "influencerFlagSvg": "/models/julianaval/flag.svg?v=1785453972",
+      "influencerFlagSvg": "/models/julianaval/flag.svg?v=1786930794",
       "cardOverlayColorStart": null,
       "cardOverlayColorEnd": null,
       "cardLightColor1": null,
@@ -24,7 +24,7 @@
         "blond"
       ],
       "theme_avatars": {
-        "police": "/models/julianaval/themes/police/avatar.jpg"
+        "police": "/models/julianaval/themes/police/avatar.webp"
       }
     }
   ]

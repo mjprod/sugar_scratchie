@@ -188,10 +188,18 @@ def clean_silhouette(rgba):
 _seg_cache = {}
 
 
+def _hf_load(cls):
+    # Prefer the local HF cache: transformers does not fall back to it when the hub is unreachable.
+    try:
+        return cls.from_pretrained(SEG_MODEL, local_files_only=True)
+    except OSError:
+        return cls.from_pretrained(SEG_MODEL)
+
+
 def _segment(rgb):
     if "model" not in _seg_cache:
-        _seg_cache["proc"] = SegformerImageProcessor.from_pretrained(SEG_MODEL)
-        _seg_cache["model"] = AutoModelForSemanticSegmentation.from_pretrained(SEG_MODEL).to(DEVICE).eval()
+        _seg_cache["proc"] = _hf_load(SegformerImageProcessor)
+        _seg_cache["model"] = _hf_load(AutoModelForSemanticSegmentation).to(DEVICE).eval()
     proc, model = _seg_cache["proc"], _seg_cache["model"]
     image = Image.fromarray(rgb, mode="RGB")
     inputs = proc(images=image, return_tensors="pt").to(DEVICE)

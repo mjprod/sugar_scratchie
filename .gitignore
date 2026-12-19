@@ -23,6 +23,11 @@ build/
 # Local / temp artifacts
 .tmp/
 .video-backups/
+.image-backups/
+# n8n checkout stays local. Runtime data (encryption key, credentials, sqlite)
+# lives in n8n-data so it is not mixed into the source tree.
+/n8n/
+/n8n-data/
 .DS_Store
 *.log
 .cache/
@@ -38,6 +43,11 @@ build/
 # Nested frontend repo (own git history: sugar-scratch-merged2)
 frontend-new/
 
+# Nested MJ Promoter repo (own git history). Sugar Scratchie reports sales;
+# promoter owns commission percentages.
+/mjpromoter/
+mjpromoter/
+
 # Generated ControlNet frames and output
 public/cards/controlnet-frames/
 public/cards/controlnet-output/
@@ -46,8 +56,31 @@ public/cards/controlnet-output/
 # (scripts/copy-dotlottie-wasm.mjs) — don't commit the binary.
 public/wasm/
 
+# Android
+android/.gradle/
+android/**/build/
+android/local.properties
+android/.cxx/
+android/captures/
+*.apk
+*.aab
+*.keystore
+
 # Editor / OS
 .idea/
 .vscode/
 *.swp
 *~
+public/mesh/index.json
+
+# Dress runtime gallery output (generated per machine; do not commit)
+public/models/*/gallery/
+public/models/*/pack-face.mp4
+
+# Local Sugar Dress generated outputs (not sample gallery assets)
+sugar-dress/Generate/
+sugar-dress/Dresses/
+
+# Copied from public/lotties/_bubbles when a symbol group is seeded.
+# The seed pack is the source; an existing copy is not overwritten.
+public/lotties/*/bubbles/

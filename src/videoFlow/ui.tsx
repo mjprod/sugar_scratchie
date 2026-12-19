@@ -28,7 +28,15 @@ export const iconProps = {
 } as const;
 
 /** Public Vite/static paths — not absolute filesystem paths like /Users/... */
-const PUBLIC_SITE_PREFIXES = ["/cards/", "/mesh/", "/models/", "/themes/", "/api/"] as const;
+const PUBLIC_SITE_PREFIXES = [
+  "/cards/",
+  "/photo-scratch/",
+  "/mesh/",
+  "/models/",
+  "/themes/",
+  "/leo-ui/",
+  "/api/",
+] as const;
 
 export function previewSource(value: string, cacheBust?: string | number) {
   const trimmed = value.trim();
@@ -68,6 +76,7 @@ export function MediaPreview({
   zoomable = false,
   cacheBust,
   onDelete,
+  headerAction,
 }: {
   label: string;
   size?: "compact" | "normal";
@@ -76,6 +85,7 @@ export function MediaPreview({
   zoomable?: boolean;
   cacheBust?: string | number;
   onDelete?: () => void;
+  headerAction?: ReactNode;
 }) {
   const src = previewSource(value, cacheBust);
   const [hasError, setHasError] = useState(false);
@@ -123,6 +133,7 @@ export function MediaPreview({
             {label}
           </Text>
           <Flex align="center" gap="1">
+            {headerAction}
             {showZoom && !hasError ? (
               <Button
                 aria-label={`Zoom ${label}`}
@@ -206,6 +217,7 @@ export function MediaPreview({
           <video
             className="dashboard-preview-media"
             controls
+            loop
             muted
             onError={() => setHasError(true)}
             playsInline
@@ -243,6 +255,7 @@ export function MediaPreview({
 
 export function FilePathPicker({
   accept,
+  disabled = false,
   onChange,
   onError,
   placeholder,
@@ -253,6 +266,7 @@ export function FilePathPicker({
   value,
 }: {
   accept?: string;
+  disabled?: boolean;
   onChange: (value: string) => void;
   onError: (message: string) => void;
   placeholder?: string;
@@ -283,13 +297,14 @@ export function FilePathPicker({
     <Flex direction="column" gap="2">
       <Flex gap="2">
         <TextField.Root
+          disabled={disabled}
           placeholder={placeholder ?? "Path or URL"}
           style={{ flex: 1 }}
           value={value}
           onChange={(event) => onChange(event.currentTarget.value)}
         />
         <Button
-          disabled={isUploading}
+          disabled={disabled || isUploading}
           type="button"
           variant="soft"
           onClick={() => inputRef.current?.click()}
@@ -302,6 +317,7 @@ export function FilePathPicker({
         ref={inputRef}
         accept={accept}
         className="visually-hidden"
+        disabled={disabled}
         type="file"
         onChange={(event) => {
           void handleFile(event.currentTarget.files?.[0]);
@@ -315,7 +331,7 @@ export function FilePathPicker({
           type={preview}
           value={value}
           zoomable={previewZoomable && preview === "image"}
-          onDelete={() => onChange("")}
+          onDelete={disabled ? undefined : () => onChange("")}
         />
       ) : null}
     </Flex>

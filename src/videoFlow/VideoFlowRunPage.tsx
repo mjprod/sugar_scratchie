@@ -11,6 +11,7 @@ export function VideoFlowRunPage() {
     canUseGrok,
     canUseSourceAi,
     canUseWavespeed,
+    kleinReady,
     health,
     enhancePrompt,
     setEnhancePrompt,
@@ -19,6 +20,14 @@ export function VideoFlowRunPage() {
     theme,
     updateTheme,
     applyThemeToPrompts,
+    picturePrompts,
+    setPicturePrompts,
+    pictureVariationCount,
+    setPictureVariationCount,
+    pictureCompareMode,
+    setPictureCompareMode,
+    pictureModels,
+    setPictureModels,
     backgroundMotionPrompt,
     setBackgroundMotionPrompt,
     dressPrompt,
@@ -40,34 +49,36 @@ export function VideoFlowRunPage() {
     setTracker,
     meshTune,
     setMeshTune,
-    sourceMode,
-    setSourceMode,
-    sourcePrompt,
-    setSourcePrompt,
     faceImage,
     setFaceImage,
-    baseImage,
-    setBaseImage,
+    bikiniImage,
+    setBikiniImage,
     aiProvider,
-    setAiProvider,
     sourceImageModel,
     setSourceImageModel,
     backgroundVideoModel,
     setBackgroundVideoModel,
     dressVideoModel,
     setDressVideoModel,
+    overlapPrompt,
+    setOverlapPrompt,
+    overlapPromptEnabled,
+    setOverlapPromptEnabled,
+    promptsDirty,
+    draftSaving,
+    saveDraft,
     error,
     setError,
     refreshHealth,
     refreshJobs,
     refreshProjects,
     activeProjectId,
-    applyVideoFlowDraft,
   } = state;
 
   return (
     <VideoFlowShell
       active="run"
+      dressModelId={modelId}
       error={error}
       subtitle={
         activeProjectId
@@ -104,13 +115,21 @@ export function VideoFlowRunPage() {
             canUseGrok={canUseGrok}
             canUseSourceAi={canUseSourceAi}
             canUseWavespeed={canUseWavespeed}
+            kleinReady={kleinReady}
             aiProvider={aiProvider}
             sourceImageModel={sourceImageModel}
+            onSourceImageModelChange={setSourceImageModel}
             backgroundVideoModel={backgroundVideoModel}
             dressVideoModel={dressVideoModel}
+            overlapPrompt={overlapPrompt}
+            overlapPromptEnabled={overlapPromptEnabled}
             enhancePrompt={enhancePrompt}
             image={image}
             theme={theme}
+            picturePrompts={picturePrompts}
+            pictureVariationCount={pictureVariationCount}
+            pictureCompareMode={pictureCompareMode}
+            pictureModels={pictureModels}
             backgroundMotionPrompt={backgroundMotionPrompt}
             dressPrompt={dressPrompt}
             dressReferenceImage={dressReferenceImage}
@@ -122,13 +141,15 @@ export function VideoFlowRunPage() {
             resolution={resolution}
             tracker={tracker}
             meshTune={meshTune}
-            sourceMode={sourceMode}
-            sourcePrompt={sourcePrompt}
             faceImage={faceImage}
-            baseImage={baseImage}
+            bikiniImage={bikiniImage}
             onImageChange={setImage}
             onThemeChange={updateTheme}
             onApplyThemeToPrompts={applyThemeToPrompts}
+            onPicturePromptsChange={setPicturePrompts}
+            onPictureVariationCountChange={setPictureVariationCount}
+            onPictureCompareModeChange={setPictureCompareMode}
+            onPictureModelsChange={setPictureModels}
             onBackgroundMotionPromptChange={setBackgroundMotionPrompt}
             onDressPromptChange={setDressPrompt}
             onDressReferenceImageChange={setDressReferenceImage}
@@ -139,16 +160,16 @@ export function VideoFlowRunPage() {
             onTrackerChange={setTracker}
             onMeshTuneChange={setMeshTune}
             onResolutionChange={setResolution}
-            onSourceModeChange={setSourceMode}
-            onSourcePromptChange={setSourcePrompt}
             onFaceImageChange={setFaceImage}
-            onBaseImageChange={setBaseImage}
-            onAiProviderChange={setAiProvider}
-            onSourceImageModelChange={setSourceImageModel}
+            onBikiniImageChange={setBikiniImage}
             onBackgroundVideoModelChange={setBackgroundVideoModel}
             onDressVideoModelChange={setDressVideoModel}
+            onOverlapPromptChange={setOverlapPrompt}
+            onOverlapPromptEnabledChange={setOverlapPromptEnabled}
             onEnhancePromptChange={setEnhancePrompt}
-            onApplyDraft={applyVideoFlowDraft}
+            promptsDirty={promptsDirty}
+            draftSaving={draftSaving}
+            onSaveDraft={saveDraft}
             onRefreshJobs={refreshJobs}
             onRefreshAssets={async () => undefined}
             onError={setError}

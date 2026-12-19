@@ -2,9 +2,9 @@ import {
   AlertTriangle,
   ChevronDown,
   ChevronUp,
-  ExternalLink,
-  Home,
+  Image,
   LoaderCircle,
+  Music2,
   Pencil,
   Plus,
   Tags,
@@ -23,18 +23,35 @@ import {
   Text,
   TextField,
 } from "@radix-ui/themes";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { BubbleSlotGrid } from "./shared/BubbleSlotGrid";
+import { fetchSymbolGroups, type SymbolGroupInfo } from "./shared/symbols";
 import {
   createTheme,
+  deleteDefaultBgm,
   deleteTheme,
-  fetchThemes,
+  deleteThemeBgm,
+  deleteThemePoster,
+  fetchThemeCatalog,
   reorderThemes,
   updateTheme,
+  uploadDefaultBgm,
+  uploadThemeBgm,
+  uploadThemeBubble,
+  uploadThemePoster,
   type ThemeInfo,
 } from "./shared/themes";
 import { labelFromProjectId, PROJECT_ID_PATTERN, slugifyProjectId } from "./videoFlow/projects";
 
+const LIVE_BUBBLE_PACK = "live";
+const OWN_BUBBLES = "own";
 const iconProps = { size: 16, strokeWidth: 2 } as const;
+
+function bubbleChoiceValue(theme: ThemeInfo): string {
+  if (theme.bubble_mode === "own") return OWN_BUBBLES;
+  if (theme.bubble_group_id) return `group:${theme.bubble_group_id}`;
+  return LIVE_BUBBLE_PACK;
+}
 
 function normalizeHexColor(value: string): string {
   const raw = value.trim();
@@ -232,8 +249,71 @@ function ThemeColorChip({
   );
 }
 
+function LoopingPreview({ src, maxWidth }: { src: string; maxWidth: number }) {
+  return (
+    <Flex align="center" gap="2" wrap="wrap">
+      <audio
+        controls
+        loop
+        preload="none"
+        src={src}
+        style={{ height: 36, width: maxWidth, maxWidth: "100%" }}
+      />
+      <Badge color="green" size="1" variant="soft">
+        Looping
+      </Badge>
+    </Flex>
+  );
+}
+
+function trackName(url: string | null | undefined): string {
+  if (!url) return "";
+  const base = url.split("?")[0]?.split("/").pop() || "track.mp3";
+  try {
+    return decodeURIComponent(base);
+  } catch {
+    return base;
+  }
+}
+
+function ThemeBackgroundThumb({ src }: { src: string }) {
+  const [attempt, setAttempt] = useState(0);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+  const shown =
+    attempt === 0 ? src : `${src}${src.includes("?") ? "&" : "?"}retry=${attempt}`;
+  return (
+    <img
+      alt=""
+      height={83}
+      src={shown}
+      width={48}
+      style={{
+        objectFit: "cover",
+        borderRadius: 6,
+        background: "var(--gray-3)",
+        flexShrink: 0,
+      }}
+      onError={() => {
+        if (attempt >= 2) return;
+        window.setTimeout(() => {
+          if (!alive.current) return;
+          setAttempt((current) => (current < 2 ? current + 1 : current));
+        }, 200);
+      }}
+    />
+  );
+}
+
 export function ThemesPage() {
   const [themes, setThemes] = useState<ThemeInfo[]>([]);
+  const [symbolGroups, setSymbolGroups] = useState<SymbolGroupInfo[]>([]);
+  const [defaultBgm, setDefaultBgm] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [newId, setNewId] = useState("");
@@ -250,10 +330,47 @@ export function ThemesPage() {
   const [editingLight1, setEditingLight1] = useState("");
   const [editingLight2, setEditingLight2] = useState("");
   const [showEditColors, setShowEditColors] = useState(false);
+  const defaultBgmInputRef = useRef<HTMLInputElement>(null);
+  const themeBgmInputRef = useRef<HTMLInputElement>(null);
+  const themeBgmTargetIdRef = useRef<string>("");
+  const themeBackgroundInputRef = useRef<HTMLInputElement>(null);
+  const themeBackgroundTargetIdRef = useRef<string>("");
+  const backgroundPreviewUrls = useRef<Map<string, string>>(new Map());
+  const [backgroundPreview, setBackgroundPreview] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    const urls = backgroundPreviewUrls.current;
+    return () => {
+      for (const url of urls.values()) URL.revokeObjectURL(url);
+    };
+  }, []);
+
+  function showBackgroundPreview(themeId: string, file: File) {
+    const next = URL.createObjectURL(file);
+    const prev = backgroundPreviewUrls.current.get(themeId);
+    if (prev) URL.revokeObjectURL(prev);
+    backgroundPreviewUrls.current.set(themeId, next);
+    setBackgroundPreview((current) => ({ ...current, [themeId]: next }));
+  }
+
+  function hideBackgroundPreview(themeId: string) {
+    const prev = backgroundPreviewUrls.current.get(themeId);
+    if (prev) URL.revokeObjectURL(prev);
+    backgroundPreviewUrls.current.delete(themeId);
+    setBackgroundPreview((current) => {
+      if (!current[themeId]) return current;
+      const next = { ...current };
+      delete next[themeId];
+      return next;
+    });
+  }
+
 
   const refresh = useCallback(async () => {
-    const next = await fetchThemes();
-    setThemes(next);
+    const [next, groups] = await Promise.all([fetchThemeCatalog(), fetchSymbolGroups()]);
+    setThemes(next.themes);
+    setDefaultBgm(next.defaultBgm);
+    setSymbolGroups(groups);
   }, []);
 
   useEffect(() => {
@@ -338,6 +455,93 @@ export function ThemesPage() {
     }
   }
 
+  async function handleDefaultBgmUpload(file: File) {
+    setBusy(true);
+    setError("");
+    try {
+      const url = await uploadDefaultBgm(file);
+      setDefaultBgm(url);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleClearDefaultBgm() {
+    if (!window.confirm("Remove the default background music?")) return;
+    setBusy(true);
+    setError("");
+    try {
+      await deleteDefaultBgm();
+      setDefaultBgm(null);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleThemeBackgroundUpload(themeId: string, file: File) {
+    showBackgroundPreview(themeId, file);
+    setBusy(true);
+    setError("");
+    try {
+      const updated = await uploadThemePoster(themeId, file);
+      setThemes((current) => current.map((theme) => (theme.id === updated.id ? updated : theme)));
+      hideBackgroundPreview(themeId);
+    } catch (caught) {
+      hideBackgroundPreview(themeId);
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleClearThemeBackground(theme: ThemeInfo) {
+    if (!window.confirm(`Remove the background photo for “${theme.label}”?`)) return;
+    setBusy(true);
+    setError("");
+    try {
+      const updated = await deleteThemePoster(theme.id);
+      hideBackgroundPreview(theme.id);
+      setThemes((current) => current.map((entry) => (entry.id === updated.id ? updated : entry)));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleThemeBgmUpload(themeId: string, file: File) {
+    setBusy(true);
+    setError("");
+    try {
+      const updated = await uploadThemeBgm(themeId, file);
+      setThemes((current) => current.map((theme) => (theme.id === updated.id ? updated : theme)));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleClearThemeBgm(theme: ThemeInfo) {
+    if (!window.confirm(`Remove the music override for “${theme.label}”? It will use the default track.`)) {
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const updated = await deleteThemeBgm(theme.id);
+      setThemes((current) => current.map((entry) => (entry.id === updated.id ? updated : entry)));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleMove(themeId: string, direction: -1 | 1) {
     const index = themes.findIndex((theme) => theme.id === themeId);
     const nextIndex = index + direction;
@@ -358,6 +562,41 @@ export function ThemesPage() {
     }
   }
 
+  function patchTheme(updated: ThemeInfo) {
+    setThemes((current) => current.map((theme) => (theme.id === updated.id ? updated : theme)));
+  }
+
+  async function handleBubbleChoice(theme: ThemeInfo, value: string) {
+    setBusy(true);
+    setError("");
+    try {
+      const updated =
+        value === OWN_BUBBLES
+          ? await updateTheme(theme.id, { bubble_mode: "own" })
+          : await updateTheme(theme.id, {
+              bubble_mode: "reuse",
+              bubble_group_id: value.startsWith("group:") ? value.slice("group:".length) : null,
+            });
+      patchTheme(updated);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleThemeBubble(themeId: string, slot: string, file: File) {
+    setBusy(true);
+    setError("");
+    try {
+      patchTheme(await uploadThemeBubble(themeId, slot, file));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <main className="dashboard-root">
       <Container size="4">
@@ -370,7 +609,9 @@ export function ThemesPage() {
               <Heading size="7">Themes</Heading>
               <Text color="gray" size="2">
                 Categories for motion cards and photo scratch. Pick one in Video Flow Setup.
-                Upload intro videos on the model page under each theme header.
+                Each theme has its own background photo, uploaded here. Set the game’s default music here, and
+                optionally a track that replaces it for one theme.
+                Which of these themes players see is chosen on Seasons. Each theme reuses a symbol pack’s bubbles, or uploads its own.
               </Text>
             </Box>
             <Flex gap="2" wrap="wrap">
@@ -381,24 +622,6 @@ export function ThemesPage() {
               >
                 <LoaderCircle {...iconProps} />
                 Refresh
-              </Button>
-              <Button asChild variant="soft">
-                <a href="/dashboard/models">Models</a>
-              </Button>
-              <Button asChild variant="soft">
-                <a href="/symbols">Symbols</a>
-              </Button>
-              <Button asChild variant="soft">
-                <a href="/dashboard">
-                  <ExternalLink {...iconProps} />
-                  Dashboard
-                </a>
-              </Button>
-              <Button asChild>
-                <a href="/">
-                  <Home {...iconProps} />
-                  Home
-                </a>
               </Button>
             </Flex>
           </Flex>
@@ -471,6 +694,82 @@ export function ThemesPage() {
               onOverlayEnd={setNewOverlayEnd}
               onLight1={setNewLight1}
               onLight2={setNewLight2}
+            />
+          </Card>
+
+          <Card>
+            <Flex align="center" justify="between" gap="3" wrap="wrap" mb="3">
+              <Box>
+                <Heading as="h2" size="4">
+                  Default music
+                </Heading>
+                <Text color="gray" size="2">
+                  Plays for every theme that does not have its own track.
+                </Text>
+              </Box>
+              <Flex gap="2" wrap="wrap">
+                <Button disabled={busy} onClick={() => defaultBgmInputRef.current?.click()}>
+                  <Music2 {...iconProps} />
+                  {defaultBgm ? "Replace" : "Upload"}
+                </Button>
+                <Button
+                  color="red"
+                  disabled={busy || !defaultBgm}
+                  variant="soft"
+                  onClick={() => void handleClearDefaultBgm()}
+                >
+                  Clear
+                </Button>
+              </Flex>
+            </Flex>
+            {defaultBgm ? (
+              <Flex align="center" gap="3" wrap="wrap">
+                <Badge color="green" variant="soft">
+                  {trackName(defaultBgm)}
+                </Badge>
+                <LoopingPreview maxWidth={320} src={defaultBgm} />
+              </Flex>
+            ) : (
+              <Text color="gray" size="2">
+                No default track. The game stays silent until you upload one or a theme has its own.
+              </Text>
+            )}
+            <input
+              ref={defaultBgmInputRef}
+              accept="audio/mpeg,.mp3"
+              hidden
+              type="file"
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
+                event.currentTarget.value = "";
+                if (file) void handleDefaultBgmUpload(file);
+              }}
+            />
+            <input
+              ref={themeBackgroundInputRef}
+              accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+              hidden
+              type="file"
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
+                const themeId = themeBackgroundTargetIdRef.current;
+                themeBackgroundTargetIdRef.current = "";
+                event.currentTarget.value = "";
+                if (file && themeId) void handleThemeBackgroundUpload(themeId, file);
+              }}
+            />
+            <input
+              ref={themeBgmInputRef}
+              accept="audio/mpeg,.mp3"
+              hidden
+              type="file"
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
+                const themeId = themeBgmTargetIdRef.current;
+                themeBgmTargetIdRef.current = "";
+                event.currentTarget.value = "";
+                if (file && themeId) void handleThemeBgmUpload(themeId, file);
+              }}
             />
           </Card>
 
@@ -568,9 +867,14 @@ export function ThemesPage() {
                             <Badge color="iris" size="1" variant="soft">
                               {theme.id}
                             </Badge>
-                            {theme.intro?.trim() ? (
-                              <Badge color="blue" size="1" variant="soft">
-                                intro
+                            {theme.poster?.trim() ? (
+                              <Badge color="orange" size="1" variant="soft">
+                                background
+                              </Badge>
+                            ) : null}
+                            {theme.bgm?.trim() ? (
+                              <Badge color="green" size="1" variant="soft">
+                                music
                               </Badge>
                             ) : null}
                           </Flex>
@@ -587,6 +891,129 @@ export function ThemesPage() {
                             />
                           </Flex>
                         </Flex>
+                      )}
+                      {editing ? null : (
+                        <Flex align="center" gap="2" mt="2" wrap="wrap">
+                          {backgroundPreview[theme.id] || theme.poster?.trim() ? (
+                            <ThemeBackgroundThumb
+                              key={backgroundPreview[theme.id] || theme.poster}
+                              src={backgroundPreview[theme.id] || theme.poster || ""}
+                            />
+                          ) : (
+                            <Text color="gray" size="1">
+                              No background photo
+                            </Text>
+                          )}
+                          <Button
+                            disabled={busy}
+                            size="1"
+                            variant="soft"
+                            onClick={() => {
+                              themeBackgroundTargetIdRef.current = theme.id;
+                              themeBackgroundInputRef.current?.click();
+                            }}
+                          >
+                            <Image size={14} strokeWidth={2} />
+                            {theme.poster?.trim() ? "Replace background" : "Add background"}
+                          </Button>
+                          {theme.poster?.trim() ? (
+                            <Button
+                              color="red"
+                              disabled={busy}
+                              size="1"
+                              variant="soft"
+                              onClick={() => void handleClearThemeBackground(theme)}
+                            >
+                              Clear
+                            </Button>
+                          ) : null}
+                        </Flex>
+                      )}
+                      {editing ? null : (
+                        <Flex align="center" gap="2" mt="2" wrap="wrap">
+                          {theme.bgm?.trim() ? (
+                            <>
+                              <Text color="gray" size="1">
+                                {trackName(theme.bgm)}
+                              </Text>
+                              <LoopingPreview maxWidth={240} src={theme.bgm} />
+                            </>
+                          ) : (
+                            <Text color="gray" size="1">
+                              Uses default
+                            </Text>
+                          )}
+                          <Button
+                            disabled={busy}
+                            size="1"
+                            variant="soft"
+                            onClick={() => {
+                              themeBgmTargetIdRef.current = theme.id;
+                              themeBgmInputRef.current?.click();
+                            }}
+                          >
+                            <Music2 size={14} strokeWidth={2} />
+                            {theme.bgm?.trim() ? "Replace music" : "Add music"}
+                          </Button>
+                          {theme.bgm?.trim() ? (
+                            <Button
+                              color="red"
+                              disabled={busy}
+                              size="1"
+                              variant="soft"
+                              onClick={() => void handleClearThemeBgm(theme)}
+                            >
+                              Clear
+                            </Button>
+                          ) : null}
+                        </Flex>
+                      )}
+                      {editing ? null : (
+                        <Box mt="3">
+                          <label htmlFor={`bubbles-${theme.id}`}>
+                            <Text as="div" mb="1" size="1" weight="medium">
+                              Bubbles
+                            </Text>
+                          </label>
+                          <select
+                            id={`bubbles-${theme.id}`}
+                            disabled={busy}
+                            value={bubbleChoiceValue(theme)}
+                            onChange={(event) => void handleBubbleChoice(theme, event.currentTarget.value)}
+                            style={{
+                              maxWidth: 280,
+                              padding: "6px 8px",
+                              borderRadius: 6,
+                              border: "1px solid var(--gray-a6)",
+                              background: "var(--color-background)",
+                              color: "inherit",
+                            }}
+                          >
+                            <option value={LIVE_BUBBLE_PACK}>Reuse live pack</option>
+                            {symbolGroups.map((group) => (
+                              <option key={group.id} value={`group:${group.id}`}>
+                                Reuse {group.label}
+                              </option>
+                            ))}
+                            <option value={OWN_BUBBLES}>This theme</option>
+                          </select>
+                          <Text as="p" color="gray" mt="2" size="1">
+                            {theme.bubble_mode === "own"
+                              ? "Replace a slot to keep a bubble just for this theme. Empty slots still use the pack."
+                              : "Playing the pack you picked. Choose This theme to upload a new set."}
+                          </Text>
+                          <Box mt="2">
+                            <BubbleSlotGrid
+                              slots={theme.bubbles ?? []}
+                              idPrefix={`theme-${theme.id}`}
+                              busy={busy}
+                              canReplace={theme.bubble_mode === "own"}
+                              onReplace={(slot, file) => {
+                                void handleThemeBubble(theme.id, slot, file);
+                              }}
+                            />
+                          </Box>
+                        </Box>
                       )}
                     </Box>
                     {editing ? null : (

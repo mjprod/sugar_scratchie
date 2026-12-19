@@ -14,37 +14,52 @@ from pathlib import Path
 from typing import Annotated, Callable, Literal
 from urllib.parse import unquote
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from backend.db.engine import get_session, ping_db
-from backend.auth.operator import OperatorAuthMiddleware
+from backend.db.engine import get_engine, get_session, ping_db
+from backend.auth.operator import OperatorAuthMiddleware, operator_secret_ok, provided_operator_secret
+from backend.logging_config import configure_logging
+from backend.middleware.request_timing import RequestTimingMiddleware
 from backend.routers import auth as auth_router
+from backend.routers import board as board_router
+from backend.routers import card_plays as card_plays_router
 from backend.routers import collection as collection_router
+from backend.routers import dress_api as dress_api_router
 from backend.routers import inbox as inbox_router
 from backend.routers import me as me_router
 from backend.routers import packs as packs_router
+from backend.routers import promoter as promoter_router
 from backend.routers import rewards as rewards_router
 from backend.routers import store as store_router
+from backend.routers import users_admin as users_admin_router
 from backend.routers import wallet as wallet_router
 
 from backend.cards_store import (
     ensure_cards_bootstrapped,
     create_card,
     delete_card,
+    delete_card_motion_poster,
     delete_card_photo,
     delete_card_trailer,
+    delete_card_trailer_poster,
+    get_motion_play,
     list_cards,
+    list_motion_shelf,
     reorder_model_cards,
     update_card,
+    upload_card_motion_poster,
     upload_card_photo,
     upload_card_trailer,
+    upload_card_trailer_poster,
 )
 from backend.cards import (
+    CARD_PRICE_MAX,
     CardInfo,
+    CardStatus,
     CreateCardRequest,
     PhotoInfo,
     PhotoScratchSlot,
@@ -52,7 +67,9 @@ from backend.cards import (
     UpdateCardRequest,
     approve_photo_scratch_bg,
     approve_photo_scratch_layer,
+    backfill_card_hd_variants,
     compress_card,
+    safe_card_id,
     delete_photo_scratch_layer,
     list_photo_scratch_slots,
     confirm_photo_scratch_slot_adjust,
@@ -63,12 +80,28 @@ from backend.cards import (
     read_photo_scratch_slot_symbols,
     reject_photo_scratch_bg,
     reject_photo_scratch_layer,
+    set_photo_scratch_slot_price,
+    set_photo_scratch_clothes_ref,
     set_photo_scratch_slot_prompt,
+    strip_media_query,
     upload_photo_scratch_layer,
+    use_photo_scratch_slot_layers_as_is,
+    validate_photo_scratch_match_options,
     write_photo_scratch_slot_symbols,
     zoom_photo_scratch_slot,
 )
 from backend.collection import build_collection_catalog
+from backend.services.model_gallery import (
+    AddModelGalleryCoupleRequest,
+    AddModelGalleryRequest,
+    add_gallery_couple,
+    add_gallery_image,
+    delete_gallery_couple,
+    delete_gallery_image,
+    gallery_image_file,
+    list_couples,
+    list_gallery,
+)
 from backend.models_store import (
     CreateModelRequest,
     ModelInfo,
@@ -77,29 +110,110 @@ from backend.models_store import (
     delete_model,
     delete_model_flag_svg,
     delete_model_theme_avatar,
+    delete_model_theme_movie_sticker,
     ensure_models_bootstrapped,
+    get_model,
     list_models,
     model_exists,
     update_model,
     upload_model_avatar,
     upload_model_flag_svg,
+    upload_model_poster,
+    upload_model_profile_dress,
+    upload_model_swipe_poster,
     upload_model_theme_avatar,
+    upload_model_theme_movie_sticker,
+    upload_model_theme_movie_sticker_poster,
     upload_model_video,
+)
+from backend.services.season_invites import (
+    AddSeasonInfluencerRequest,
+    SendSeasonInfluencerRequest,
+    add_season_influencer,
+    remove_season_influencer,
+    preview_season_invite,
+    respond_to_season_invite,
+    season_roster,
+    send_season_influencer,
+)
+from backend.theme_sessions_store import (
+    CreateThemeSessionRequest,
+    SetGroupSeasonsRequest,
+    SetThemeSessionThemesRequest,
+    SetThemeSessionWindowRequest,
+    UpdateThemeSessionRequest,
+    assign_group_seasons,
+    create_theme_session,
+    delete_season_poster,
+    delete_theme_session,
+    list_theme_sessions,
+    running_season_acronym,
+    running_theme_ids,
+    set_theme_session_themes,
+    set_theme_session_window,
+    update_theme_session,
+    upload_season_poster,
 )
 from backend.themes_store import (
     CreateThemeRequest,
     ReorderThemesRequest,
     UpdateThemeRequest,
     create_theme,
+    delete_default_bgm,
     delete_theme,
+    delete_theme_bgm,
     delete_theme_intro,
+    delete_theme_movie_sticker,
+    delete_theme_photo_sticker,
+    delete_theme_poster,
     ensure_themes_bootstrapped,
+    find_default_bgm,
     list_themes,
     reorder_themes,
     update_theme,
+    upload_default_bgm,
+    upload_theme_bgm,
+    upload_theme_bubble,
     upload_theme_intro,
+    upload_theme_movie_sticker,
+    upload_theme_movie_sticker_poster,
+    upload_theme_photo_sticker,
+    upload_theme_poster,
 )
-from backend.photo_scratch_store import ensure_photo_scratch_bootstrapped, list_photo_scratch_cards
+from backend.services.theme_backgrounds import CreateThemeBackgroundRequest
+from backend.generation_models_store import (
+    CheckProviderModelRequest,
+    CreateGenerationModelRequest,
+    LookupProviderModelsRequest,
+    UpdateGenerationModelRequest,
+    adapter_payloads,
+    check_provider_model,
+    create_generation_model,
+    delete_generation_model,
+    ensure_generation_models_bootstrapped,
+    list_generation_models,
+    lookup_provider_models,
+    update_generation_model,
+)
+from backend.photo_scratch_store import (
+    CreatePhotoSetRequest,
+    UpdatePhotoSetRequest,
+    create_photo_set,
+    delete_photo_set,
+    ensure_photo_scratch_bootstrapped,
+    get_photo_play,
+    get_photo_set,
+    list_photo_scratch_cards,
+    list_photo_sets,
+    list_photo_shelf,
+    photo_sets_dir,
+    published_slot_statuses,
+    require_or_ensure_photo_set,
+    require_photo_set,
+    set_published_card_price,
+    set_published_card_status,
+    update_photo_set,
+)
 from backend.symbols_store import (
     CreateSymbolGroupRequest,
     RewriteSymbolJsonRequest,
@@ -115,37 +229,51 @@ from backend.symbols_store import (
     set_default_symbol_group,
     update_symbol,
     update_symbol_group,
+    upload_group_bubble,
     upload_symbol_lottie,
 )
+from backend.bubble_sounds import list_bubble_sounds, replace_bubble_sound
 from backend.services.ai_provider import AiProvider, BackgroundVideoModel, DressVideoModel, SourceImageModel
-from backend.services.grok import edit_video, image_dress_flow as run_image_dress_flow, image_to_video as run_image_to_video
+from backend.services.grok import (
+    edit_video,
+    image_dress_flow as run_image_dress_flow,
+    image_to_video as run_image_to_video,
+    photo_scratch_variation_catalog,
+    save_photo_scratch_variation_catalog,
+)
 from backend.services.garment_mask import generate_garment_mask as run_generate_garment_mask
 from backend.services.mesh_symbols import (
+    PHOTO_SYMBOL_POINT_COUNT,
     SYMBOL_POINT_COUNT,
     read_symbol_points,
     write_symbol_points,
 )
 from backend.services.mesh_tracking import default_mesh_device, generate_mesh as run_generate_mesh
 from backend.services.mesh_tune import MeshTuneOptions, build_mesh_tracking_env, mesh_tune_from_dict
+from backend.services.video_prep import BOOMERANG_DEFAULT_SECONDS
 from backend.services.video_flow import (
     VideoFlowStep,
     STEP_ORDER,
-    apply_trim_step,
+    apply_boomerang_step,
     approve_flow_step,
     flow_state,
+    import_dress_clip,
     import_manual_clips,
+    import_picture_still,
     list_flows,
     patch_flow_draft_model,
     read_flow_draft,
+    record_game_feedback,
     reject_flow_step,
-    reset_trim_step,
+    reset_boomerang_step,
+    skip_boomerang_step,
     run_generate_photo_scratch_backgrounds,
     run_generate_photo_scratch_layer,
     run_generate_source_image,
     run_mesh_candidate_generation,
     run_video_flow_step,
+    main_picture_workspace_path,
     save_flow_draft,
-    trim_step_info,
     validate_step_enqueue,
     video_flow as run_video_flow,
 )
@@ -154,9 +282,11 @@ from backend.services.video_flow import (
 ROOT = Path(__file__).resolve().parent.parent
 PUBLIC = ROOT / "public"
 CARDS_DIR = PUBLIC / "cards"
+PHOTO_SETS_DIR = photo_sets_dir(ROOT)
 MESH_DIR = PUBLIC / "mesh"
 MODELS_DIR = PUBLIC / "models"
 THEMES_DIR = PUBLIC / "themes"
+SEASONS_DIR = PUBLIC / "seasons"
 LOTTIES_DIR = PUBLIC / "lotties"
 UPLOADS_DIR = ROOT / ".tmp" / "uploads"
 PYTHON = ROOT / ".venv" / "bin" / "python"
@@ -193,7 +323,7 @@ def now() -> float:
 
 
 def workspace_path(value: str, *, must_exist: bool = False) -> Path:
-    path = Path(value)
+    path = Path(strip_media_query(value))
     if not path.is_absolute():
         path = ROOT / path
     resolved = path.resolve()
@@ -292,11 +422,19 @@ class VideoFlowRequest(BaseModel):
     source_mode: Literal["upload", "prompt", "face_swap"] = "upload"
     source_prompt: str = ""
     face_image: str = ""
+    bikini_image: str = ""
     base_image: str = ""
     provider: AiProvider = "xai"
     image_model: SourceImageModel = "grok-imagine"
     background_video_model: BackgroundVideoModel = "grok-imagine"
-    dress_video_model: DressVideoModel = "wan-2.2-video-edit"
+    dress_video_model: DressVideoModel = "grok-imagine"
+    picture_prompt: str = ""
+    picture_prompts: list[str] = Field(default_factory=list)
+    picture_variation_count: int = Field(default=3, ge=1, le=3)
+    picture_compare_mode: Literal["prompts", "models"] = "prompts"
+    picture_models: list[str] = Field(default_factory=list)
+    overlap_prompt: str = ""
+    overlap_prompt_enabled: bool = False
 
 
 class GenerateSourceImageRequest(BaseModel):
@@ -318,12 +456,21 @@ class VideoFlowStepRequest(VideoFlowRequest):
 class VideoFlowStepAction(BaseModel):
     step: VideoFlowStep
     mesh_tracker: Literal["bootstapir", "cotracker", "blend"] | None = None
+    picture_choice: int | None = Field(default=None, ge=1, le=3)
 
 
-class VideoFlowTrimRequest(BaseModel):
-    drop_start: int | None = Field(default=None, ge=0, le=60)
-    drop_end: int | None = Field(default=None, ge=0, le=60)
-    auto: bool = False
+class VideoFlowFeedbackRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=2000)
+
+
+class VideoFlowBoomerangRequest(BaseModel):
+    card_label: str = Field(min_length=1, max_length=120)
+    seconds: float = Field(default=BOOMERANG_DEFAULT_SECONDS, ge=1, le=30)
+    skip: bool = False
+
+
+class VideoFlowBoomerangResetRequest(BaseModel):
+    card_label: str = Field(default="", max_length=120)
 
 
 class VideoFlowImportClipsRequest(BaseModel):
@@ -331,6 +478,14 @@ class VideoFlowImportClipsRequest(BaseModel):
     foreground: str = Field(min_length=1)
     card_label: str = Field(min_length=1, max_length=120)
     model_id: str = ""
+
+
+class VideoFlowImportDressRequest(BaseModel):
+    foreground: str = Field(min_length=1)
+
+
+class VideoFlowImportPictureRequest(BaseModel):
+    image: str = Field(min_length=1)
 
 
 class MeshCandidateRequest(BaseModel):
@@ -415,6 +570,9 @@ class Job:
     ended_at: float | None = None
     return_code: int | None = None
     logs: list[str] = field(default_factory=list)
+    progress_token: str = ""
+    key_provider: str = "byebg"
+    folder_base: str = ""
 
     def public(self) -> dict:
         return {
@@ -452,7 +610,16 @@ def cors_origins() -> list[str]:
     ]
 
 
-app = FastAPI(title="Sugar Scratchie Dashboard API")
+import logging
+
+configure_logging()
+logger = logging.getLogger("sugar.jobs")
+app = FastAPI(
+    title="Sugar Scratchie Dashboard API",
+    docs_url="/api/docs",
+    redoc_url="/api/redoc",
+    openapi_url="/api/openapi.json",
+)
 app.add_middleware(OperatorAuthMiddleware)
 app.add_middleware(
     CORSMiddleware,
@@ -461,35 +628,51 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(RequestTimingMiddleware)
 app.include_router(auth_router.router)
 app.include_router(me_router.router)
 app.include_router(wallet_router.router)
 app.include_router(store_router.router)
 app.include_router(packs_router.router)
+app.include_router(promoter_router.router)
 app.include_router(collection_router.router)
+app.include_router(dress_api_router.router)
+app.include_router(card_plays_router.router)
+app.include_router(board_router.router)
 app.include_router(rewards_router.router)
 app.include_router(inbox_router.router)
+app.include_router(users_admin_router.router)
 
 
 @app.on_event("startup")
 def ensure_indexes() -> None:
     # Catalog metadata lives in Postgres; seed from on-disk legacy files if empty.
     import backend.db.engine as db_engine
+    from backend.services.promoter import catch_up_live_pre_influencer_step
 
     db_engine.get_engine()
     assert db_engine.SessionLocal is not None
     session = db_engine.SessionLocal()
     try:
         ensure_themes_bootstrapped(session, THEMES_DIR)
+        ensure_generation_models_bootstrapped(session)
         ensure_models_bootstrapped(session, MODELS_DIR)
         ensure_cards_bootstrapped(session, ROOT, CARDS_DIR, MESH_DIR)
         ensure_symbols_bootstrapped(session, LOTTIES_DIR)
-        ensure_photo_scratch_bootstrapped(session, ROOT)
+        ensure_photo_scratch_bootstrapped(
+            session,
+            ROOT,
+            migrate_workshops=os.environ.get("PHOTO_WORKSHOP_MIGRATION", "1") != "0",
+        )
+        catch_up_live_pre_influencer_step(session)
         session.commit()
     except Exception:
         session.rollback()
         raise
     finally:
+        from backend.photo_scratch_store import release_photo_workshop_migration_lock
+
+        release_photo_workshop_migration_lock(session)
         session.close()
 
 
@@ -537,6 +720,7 @@ def cancel_stale_video_flow_jobs(card_id: str) -> None:
 
 
 def run_job(job: Job) -> None:
+    logger.info("job %s (%s) started", job.id, job.kind)
     with jobs_lock:
         job.status = "running"
         job.started_at = now()
@@ -550,6 +734,7 @@ def run_job(job: Job) -> None:
             if job.status != "cancelled":
                 job.status = "succeeded"
             job.ended_at = now()
+        logger.info("job %s (%s) finished with status=%s", job.id, job.kind, job.status)
     except Exception as exc:  # pragma: no cover - last-resort job reporting
         writer.flush()
         with jobs_lock:
@@ -557,15 +742,72 @@ def run_job(job: Job) -> None:
             job.logs.append(f"Job runner error: {exc}")
             job.return_code = 1
             job.ended_at = now()
+        logger.exception("job %s (%s) failed", job.id, job.kind)
 
 
-def enqueue(kind: str, command: list[str], action: Callable[[], None]) -> Job:
-    job = Job(id=uuid.uuid4().hex[:12], kind=kind, command=command, action=action)
+def enqueue(
+    kind: str,
+    command: list[str],
+    action: Callable[[], None],
+    *,
+    job_id: str | None = None,
+    progress_token: str = "",
+    key_provider: str = "byebg",
+    folder_base: str = "",
+) -> Job:
+    job = Job(
+        id=job_id or uuid.uuid4().hex[:12],
+        kind=kind,
+        command=command,
+        action=action,
+        progress_token=progress_token,
+        key_provider=key_provider or "byebg",
+        folder_base=folder_base.strip(),
+    )
     with jobs_lock:
         jobs[job.id] = job
+    logger.info("job %s (%s) queued", job.id, kind)
     thread = threading.Thread(target=run_job, args=(job,), daemon=True)
     thread.start()
     return job
+
+
+def job_stats() -> dict:
+    with jobs_lock:
+        by_status: dict[str, int] = {}
+        for job in jobs.values():
+            by_status[job.status] = by_status.get(job.status, 0) + 1
+        return {"total": len(jobs), "by_status": by_status}
+
+
+_MIGRATION_CACHE_TTL_S = 30.0
+_migration_cache: tuple[float, dict] | None = None
+
+
+def migration_at_head() -> dict:
+    global _migration_cache
+    now_ts = time.time()
+    if _migration_cache is not None and (now_ts - _migration_cache[0]) < _MIGRATION_CACHE_TTL_S:
+        return _migration_cache[1]
+
+    try:
+        from alembic.config import Config
+        from alembic.runtime.migration import MigrationContext
+        from alembic.script import ScriptDirectory
+
+        cfg = Config(str(ROOT / "backend" / "alembic.ini"))
+        script = ScriptDirectory.from_config(cfg)
+        head = script.get_heads()
+        with get_engine().connect() as conn:
+            ctx = MigrationContext.configure(conn)
+            current = ctx.get_current_heads()
+        ok = len(head) == 1 and set(current) == set(head)
+        result = {"ok": ok, "current": current, "head": head}
+    except Exception as exc:
+        result = {"ok": False, "error": str(exc)}
+
+    _migration_cache = (now_ts, result)
+    return result
 
 
 def read_mesh_info(path: Path) -> MeshInfo:
@@ -600,6 +842,19 @@ def read_mesh_info(path: Path) -> MeshInfo:
     )
 
 
+@app.get("/api/health/live")
+def health_live() -> dict:
+    return {"ok": True, "live": True}
+
+
+@app.get("/api/health/ready")
+def health_ready() -> dict:
+    db = ping_db()
+    migrations = migration_at_head()
+    ok = db.get("ok") is True and migrations.get("ok") is True
+    return {"ok": ok, "db": db, "migrations": migrations}
+
+
 @app.get("/api/health")
 def health() -> dict:
     env_files = {
@@ -607,13 +862,19 @@ def health() -> dict:
         "backend/.env": (ROOT / "backend" / ".env").exists(),
     }
     db = ping_db()
+    migrations = migration_at_head()
     return {
-        "ok": True,
+        "ok": db.get("ok") is True,
         "root": str(ROOT),
         "env_files": env_files,
         "db": db,
+        "migrations": migrations,
+        "jobs": job_stats(),
         "xai_key_loaded": bool(os.environ.get("XAI_API_KEY") or os.environ.get("GROK_API_KEY")),
         "wavespeed_key_loaded": bool(os.environ.get("WAVESPEED_API_KEY")),
+        "evolink_key_loaded": bool(os.environ.get("EVOLINK_API_KEY")),
+        "bfl_key_loaded": bool(os.environ.get("BFL_API_KEY")),
+        "flux_klein_url_set": bool(os.environ.get("FLUX_KLEIN_URL")),
         "ffmpeg_available": shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None,
         "python": PYTHON_CMD,
     }
@@ -630,9 +891,27 @@ def assets(db: Annotated[Session, Depends(get_session)]) -> dict:
 
 
 @app.get("/api/cards")
-def get_cards(db: Annotated[Session, Depends(get_session)]) -> dict:
-    cards = list_cards(db, ROOT, CARDS_DIR, MESH_DIR)
-    return {"cards": [card.dict() for card in cards]}
+def get_cards(
+    request: Request, db: Annotated[Session, Depends(get_session)]
+) -> dict:
+    # Public list is the store shelf. Owned unpublished cards stay off this
+    # endpoint and show on the creator board instead.
+    if _operator_request(request):
+        cards = list_cards(db, ROOT, CARDS_DIR, MESH_DIR)
+        return {"cards": [card.dict() for card in cards]}
+    return {"cards": list_motion_shelf(db, ROOT, CARDS_DIR, MESH_DIR)}
+
+
+@app.get("/api/cards/{card_id}/play")
+def get_card_play(
+    card_id: str,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    """Player play media for one published motion card."""
+    payload = get_motion_play(db, ROOT, CARDS_DIR, MESH_DIR, card_id)
+    if payload is None:
+        raise HTTPException(status_code=404, detail=f"Card not found: {card_id}")
+    return payload
 
 
 @app.post("/api/cards")
@@ -714,10 +993,90 @@ def remove_card_trailer(
     return card.dict()
 
 
+@app.post("/api/cards/{card_id}/trailer-poster")
+async def post_card_trailer_poster(
+    card_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+) -> dict:
+    card = await upload_card_trailer_poster(db, ROOT, CARDS_DIR, MESH_DIR, card_id, file)
+    return card.dict()
+
+
+@app.delete("/api/cards/{card_id}/trailer-poster")
+def remove_card_trailer_poster(
+    card_id: str,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    card = delete_card_trailer_poster(db, ROOT, CARDS_DIR, MESH_DIR, card_id)
+    return card.dict()
+
+
+@app.post("/api/cards/{card_id}/motion-poster")
+async def post_card_motion_poster(
+    card_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+) -> dict:
+    card = await upload_card_motion_poster(db, ROOT, CARDS_DIR, MESH_DIR, card_id, file)
+    return card.dict()
+
+
+@app.delete("/api/cards/{card_id}/motion-poster")
+def remove_card_motion_poster(
+    card_id: str,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    card = delete_card_motion_poster(db, ROOT, CARDS_DIR, MESH_DIR, card_id)
+    return card.dict()
+
+
 @app.get("/api/photo-scratch")
-def get_published_photo_scratch(db: Annotated[Session, Depends(get_session)]) -> dict:
-    cards = list_photo_scratch_cards(db, ROOT)
-    return {"cards": [card.dict() for card in cards]}
+def get_published_photo_scratch(
+    request: Request, db: Annotated[Session, Depends(get_session)]
+) -> dict:
+    if _operator_request(request):
+        cards = list_photo_scratch_cards(db, ROOT)
+        return {"cards": [card.dict() for card in cards]}
+    return {"cards": list_photo_shelf(db)}
+
+
+@app.get("/api/photo-scratch/variations")
+def get_photo_scratch_variations() -> dict:
+    """Pose, lighting, and frame-position options for the review step before generate."""
+    return photo_scratch_variation_catalog()
+
+
+class PhotoScratchVariationOptionBody(BaseModel):
+    label: str
+    text: str
+
+
+class PhotoScratchVariationCatalogBody(BaseModel):
+    poses: list[PhotoScratchVariationOptionBody]
+    scenes: list[PhotoScratchVariationOptionBody]
+    placements: list[PhotoScratchVariationOptionBody]
+
+
+@app.put("/api/photo-scratch/variations")
+def put_photo_scratch_variations(request: PhotoScratchVariationCatalogBody) -> dict:
+    """Create, update, or delete pose, lighting, and position options."""
+    try:
+        return save_photo_scratch_variation_catalog(request.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/photo-scratch/{photo_id}/play")
+def get_photo_scratch_play(
+    photo_id: str,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    """Player play media for one published photo card."""
+    payload = get_photo_play(db, ROOT, photo_id)
+    if payload is None:
+        raise HTTPException(status_code=404, detail=f"Photo card not found: {photo_id}")
+    return payload
 
 
 # ── Photo-scratch slot endpoints ──────────────────────────────────────────────
@@ -733,6 +1092,12 @@ class GeneratePhotoScratchRequest(BaseModel):
     prompt: str = ""  # Optional override; empty = built-in default for the layer
     # When True (batch default), only fill slots missing approved+pending for the layer.
     fill_empty_only: bool = True
+    # Operator review: pose / lighting / position chosen before create.
+    # Empty fields shuffle from the saved catalog.
+    variations: list[dict[str, str]] = Field(default_factory=list)
+    # One-slot tile generation approves immediately. A 10-photo run leaves each
+    # image pending so it can be reviewed as it appears.
+    approve: bool = True
 
 
 class SetSlotPromptRequest(BaseModel):
@@ -740,22 +1105,105 @@ class SetSlotPromptRequest(BaseModel):
     prompt: str = ""
 
 
-@app.get("/api/cards/{card_id}/photo-scratch")
-def get_photo_scratch_slots(card_id: str, theme: str = "") -> dict:
-    slots = list_photo_scratch_slots(CARDS_DIR, card_id, theme)
-    return {"slots": [slot.dict() for slot in slots]}
+class SetClothesRefRequest(BaseModel):
+    image: str = ""  # Workspace path or URL; empty clears the reference
+    slot_id: str = ""  # Empty = apply to every slot
 
 
-@app.post("/api/cards/{card_id}/photo-scratch/publish-game")
-def publish_photo_scratch_game_endpoint(card_id: str, slot_id: str = "") -> dict:
-    if not re.fullmatch(r"[a-z0-9_]+", card_id):
-        raise HTTPException(status_code=400, detail="Invalid card id")
+class SetSlotPriceRequest(BaseModel):
+    card_price: int | None = Field(default=None, ge=0, le=CARD_PRICE_MAX)
+
+
+class SetSlotStatusRequest(BaseModel):
+    status: CardStatus
+
+
+def _existing_photo_set(
+    set_id: str, db: Annotated[Session, Depends(get_session)]
+) -> None:
+    if not re.fullmatch(r"[a-z0-9_]+", set_id):
+        raise HTTPException(status_code=400, detail="Invalid photo set id")
+    require_or_ensure_photo_set(db, ROOT, set_id)
+
+
+def _photo_slots_payload(db: Session, set_id: str, theme: str) -> list[dict]:
+    slots = list_photo_scratch_slots(PHOTO_SETS_DIR, set_id, theme)
+    # Disk slots are the build pipeline. Catalog status exists only after
+    # publish-game; slots without a photo_scratch_cards row have no status.
+    published = published_slot_statuses(db, set_id)
+    payload = []
+    for slot in slots:
+        data = slot.model_dump()
+        if slot.id in published:
+            data["status"] = published[slot.id]
+        payload.append(data)
+    return payload
+
+
+@app.get("/api/photo-sets")
+def get_photo_sets(
+    db: Annotated[Session, Depends(get_session)], model: str = ""
+) -> dict:
+    return {"sets": [info.model_dump() for info in list_photo_sets(db, ROOT, model)]}
+
+
+@app.post("/api/photo-sets")
+def post_photo_set(
+    request: CreatePhotoSetRequest, db: Annotated[Session, Depends(get_session)]
+) -> dict:
+    return create_photo_set(db, ROOT, request).model_dump()
+
+
+@app.patch("/api/photo-sets/{set_id}", dependencies=[Depends(_existing_photo_set)])
+def patch_photo_set(
+    set_id: str,
+    request: UpdatePhotoSetRequest,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    return update_photo_set(db, ROOT, set_id, request).model_dump()
+
+
+@app.delete("/api/photo-sets/{set_id}", dependencies=[Depends(_existing_photo_set)])
+def remove_photo_set(set_id: str, db: Annotated[Session, Depends(get_session)]) -> dict:
+    delete_photo_set(db, ROOT, set_id)
+    return {"ok": True, "id": set_id}
+
+
+@app.get("/api/photo-sets/{set_id}", dependencies=[Depends(_existing_photo_set)])
+def get_photo_scratch_slots(
+    set_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    theme: str = "",
+) -> dict:
+    return {
+        "set": get_photo_set(db, ROOT, set_id).model_dump(),
+        "slots": _photo_slots_payload(db, set_id, theme),
+    }
+
+
+@app.get("/api/cards/{set_id}/photo-scratch")
+def get_photo_scratch_slots_legacy(
+    set_id: str, db: Annotated[Session, Depends(get_session)], theme: str = ""
+) -> dict:
+    """Old read-only URL; the player app still reads slot prices here by photo set id.
+
+    Unknown ids get empty slots, as before, rather than a 404.
+    """
+    if not re.fullmatch(r"[a-z0-9_]+", set_id):
+        raise HTTPException(status_code=400, detail="Invalid photo set id")
+    return {"slots": _photo_slots_payload(db, set_id, theme)}
+
+
+@app.post("/api/photo-sets/{set_id}/publish-game", dependencies=[Depends(_existing_photo_set)])
+def publish_photo_scratch_game_endpoint(set_id: str, slot_id: str = "") -> dict:
+    if not re.fullmatch(r"[a-z0-9_]+", set_id):
+        raise HTTPException(status_code=400, detail="Invalid photo set id")
     if slot_id and not re.fullmatch(r"slot_\d{2}", slot_id):
         raise HTTPException(status_code=400, detail="Invalid slot_id")
     return publish_photo_scratch_game(
         ROOT,
-        CARDS_DIR,
-        card_id,
+        PHOTO_SETS_DIR,
+        set_id,
         MESH_DIR,
         slot_id=slot_id or None,
         themes_dir=THEMES_DIR,
@@ -763,12 +1211,14 @@ def publish_photo_scratch_game_endpoint(card_id: str, slot_id: str = "") -> dict
 
 
 class PhotoScratchSymbolPointsRequest(BaseModel):
-    points: list[dict[str, float]] = Field(min_length=SYMBOL_POINT_COUNT, max_length=SYMBOL_POINT_COUNT)
+    points: list[dict[str, float]] = Field(
+        min_length=PHOTO_SYMBOL_POINT_COUNT, max_length=PHOTO_SYMBOL_POINT_COUNT
+    )
 
 
-@app.post("/api/cards/{card_id}/photo-scratch/{slot_id}/match")
+@app.post("/api/photo-sets/{set_id}/{slot_id}/match", dependencies=[Depends(_existing_photo_set)])
 def create_photo_scratch_slot_match(
-    card_id: str,
+    set_id: str,
     slot_id: str,
     theme: str = "",
     relock: bool = False,
@@ -776,22 +1226,39 @@ def create_photo_scratch_slot_match(
     tx: float = 0.0,
     ty: float = 0.0,
     confirm_adjust: bool = False,
+    as_is: bool = False,
 ) -> dict:
-    """Register bikini + top on the game canvas (optional AI re-dress / manual nudge)."""
-    if not re.fullmatch(r"[a-z0-9_]+", card_id):
-        raise HTTPException(status_code=400, detail="Invalid card id")
+    """Register bikini + top on the game canvas (optional AI re-dress / manual nudge).
+
+    ``as_is=true`` uses the approved layers untouched (Dress Flow PNGs).
+    """
+    if not re.fullmatch(r"[a-z0-9_]+", set_id):
+        raise HTTPException(status_code=400, detail="Invalid photo set id")
     if not re.fullmatch(r"slot_\d{2}", slot_id):
         raise HTTPException(status_code=400, detail="Invalid slot_id")
     if scale <= 0.1 or scale > 3.0:
         raise HTTPException(status_code=400, detail="scale must be between 0.1 and 3.0")
     if abs(tx) > 500 or abs(ty) > 500:
         raise HTTPException(status_code=400, detail="tx/ty must be within ±500 px")
+    validate_photo_scratch_match_options(
+        as_is=as_is,
+        relock=relock,
+        confirm_adjust=confirm_adjust,
+        scale=scale,
+        tx=tx,
+        ty=ty,
+    )
 
     def _run_match() -> None:
+        if as_is:
+            use_photo_scratch_slot_layers_as_is(
+                ROOT, PHOTO_SETS_DIR, set_id, slot_id, theme
+            )
+            return
         match_photo_scratch_slot(
             ROOT,
-            CARDS_DIR,
-            card_id,
+            PHOTO_SETS_DIR,
+            set_id,
             slot_id,
             theme,
             relock=relock,
@@ -803,46 +1270,51 @@ def create_photo_scratch_slot_match(
 
     job = enqueue(
         "photo-scratch-match",
-        ["photo-scratch-match", card_id, slot_id, "relock" if relock else "pass"],
+        [
+            "photo-scratch-match",
+            set_id,
+            slot_id,
+            "as-is" if as_is else "relock" if relock else "pass",
+        ],
         _run_match,
     )
     return job.public()
 
 
-@app.post("/api/cards/{card_id}/photo-scratch/{slot_id}/confirm-adjust")
+@app.post("/api/photo-sets/{set_id}/{slot_id}/confirm-adjust", dependencies=[Depends(_existing_photo_set)])
 def confirm_photo_scratch_adjust(
-    card_id: str, slot_id: str, theme: str = ""
+    set_id: str, slot_id: str, theme: str = ""
 ) -> PhotoScratchSlot:
     """Mark Match alignment as good (Picture Flow Adjust step → Cutout)."""
-    if not re.fullmatch(r"[a-z0-9_]+", card_id):
-        raise HTTPException(status_code=400, detail="Invalid card id")
+    if not re.fullmatch(r"[a-z0-9_]+", set_id):
+        raise HTTPException(status_code=400, detail="Invalid photo set id")
     if not re.fullmatch(r"slot_\d{2}", slot_id):
         raise HTTPException(status_code=400, detail="Invalid slot_id")
-    return confirm_photo_scratch_slot_adjust(CARDS_DIR, card_id, slot_id, theme)
+    return confirm_photo_scratch_slot_adjust(PHOTO_SETS_DIR, set_id, slot_id, theme)
 
 
-@app.post("/api/cards/{card_id}/photo-scratch/{slot_id}/cutout")
-def create_photo_scratch_slot_cutout(card_id: str, slot_id: str, theme: str = "") -> dict:
+@app.post("/api/photo-sets/{set_id}/{slot_id}/cutout", dependencies=[Depends(_existing_photo_set)])
+def create_photo_scratch_slot_cutout(set_id: str, slot_id: str, theme: str = "") -> dict:
     """Cut bikini + top to RGBA (girl without background) for the playable game."""
-    if not re.fullmatch(r"[a-z0-9_]+", card_id):
-        raise HTTPException(status_code=400, detail="Invalid card id")
+    if not re.fullmatch(r"[a-z0-9_]+", set_id):
+        raise HTTPException(status_code=400, detail="Invalid photo set id")
     if not re.fullmatch(r"slot_\d{2}", slot_id):
         raise HTTPException(status_code=400, detail="Invalid slot_id")
 
     def _run_cutout() -> None:
-        cutout_photo_scratch_slot(ROOT, CARDS_DIR, card_id, slot_id, theme)
+        cutout_photo_scratch_slot(ROOT, PHOTO_SETS_DIR, set_id, slot_id, theme)
 
     job = enqueue(
         "photo-scratch-cutout",
-        ["photo-scratch-cutout", card_id, slot_id],
+        ["photo-scratch-cutout", set_id, slot_id],
         _run_cutout,
     )
     return job.public()
 
 
-@app.post("/api/cards/{card_id}/photo-scratch/{slot_id}/zoom")
+@app.post("/api/photo-sets/{set_id}/{slot_id}/zoom", dependencies=[Depends(_existing_photo_set)])
 def create_photo_scratch_slot_zoom(
-    card_id: str,
+    set_id: str,
     slot_id: str,
     theme: str = "",
     scale: float = 1.0,
@@ -852,8 +1324,8 @@ def create_photo_scratch_slot_zoom(
     apply: bool = False,
 ) -> PhotoScratchSlot:
     """Scale cutouts about canvas center (Picture Flow Zooming → Mesh)."""
-    if not re.fullmatch(r"[a-z0-9_]+", card_id):
-        raise HTTPException(status_code=400, detail="Invalid card id")
+    if not re.fullmatch(r"[a-z0-9_]+", set_id):
+        raise HTTPException(status_code=400, detail="Invalid photo set id")
     if not re.fullmatch(r"slot_\d{2}", slot_id):
         raise HTTPException(status_code=400, detail="Invalid slot_id")
     if scale <= 0.1 or scale > 3.0:
@@ -861,8 +1333,8 @@ def create_photo_scratch_slot_zoom(
     if abs(tx) > 500 or abs(ty) > 500:
         raise HTTPException(status_code=400, detail="tx/ty must be within ±500 px")
     return zoom_photo_scratch_slot(
-        CARDS_DIR,
-        card_id,
+        PHOTO_SETS_DIR,
+        set_id,
         slot_id,
         theme,
         scale=scale,
@@ -873,68 +1345,133 @@ def create_photo_scratch_slot_zoom(
     )
 
 
-@app.post("/api/cards/{card_id}/photo-scratch/{slot_id}/mesh")
-def create_photo_scratch_slot_mesh(card_id: str, slot_id: str, theme: str = "") -> dict:
+@app.post("/api/photo-sets/{set_id}/{slot_id}/mesh", dependencies=[Depends(_existing_photo_set)])
+def create_photo_scratch_slot_mesh(set_id: str, slot_id: str, theme: str = "") -> dict:
     """Generate a static photo-scratch mesh for one slot (from TOP/bikini still)."""
-    if not re.fullmatch(r"[a-z0-9_]+", card_id):
-        raise HTTPException(status_code=400, detail="Invalid card id")
+    if not re.fullmatch(r"[a-z0-9_]+", set_id):
+        raise HTTPException(status_code=400, detail="Invalid photo set id")
     if not re.fullmatch(r"slot_\d{2}", slot_id):
         raise HTTPException(status_code=400, detail="Invalid slot_id")
     def _run_mesh() -> None:
-        generate_photo_scratch_slot_mesh(ROOT, CARDS_DIR, card_id, slot_id, theme)
+        generate_photo_scratch_slot_mesh(ROOT, PHOTO_SETS_DIR, set_id, slot_id, theme)
 
     job = enqueue(
         "photo-scratch-mesh",
-        ["photo-scratch-mesh", card_id, slot_id],
+        ["photo-scratch-mesh", set_id, slot_id],
         _run_mesh,
     )
     return job.public()
 
 
-@app.get("/api/cards/{card_id}/photo-scratch/{slot_id}/symbol-points")
-def get_photo_scratch_slot_symbols(card_id: str, slot_id: str) -> dict:
-    if not re.fullmatch(r"[a-z0-9_]+", card_id):
-        raise HTTPException(status_code=400, detail="Invalid card id")
+@app.get("/api/photo-sets/{set_id}/{slot_id}/symbol-points", dependencies=[Depends(_existing_photo_set)])
+def get_photo_scratch_slot_symbols(set_id: str, slot_id: str) -> dict:
+    if not re.fullmatch(r"[a-z0-9_]+", set_id):
+        raise HTTPException(status_code=400, detail="Invalid photo set id")
     if not re.fullmatch(r"slot_\d{2}", slot_id):
         raise HTTPException(status_code=400, detail="Invalid slot_id")
-    points = read_photo_scratch_slot_symbols(CARDS_DIR, card_id, slot_id)
+    points = read_photo_scratch_slot_symbols(PHOTO_SETS_DIR, set_id, slot_id)
     return {
         "points": points,
-        "required": SYMBOL_POINT_COUNT,
-        "complete": len(points) == SYMBOL_POINT_COUNT,
+        "required": PHOTO_SYMBOL_POINT_COUNT,
+        "complete": len(points) == PHOTO_SYMBOL_POINT_COUNT,
     }
 
 
-@app.post("/api/cards/{card_id}/photo-scratch/{slot_id}/symbol-points")
+@app.post("/api/photo-sets/{set_id}/{slot_id}/symbol-points", dependencies=[Depends(_existing_photo_set)])
 def save_photo_scratch_slot_symbols(
-    card_id: str, slot_id: str, request: PhotoScratchSymbolPointsRequest
+    set_id: str, slot_id: str, request: PhotoScratchSymbolPointsRequest
 ) -> dict:
-    if not re.fullmatch(r"[a-z0-9_]+", card_id):
-        raise HTTPException(status_code=400, detail="Invalid card id")
+    if not re.fullmatch(r"[a-z0-9_]+", set_id):
+        raise HTTPException(status_code=400, detail="Invalid photo set id")
     if not re.fullmatch(r"slot_\d{2}", slot_id):
         raise HTTPException(status_code=400, detail="Invalid slot_id")
-    slot = write_photo_scratch_slot_symbols(CARDS_DIR, card_id, slot_id, request.points)
-    return slot.dict()
+    slot = write_photo_scratch_slot_symbols(PHOTO_SETS_DIR, set_id, slot_id, request.points)
+    return slot.model_dump()
 
 
-@app.patch("/api/cards/{card_id}/photo-scratch/{slot_id}/prompt")
-def patch_photo_scratch_slot_prompt(
-    card_id: str, slot_id: str, request: SetSlotPromptRequest, theme: str = ""
+@app.patch("/api/photo-sets/{set_id}/clothes-ref", dependencies=[Depends(_existing_photo_set)])
+def patch_photo_scratch_clothes_ref(
+    set_id: str, request: SetClothesRefRequest, theme: str = ""
 ) -> dict:
-    if not re.fullmatch(r"[a-z0-9_]+", card_id):
-        raise HTTPException(status_code=400, detail="Invalid card id")
+    if not re.fullmatch(r"[a-z0-9_]+", set_id):
+        raise HTTPException(status_code=400, detail="Invalid photo set id")
+    slot_id = request.slot_id.strip()
+    if slot_id and not re.fullmatch(r"slot_\d{2}", slot_id):
+        raise HTTPException(status_code=400, detail="Invalid slot_id")
+    image = request.image.strip()
+    if image and not image.startswith(("http://", "https://")):
+        if image.startswith(("/cards/", "/photo-scratch/")):
+            workspace_path(f"public/{image.lstrip('/')}", must_exist=True)
+        else:
+            workspace_path(image, must_exist=True)
+    slots = set_photo_scratch_clothes_ref(
+        PHOTO_SETS_DIR, set_id, image, slot_id or None, theme
+    )
+    return {"slots": [slot.model_dump() for slot in slots]}
+
+
+@app.patch("/api/photo-sets/{set_id}/{slot_id}/prompt", dependencies=[Depends(_existing_photo_set)])
+def patch_photo_scratch_slot_prompt(
+    set_id: str, slot_id: str, request: SetSlotPromptRequest, theme: str = ""
+) -> dict:
+    if not re.fullmatch(r"[a-z0-9_]+", set_id):
+        raise HTTPException(status_code=400, detail="Invalid photo set id")
     if not re.fullmatch(r"slot_\d{2}", slot_id):
         raise HTTPException(status_code=400, detail="Invalid slot_id")
     slot = set_photo_scratch_slot_prompt(
-        CARDS_DIR, card_id, slot_id, request.layer, request.prompt, theme
+        PHOTO_SETS_DIR, set_id, slot_id, request.layer, request.prompt, theme
     )
-    return slot.dict()
+    return slot.model_dump()
 
 
-@app.post("/api/cards/{card_id}/photo-scratch/generate")
-def generate_photo_scratch(card_id: str, request: GeneratePhotoScratchRequest) -> dict:
-    if not re.fullmatch(r"[a-z0-9_]+", card_id):
-        raise HTTPException(status_code=400, detail="Invalid card id")
+@app.patch("/api/photo-sets/{set_id}/{slot_id}/price", dependencies=[Depends(_existing_photo_set)])
+def patch_photo_scratch_slot_price(
+    set_id: str,
+    slot_id: str,
+    request: SetSlotPriceRequest,
+    db: Annotated[Session, Depends(get_session)],
+    theme: str = "",
+) -> dict:
+    if not re.fullmatch(r"[a-z0-9_]+", set_id):
+        raise HTTPException(status_code=400, detail="Invalid photo set id")
+    if not re.fullmatch(r"slot_\d{2}", slot_id):
+        raise HTTPException(status_code=400, detail="Invalid slot_id")
+    # DB first: a failed flush must not leave the slot index ahead of the catalog.
+    set_published_card_price(db, set_id, slot_id, request.card_price)
+    slot = set_photo_scratch_slot_price(
+        PHOTO_SETS_DIR, set_id, slot_id, request.card_price, theme
+    )
+    data = slot.model_dump()
+    status = published_slot_statuses(db, set_id).get(slot_id)
+    if status:
+        data["status"] = status
+    return data
+
+
+@app.patch("/api/photo-sets/{set_id}/{slot_id}/status", dependencies=[Depends(_existing_photo_set)])
+def patch_photo_scratch_slot_status(
+    set_id: str,
+    slot_id: str,
+    request: SetSlotStatusRequest,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    if not re.fullmatch(r"[a-z0-9_]+", set_id):
+        raise HTTPException(status_code=400, detail="Invalid photo set id")
+    if not re.fullmatch(r"slot_\d{2}", slot_id):
+        raise HTTPException(status_code=400, detail="Invalid slot_id")
+    info = set_published_card_status(db, ROOT, set_id, slot_id, request.status)
+    if info is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Publish this photo as a game before setting its status.",
+        )
+    return info.dict()
+
+
+@app.post("/api/photo-sets/{set_id}/generate", dependencies=[Depends(_existing_photo_set)])
+def generate_photo_scratch(set_id: str, request: GeneratePhotoScratchRequest) -> dict:
+    if not re.fullmatch(r"[a-z0-9_]+", set_id):
+        raise HTTPException(status_code=400, detail="Invalid photo set id")
     layer = request.layer
     source_image = request.image.strip()
     slot_id = request.slot_id.strip()
@@ -945,11 +1482,24 @@ def generate_photo_scratch(card_id: str, request: GeneratePhotoScratchRequest) -
             # Validate early so the job queue doesn't silently fail.
             workspace_path(source_image, must_exist=True)
     custom_prompt = request.prompt.strip()
+    chosen: list[dict[str, str]] = []
+    for item in request.variations:
+        slot_key = str(item.get("slot_id") or "").strip()
+        if not re.fullmatch(r"slot_\d{2}", slot_key):
+            raise HTTPException(status_code=400, detail="Invalid slot_id")
+        pose = str(item.get("pose") or "").strip()
+        scene = str(item.get("scene") or "").strip()
+        placement = str(item.get("placement") or "").strip()
+        if max(len(pose), len(scene), len(placement)) > 400:
+            raise HTTPException(status_code=400, detail="Variation text is too long")
+        chosen.append(
+            {"slot_id": slot_key, "pose": pose, "scene": scene, "placement": placement}
+        )
     job = enqueue(
         "generate-photo-scratch-layer",
-        ["generate-photo-scratch-layer", card_id, layer, slot_id or "all"],
+        ["generate-photo-scratch-layer", set_id, layer, slot_id or "all"],
         lambda: run_generate_photo_scratch_layer(
-            card_id=card_id,
+            set_id=set_id,
             layer_type=layer,
             theme=request.theme,
             count=1 if slot_id else request.count,
@@ -959,6 +1509,8 @@ def generate_photo_scratch(card_id: str, request: GeneratePhotoScratchRequest) -
             slot_id=slot_id,
             prompt=custom_prompt,
             fill_empty_only=False if slot_id else request.fill_empty_only,
+            variations=chosen,
+            approve=request.approve,
         ),
     )
     return job.public()
@@ -966,65 +1518,83 @@ def generate_photo_scratch(card_id: str, request: GeneratePhotoScratchRequest) -
 
 # Static action routes MUST come before the dynamic {layer} route so FastAPI
 # does not swallow "approve-layer" / "reject-layer" as a layer parameter value.
-@app.post("/api/cards/{card_id}/photo-scratch/{slot_id}/approve-layer")
+@app.post("/api/photo-sets/{set_id}/{slot_id}/approve-layer", dependencies=[Depends(_existing_photo_set)])
 def approve_photo_scratch_layer_endpoint(
-    card_id: str,
+    set_id: str,
     slot_id: str,
     layer: Literal["background", "bikini", "clothes"] = "background",
     theme: str = "",
+    choice: str = "",
 ) -> dict:
-    slot = approve_photo_scratch_layer(CARDS_DIR, card_id, slot_id, layer, theme)
-    return slot.dict()
+    slot = approve_photo_scratch_layer(
+        PHOTO_SETS_DIR, set_id, slot_id, layer, theme, choice, root=ROOT
+    )
+    return slot.model_dump()
 
 
-@app.post("/api/cards/{card_id}/photo-scratch/{slot_id}/reject-layer")
+@app.post("/api/photo-sets/{set_id}/{slot_id}/reject-layer", dependencies=[Depends(_existing_photo_set)])
 def reject_photo_scratch_layer_endpoint(
-    card_id: str,
+    set_id: str,
     slot_id: str,
     layer: Literal["background", "bikini", "clothes"] = "background",
     theme: str = "",
 ) -> dict:
-    slot = reject_photo_scratch_layer(CARDS_DIR, card_id, slot_id, layer, theme)
-    return slot.dict()
+    slot = reject_photo_scratch_layer(PHOTO_SETS_DIR, set_id, slot_id, layer, theme)
+    return slot.model_dump()
 
 
 # Keep old bg endpoints as aliases for backwards compatibility.
-@app.post("/api/cards/{card_id}/photo-scratch/{slot_id}/approve-bg")
-def approve_photo_scratch_bg_endpoint(card_id: str, slot_id: str, theme: str = "") -> dict:
-    slot = approve_photo_scratch_bg(CARDS_DIR, card_id, slot_id, theme)
-    return slot.dict()
+@app.post("/api/photo-sets/{set_id}/{slot_id}/approve-bg", dependencies=[Depends(_existing_photo_set)])
+def approve_photo_scratch_bg_endpoint(set_id: str, slot_id: str, theme: str = "") -> dict:
+    slot = approve_photo_scratch_bg(PHOTO_SETS_DIR, set_id, slot_id, theme)
+    return slot.model_dump()
 
 
-@app.post("/api/cards/{card_id}/photo-scratch/{slot_id}/reject-bg")
-def reject_photo_scratch_bg_endpoint(card_id: str, slot_id: str, theme: str = "") -> dict:
-    slot = reject_photo_scratch_bg(CARDS_DIR, card_id, slot_id, theme)
-    return slot.dict()
+@app.post("/api/photo-sets/{set_id}/{slot_id}/reject-bg", dependencies=[Depends(_existing_photo_set)])
+def reject_photo_scratch_bg_endpoint(set_id: str, slot_id: str, theme: str = "") -> dict:
+    slot = reject_photo_scratch_bg(PHOTO_SETS_DIR, set_id, slot_id, theme)
+    return slot.model_dump()
 
 
-@app.post("/api/cards/{card_id}/photo-scratch/{slot_id}/{layer}")
+@app.post("/api/photo-sets/{set_id}/{slot_id}/{layer}", dependencies=[Depends(_existing_photo_set)])
 async def upload_photo_scratch_layer_endpoint(
-    card_id: str,
+    set_id: str,
     slot_id: str,
     layer: str,
     theme: str = "",
     file: UploadFile = File(...),
 ) -> dict:
-    slot = await upload_photo_scratch_layer(ROOT, CARDS_DIR, card_id, slot_id, layer, file, theme)
-    return slot.dict()
+    slot = await upload_photo_scratch_layer(ROOT, PHOTO_SETS_DIR, set_id, slot_id, layer, file, theme)
+    return slot.model_dump()
 
 
-@app.delete("/api/cards/{card_id}/photo-scratch/{slot_id}/{layer}")
+@app.delete("/api/photo-sets/{set_id}/{slot_id}/{layer}", dependencies=[Depends(_existing_photo_set)])
 def delete_photo_scratch_layer_endpoint(
-    card_id: str, slot_id: str, layer: str, theme: str = ""
+    set_id: str, slot_id: str, layer: str, theme: str = ""
 ) -> dict:
-    slot = delete_photo_scratch_layer(CARDS_DIR, card_id, slot_id, layer, theme)
-    return slot.dict()
+    slot = delete_photo_scratch_layer(ROOT, PHOTO_SETS_DIR, set_id, slot_id, layer, theme)
+    return slot.model_dump()
+
+
+def _operator_request(request: Request) -> bool:
+    return operator_secret_ok(provided_operator_secret(request.headers))
 
 
 @app.get("/api/models")
-def get_models(db: Annotated[Session, Depends(get_session)]) -> dict:
+def get_models(request: Request, db: Annotated[Session, Depends(get_session)]) -> dict:
+    from backend.models_store import PLAYER_MODEL_STATUSES
+    from backend.services.promoter import lp_public_url
+
     models = list_models(db, MODELS_DIR)
-    return {"models": [model.dict() for model in models]}
+    # Deprecated stays in this public list so collection and profile links can
+    # resolve the creator. Store and swipe must skip anyone who is not published.
+    # Unpublished stays on the operator catalog only.
+    if not _operator_request(request):
+        models = [model for model in models if model.status in PLAYER_MODEL_STATUSES]
+    return {
+        "models": [model.dict() for model in models],
+        "lpPublicUrl": lp_public_url(),
+    }
 
 
 @app.post("/api/models")
@@ -1053,6 +1623,84 @@ def remove_model(
 ) -> dict:
     delete_model(db, ROOT, MODELS_DIR, CARDS_DIR, MESH_DIR, model_id)
     return {"ok": True, "id": model_id}
+
+
+@app.get("/api/models/{model_id}/gallery/{image_id}.png")
+def get_model_gallery_image(
+    model_id: str,
+    image_id: str,
+    db: Annotated[Session, Depends(get_session)],
+) -> FileResponse:
+    get_model(db, MODELS_DIR, model_id)
+    return FileResponse(
+        gallery_image_file(MODELS_DIR, model_id, image_id),
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+    )
+
+
+@app.get("/api/models/{model_id}/gallery")
+def get_model_gallery(
+    model_id: str,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    get_model(db, MODELS_DIR, model_id)
+    return {"images": list_gallery(MODELS_DIR, model_id), "couples": list_couples(MODELS_DIR, model_id)}
+
+
+@app.post("/api/models/{model_id}/gallery/couples")
+def post_model_gallery_couple(
+    model_id: str,
+    request: AddModelGalleryCoupleRequest,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    get_model(db, MODELS_DIR, model_id)
+    return add_gallery_couple(
+        models_dir=MODELS_DIR,
+        model_id=model_id,
+        first=request.first,
+        second=request.second,
+        third=request.third,
+    )
+
+
+@app.delete("/api/models/{model_id}/gallery/couples/{couple_id}")
+def remove_model_gallery_couple(
+    model_id: str,
+    couple_id: str,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    get_model(db, MODELS_DIR, model_id)
+    delete_gallery_couple(models_dir=MODELS_DIR, model_id=model_id, couple_id=couple_id)
+    return {"ok": True}
+
+
+@app.post("/api/models/{model_id}/gallery")
+def post_model_gallery(
+    model_id: str,
+    request: AddModelGalleryRequest,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    get_model(db, MODELS_DIR, model_id)
+    return add_gallery_image(
+        models_dir=MODELS_DIR,
+        model_id=model_id,
+        src=request.src,
+        prompt=request.prompt,
+        kind=request.kind,
+        theme=request.theme,
+    )
+
+
+@app.delete("/api/models/{model_id}/gallery/{image_id}")
+def remove_model_gallery_image(
+    model_id: str,
+    image_id: str,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    get_model(db, MODELS_DIR, model_id)
+    delete_gallery_image(models_dir=MODELS_DIR, model_id=model_id, image_id=image_id)
+    return {"ok": True}
 
 
 @app.post("/api/models/{model_id}/avatar")
@@ -1114,6 +1762,88 @@ async def post_model_swipe(
     return model.dict()
 
 
+@app.post("/api/models/{model_id}/ultra-card-trailer")
+async def post_model_ultra_card_trailer(
+    model_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+) -> dict:
+    model = await upload_model_video(db, MODELS_DIR, model_id, "ultra-card-trailer", file)
+    return model.dict()
+
+
+@app.post("/api/models/{model_id}/swipe-poster")
+async def post_model_swipe_poster(
+    model_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+) -> dict:
+    model = await upload_model_swipe_poster(db, MODELS_DIR, model_id, file)
+    return model.dict()
+
+
+@app.post("/api/models/{model_id}/pack-face-poster")
+async def post_model_pack_face_poster(
+    model_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+) -> dict:
+    model = await upload_model_poster(db, MODELS_DIR, model_id, "pack-face-poster", file)
+    return model.dict()
+
+
+@app.post("/api/models/{model_id}/pack-face-2-poster")
+async def post_model_pack_face_2_poster(
+    model_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+) -> dict:
+    model = await upload_model_poster(db, MODELS_DIR, model_id, "pack-face-2-poster", file)
+    return model.dict()
+
+
+@app.post("/api/models/{model_id}/ultra-card-trailer-poster")
+async def post_model_ultra_card_trailer_poster(
+    model_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+) -> dict:
+    model = await upload_model_poster(
+        db, MODELS_DIR, model_id, "ultra-card-trailer-poster", file
+    )
+    return model.dict()
+
+
+@app.post("/api/models/{model_id}/cover")
+async def post_model_cover(
+    model_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+) -> dict:
+    model = await upload_model_poster(db, MODELS_DIR, model_id, "cover", file)
+    return model.dict()
+
+
+@app.post("/api/models/{model_id}/main-picture")
+async def post_model_main_picture(
+    model_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+) -> dict:
+    model = await upload_model_poster(db, MODELS_DIR, model_id, "main-picture", file)
+    return model.dict()
+
+
+@app.post("/api/models/{model_id}/profile-dress")
+async def post_model_profile_dress(
+    model_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+) -> dict:
+    model = await upload_model_profile_dress(db, MODELS_DIR, model_id, file)
+    return model.dict()
+
+
 @app.post("/api/models/{model_id}/themes/{theme_id}/avatar")
 async def post_model_theme_avatar(
     model_id: str,
@@ -1135,8 +1865,49 @@ def remove_model_theme_avatar(
     return model.dict()
 
 
+@app.post("/api/models/{model_id}/themes/{theme_id}/movie-sticker")
+async def post_model_theme_movie_sticker(
+    model_id: str,
+    theme_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+) -> dict:
+    model = await upload_model_theme_movie_sticker(
+        db, MODELS_DIR, THEMES_DIR, model_id, theme_id, file
+    )
+    return model.dict()
+
+
+@app.post("/api/models/{model_id}/themes/{theme_id}/movie-sticker-poster")
+async def post_model_theme_movie_sticker_poster(
+    model_id: str,
+    theme_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+) -> dict:
+    model = await upload_model_theme_movie_sticker_poster(
+        db, MODELS_DIR, THEMES_DIR, model_id, theme_id, file
+    )
+    return model.dict()
+
+
+@app.delete("/api/models/{model_id}/themes/{theme_id}/movie-sticker")
+def remove_model_theme_movie_sticker(
+    model_id: str,
+    theme_id: str,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    model = delete_model_theme_movie_sticker(db, MODELS_DIR, THEMES_DIR, model_id, theme_id)
+    return model.dict()
+
+
 @app.get("/api/collection")
-def get_collection(model: str = "", theme: str = "") -> dict:
+def get_collection(
+    request: Request,
+    db: Annotated[Session, Depends(get_session)],
+    model: str = "",
+    theme: str = "",
+) -> dict:
     draft_themes: dict[str, str] = {}
     for flow in list_flows():
         card_id = str(flow.get("card_id") or "").strip()
@@ -1146,6 +1917,7 @@ def get_collection(model: str = "", theme: str = "") -> dict:
             theme_name = str(draft.get("theme") or "").strip()
         if card_id and theme_name:
             draft_themes[card_id] = theme_name
+    player = not _operator_request(request)
     return build_collection_catalog(
         ROOT,
         CARDS_DIR,
@@ -1155,13 +1927,356 @@ def get_collection(model: str = "", theme: str = "") -> dict:
         draft_themes=draft_themes,
         model_filter=model or None,
         theme_filter=theme or None,
+        allowed_theme_ids=running_theme_ids(db),
+        player_catalog=player,
+        photo_cards=list_photo_scratch_cards(db, ROOT, player_catalog=player),
     )
 
 
+@app.get("/api/theme-sessions")
+def get_theme_sessions(db: Annotated[Session, Depends(get_session)]) -> dict:
+    sessions = list_theme_sessions(db, seasons_dir=SEASONS_DIR)
+    return {"sessions": [session.model_dump(mode="json") for session in sessions]}
+
+
+@app.post("/api/theme-sessions")
+def post_theme_session(
+    request: CreateThemeSessionRequest,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    session = create_theme_session(db, request, seasons_dir=SEASONS_DIR)
+    return session.model_dump(mode="json")
+
+
+@app.put("/api/theme-sessions/{session_id}")
+def put_theme_session(
+    session_id: str,
+    request: UpdateThemeSessionRequest,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    session = update_theme_session(db, session_id, request, seasons_dir=SEASONS_DIR)
+    return session.model_dump(mode="json")
+
+
+def _roster_json(roster) -> dict:
+    return {
+        "invites": [invite.model_dump(mode="json") for invite in roster.invites],
+        "available": [choice.model_dump(mode="json") for choice in roster.available],
+    }
+
+
+@app.get("/api/theme-sessions/{session_id}/invites")
+def get_theme_session_invites(
+    session_id: str,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    return _roster_json(season_roster(db, session_id))
+
+
+@app.post("/api/theme-sessions/{session_id}/invites")
+def post_theme_session_invites(
+    session_id: str,
+    request: AddSeasonInfluencerRequest,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    """Add one published influencer to this season and email them when an address exists."""
+    roster = add_season_influencer(db, session_id, request.model_id, request.email)
+    return _roster_json(roster)
+
+
+@app.post("/api/theme-sessions/{session_id}/invites/{invite_id}/send")
+def post_theme_session_invite_send(
+    session_id: str,
+    invite_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    request: SendSeasonInfluencerRequest | None = None,
+) -> dict:
+    """Send or resend one season invite. A new address is saved when the email is sent."""
+    email = request.email if request is not None else None
+    roster = send_season_influencer(db, session_id, invite_id, email)
+    return _roster_json(roster)
+
+
+@app.delete("/api/theme-sessions/{session_id}/invites/{invite_id}")
+def delete_theme_session_invite(
+    session_id: str,
+    invite_id: str,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    roster = remove_season_influencer(db, session_id, invite_id)
+    return _roster_json(roster)
+
+
+@app.get("/api/season-invites/respond")
+def get_season_invite_response(
+    db: Annotated[Session, Depends(get_session)],
+    token: str = "",
+    decision: str = "",
+) -> HTMLResponse:
+    """Show the invite choice. Opening the link does not join or leave the queue."""
+    page = preview_season_invite(db, token, decision)
+    return HTMLResponse(page)
+
+
+@app.post("/api/season-invites/respond")
+def post_season_invite_response(
+    db: Annotated[Session, Depends(get_session)],
+    token: Annotated[str, Form()] = "",
+    decision: Annotated[str, Form()] = "",
+) -> HTMLResponse:
+    """Record the choice from the confirmation page."""
+    page = respond_to_season_invite(db, token, decision)
+    return HTMLResponse(page)
+
+
+@app.put("/api/theme-sessions/{session_id}/themes")
+def put_theme_session_themes(
+    session_id: str,
+    request: SetThemeSessionThemesRequest,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    session = set_theme_session_themes(db, session_id, request, seasons_dir=SEASONS_DIR)
+    return session.model_dump(mode="json")
+
+
+@app.put("/api/theme-sessions/{session_id}/schedule")
+def put_theme_session_schedule(
+    session_id: str,
+    request: SetThemeSessionWindowRequest,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    sessions = set_theme_session_window(db, session_id, request, seasons_dir=SEASONS_DIR)
+    return {"sessions": [session.model_dump(mode="json") for session in sessions]}
+
+
+@app.delete("/api/theme-sessions/{session_id}")
+def remove_theme_session(
+    session_id: str,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    sessions = delete_theme_session(db, session_id, seasons_dir=SEASONS_DIR)
+    return {"sessions": [session.model_dump(mode="json") for session in sessions]}
+
+
+@app.post("/api/theme-sessions/{session_id}/poster")
+async def post_theme_session_poster(
+    session_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+) -> dict:
+    session = await upload_season_poster(db, SEASONS_DIR, session_id, file)
+    return session.model_dump(mode="json")
+
+
+@app.delete("/api/theme-sessions/{session_id}/poster")
+def remove_theme_session_poster(
+    session_id: str,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    session = delete_season_poster(db, SEASONS_DIR, session_id)
+    return session.model_dump(mode="json")
+
+
+@app.get("/api/gallery/backgrounds")
+def get_gallery_backgrounds(request: Request) -> dict:
+    if not _operator_request(request):
+        raise HTTPException(status_code=401, detail="operator-unauthorized")
+    from backend.services.theme_backgrounds import list_theme_backgrounds
+
+    return {"images": list_theme_backgrounds(THEMES_DIR)}
+
+@app.post("/api/gallery/backgrounds")
+def post_gallery_background(
+    request: CreateThemeBackgroundRequest,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    from backend.services.theme_backgrounds import create_theme_backgrounds, plan_theme_backgrounds
+
+    plans = plan_theme_backgrounds(
+        db,
+        THEMES_DIR,
+        theme_id=request.theme_id,
+        image_model=request.image_model,
+        prompt=request.prompt,
+        count=request.count,
+    )
+    first = plans[0]
+    job = enqueue(
+        "gallery-background",
+        ["gallery-background", first.theme_id, first.model_id, str(len(plans))],
+        lambda plans=plans: create_theme_backgrounds(THEMES_DIR, plans),
+    )
+    return job.public()
+
+
+@app.post("/api/gallery/backgrounds/upload")
+async def upload_gallery_background(
+    db: Annotated[Session, Depends(get_session)],
+    theme_id: str = Form(...),
+    file: UploadFile = File(...),
+) -> dict:
+    from backend.services.theme_backgrounds import save_uploaded_theme_background
+
+    return save_uploaded_theme_background(db, THEMES_DIR, theme_id, await file.read())
+
+
+@app.delete("/api/gallery/backgrounds/{theme_id}/{image_id}")
+def delete_gallery_background(theme_id: str, image_id: str) -> dict:
+    from backend.services.theme_backgrounds import delete_theme_background
+
+    delete_theme_background(THEMES_DIR, theme_id, image_id)
+    return {"ok": True, "id": image_id}
+
+
+class ClearGalleryBackgroundsRequest(BaseModel):
+    slots: list[dict[str, str]] = Field(default_factory=list, max_length=200)
+
+
+@app.post("/api/gallery/backgrounds/clear")
+def clear_gallery_card_backgrounds(
+    request: ClearGalleryBackgroundsRequest,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    from backend.photo_scratch_store import clear_photo_scratch_backgrounds
+
+    cleared = clear_photo_scratch_backgrounds(db, request.slots)
+    return {"ok": True, "cleared": cleared}
+
+
+@app.get("/api/gallery/biquinis")
+def get_gallery_biquinis() -> dict:
+    from backend.services.theme_backgrounds import list_theme_biquinis
+
+    return {"images": list_theme_biquinis(THEMES_DIR)}
+
+
+@app.post("/api/gallery/biquinis")
+def post_gallery_biquini(
+    request: CreateThemeBackgroundRequest,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    from backend.services.theme_backgrounds import create_theme_biquinis, plan_theme_biquinis
+
+    plans = plan_theme_biquinis(
+        db,
+        THEMES_DIR,
+        theme_id=request.theme_id,
+        image_model=request.image_model,
+        prompt=request.prompt,
+        count=request.count,
+    )
+    first = plans[0]
+    job = enqueue(
+        "gallery-biquini",
+        ["gallery-biquini", first.theme_id, first.model_id, str(len(plans))],
+        lambda plans=plans: create_theme_biquinis(THEMES_DIR, plans),
+    )
+    return job.public()
+
+
+@app.post("/api/gallery/biquinis/upload")
+async def upload_gallery_biquini(
+    db: Annotated[Session, Depends(get_session)],
+    theme_id: str = Form(...),
+    file: UploadFile = File(...),
+) -> dict:
+    from backend.services.theme_backgrounds import save_uploaded_theme_biquini
+
+    return save_uploaded_theme_biquini(db, THEMES_DIR, theme_id, await file.read())
+
+
+@app.delete("/api/gallery/biquinis/{theme_id}/{image_id}")
+def delete_gallery_biquini(theme_id: str, image_id: str) -> dict:
+    from backend.services.theme_backgrounds import delete_theme_biquini
+
+    delete_theme_biquini(THEMES_DIR, theme_id, image_id)
+    return {"ok": True, "id": image_id}
+
+
+@app.get("/api/gallery/dresses")
+def get_gallery_dresses() -> dict:
+    from backend.services.theme_backgrounds import list_theme_dresses
+
+    return {"images": list_theme_dresses(THEMES_DIR)}
+
+
+@app.post("/api/gallery/dresses")
+def post_gallery_dress(
+    request: CreateThemeBackgroundRequest,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    from backend.services.theme_backgrounds import create_theme_dresses, plan_theme_dresses
+
+    plans = plan_theme_dresses(
+        db,
+        THEMES_DIR,
+        theme_id=request.theme_id,
+        image_model=request.image_model,
+        prompt=request.prompt,
+        count=request.count,
+    )
+    first = plans[0]
+    job = enqueue(
+        "gallery-dress",
+        ["gallery-dress", first.theme_id, first.model_id, str(len(plans))],
+        lambda plans=plans: create_theme_dresses(THEMES_DIR, plans),
+    )
+    return job.public()
+
+
+@app.post("/api/gallery/dresses/upload")
+async def upload_gallery_dress(
+    db: Annotated[Session, Depends(get_session)],
+    theme_id: str = Form(...),
+    file: UploadFile = File(...),
+) -> dict:
+    from backend.services.theme_backgrounds import save_uploaded_theme_dress
+
+    return save_uploaded_theme_dress(db, THEMES_DIR, theme_id, await file.read())
+
+
+@app.delete("/api/gallery/dresses/{theme_id}/{image_id}")
+def delete_gallery_dress(theme_id: str, image_id: str) -> dict:
+    from backend.services.theme_backgrounds import delete_theme_dress
+
+    delete_theme_dress(THEMES_DIR, theme_id, image_id)
+    return {"ok": True, "id": image_id}
+
+
 @app.get("/api/themes")
-def get_themes(db: Annotated[Session, Depends(get_session)]) -> dict:
-    themes = list_themes(db, THEMES_DIR)
-    return {"themes": [theme.dict() for theme in themes]}
+def get_themes(
+    db: Annotated[Session, Depends(get_session)],
+    model: str = "",
+) -> dict:
+    from backend.models_store import get_model, resolve_model_theme_movie_sticker
+
+    themes = list_themes(db, THEMES_DIR, lotties_dir=LOTTIES_DIR)
+    model_info = None
+    filter_id = model.strip()
+    if filter_id:
+        try:
+            model_info = get_model(db, MODELS_DIR, filter_id)
+        except HTTPException:
+            model_info = None
+
+    theme_payload: list[dict] = []
+    for theme in themes:
+        payload = theme.dict()
+        if model_info is not None:
+            clip, poster = resolve_model_theme_movie_sticker(
+                model_info,
+                theme.id,
+                theme_movie_sticker=theme.movie_sticker,
+                theme_movie_sticker_poster=theme.movie_sticker_poster,
+            )
+            payload["movie_sticker"] = clip
+            payload["movie_sticker_poster"] = poster
+        theme_payload.append(payload)
+
+    return {
+        "themes": theme_payload,
+        "default_bgm": find_default_bgm(PUBLIC),
+    }
 
 
 @app.post("/api/themes")
@@ -1169,7 +2284,7 @@ def post_theme(
     request: CreateThemeRequest,
     db: Annotated[Session, Depends(get_session)],
 ) -> dict:
-    theme = create_theme(db, THEMES_DIR, request)
+    theme = create_theme(db, THEMES_DIR, request, lotties_dir=LOTTIES_DIR)
     return theme.dict()
 
 
@@ -1178,7 +2293,7 @@ def put_themes_order(
     request: ReorderThemesRequest,
     db: Annotated[Session, Depends(get_session)],
 ) -> dict:
-    themes = reorder_themes(db, THEMES_DIR, request.theme_ids)
+    themes = reorder_themes(db, THEMES_DIR, request.theme_ids, lotties_dir=LOTTIES_DIR)
     return {"themes": [theme.dict() for theme in themes]}
 
 
@@ -1188,7 +2303,7 @@ def put_theme(
     request: UpdateThemeRequest,
     db: Annotated[Session, Depends(get_session)],
 ) -> dict:
-    theme = update_theme(db, THEMES_DIR, theme_id, request)
+    theme = update_theme(db, THEMES_DIR, theme_id, request, lotties_dir=LOTTIES_DIR)
     return theme.dict()
 
 
@@ -1201,13 +2316,86 @@ def remove_theme(
     return {"ok": True, "id": theme_id}
 
 
+@app.post("/api/themes/{theme_id}/poster")
+async def post_theme_poster(
+    theme_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+) -> dict:
+    theme = await upload_theme_poster(db, THEMES_DIR, theme_id, file, lotties_dir=LOTTIES_DIR)
+    return theme.dict()
+
+
+@app.delete("/api/themes/{theme_id}/poster")
+def remove_theme_poster(
+    theme_id: str,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    theme = delete_theme_poster(db, THEMES_DIR, theme_id, lotties_dir=LOTTIES_DIR)
+    return theme.dict()
+
+
+@app.post("/api/themes/{theme_id}/movie-sticker")
+async def post_theme_movie_sticker(
+    theme_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+) -> dict:
+    theme = await upload_theme_movie_sticker(
+        db, THEMES_DIR, theme_id, file, lotties_dir=LOTTIES_DIR
+    )
+    return theme.dict()
+
+
+@app.post("/api/themes/{theme_id}/movie-sticker-poster")
+async def post_theme_movie_sticker_poster(
+    theme_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+) -> dict:
+    theme = await upload_theme_movie_sticker_poster(
+        db, THEMES_DIR, theme_id, file, lotties_dir=LOTTIES_DIR
+    )
+    return theme.dict()
+
+
+@app.delete("/api/themes/{theme_id}/movie-sticker")
+def remove_theme_movie_sticker(
+    theme_id: str,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    theme = delete_theme_movie_sticker(db, THEMES_DIR, theme_id, lotties_dir=LOTTIES_DIR)
+    return theme.dict()
+
+
+@app.post("/api/themes/{theme_id}/photo-sticker")
+async def post_theme_photo_sticker(
+    theme_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+) -> dict:
+    theme = await upload_theme_photo_sticker(
+        db, THEMES_DIR, theme_id, file, lotties_dir=LOTTIES_DIR
+    )
+    return theme.dict()
+
+
+@app.delete("/api/themes/{theme_id}/photo-sticker")
+def remove_theme_photo_sticker(
+    theme_id: str,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    theme = delete_theme_photo_sticker(db, THEMES_DIR, theme_id, lotties_dir=LOTTIES_DIR)
+    return theme.dict()
+
+
 @app.post("/api/themes/{theme_id}/intro")
 async def post_theme_intro(
     theme_id: str,
     db: Annotated[Session, Depends(get_session)],
     file: UploadFile = File(...),
 ) -> dict:
-    theme = await upload_theme_intro(db, THEMES_DIR, theme_id, file)
+    theme = await upload_theme_intro(db, THEMES_DIR, theme_id, file, lotties_dir=LOTTIES_DIR)
     return theme.dict()
 
 
@@ -1216,8 +2404,91 @@ def remove_theme_intro(
     theme_id: str,
     db: Annotated[Session, Depends(get_session)],
 ) -> dict:
-    theme = delete_theme_intro(db, THEMES_DIR, theme_id)
+    theme = delete_theme_intro(db, THEMES_DIR, theme_id, lotties_dir=LOTTIES_DIR)
     return theme.dict()
+
+
+@app.post("/api/bgm/default")
+async def post_default_bgm(file: UploadFile = File(...)) -> dict:
+    url = await upload_default_bgm(PUBLIC, file)
+    return {"default_bgm": url}
+
+
+@app.delete("/api/bgm/default")
+def remove_default_bgm() -> dict:
+    delete_default_bgm(PUBLIC)
+    return {"ok": True, "default_bgm": None}
+
+
+@app.post("/api/themes/{theme_id}/bgm")
+async def post_theme_bgm(
+    theme_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+) -> dict:
+    theme = await upload_theme_bgm(db, THEMES_DIR, theme_id, file, lotties_dir=LOTTIES_DIR)
+    return theme.dict()
+
+
+@app.delete("/api/themes/{theme_id}/bgm")
+def remove_theme_bgm(
+    theme_id: str,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    theme = delete_theme_bgm(db, THEMES_DIR, theme_id, lotties_dir=LOTTIES_DIR)
+    return theme.dict()
+
+
+@app.get("/api/generation-models")
+def get_generation_models(
+    db: Annotated[Session, Depends(get_session)],
+    role: str | None = None,
+) -> dict:
+    models = list_generation_models(db, role=role)
+    return {
+        "models": [model.dict() for model in models],
+        "adapters": [adapter.dict() for adapter in adapter_payloads()],
+    }
+
+
+@app.post("/api/generation-models")
+def post_generation_model(
+    request: CreateGenerationModelRequest,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    model = create_generation_model(db, request)
+    return model.dict()
+
+
+@app.post("/api/generation-models/lookup")
+def post_generation_model_lookup(request: LookupProviderModelsRequest) -> dict:
+    return {"models": lookup_provider_models(request)}
+
+
+@app.post("/api/generation-models/check")
+def post_generation_model_check(request: CheckProviderModelRequest) -> dict:
+    return check_provider_model(request)
+
+
+@app.put("/api/generation-models/{role}/{model_id}")
+def put_generation_model(
+    role: str,
+    model_id: str,
+    request: UpdateGenerationModelRequest,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    model = update_generation_model(db, role, model_id, request)
+    return model.dict()
+
+
+@app.delete("/api/generation-models/{role}/{model_id}")
+def remove_generation_model(
+    role: str,
+    model_id: str,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    delete_generation_model(db, role, model_id)
+    return {"ok": True, "id": model_id, "role": role}
 
 
 @app.get("/api/symbol-groups")
@@ -1245,6 +2516,16 @@ def put_symbol_group(
     return group.dict()
 
 
+@app.put("/api/symbol-groups/{group_id}/seasons")
+def put_symbol_group_seasons(
+    group_id: str,
+    request: SetGroupSeasonsRequest,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    sessions = assign_group_seasons(db, group_id, request, seasons_dir=SEASONS_DIR)
+    return {"sessions": [session.model_dump(mode="json") for session in sessions]}
+
+
 @app.post("/api/symbol-groups/{group_id}/default")
 def post_default_symbol_group(
     group_id: str,
@@ -1252,6 +2533,39 @@ def post_default_symbol_group(
 ) -> dict:
     group = set_default_symbol_group(db, LOTTIES_DIR, group_id)
     return group.dict()
+
+
+@app.post("/api/symbol-groups/{group_id}/bubbles/{slot}")
+async def post_symbol_group_bubble(
+    group_id: str,
+    slot: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+) -> dict:
+    group = await upload_group_bubble(db, LOTTIES_DIR, group_id, slot, file)
+    return group.dict()
+
+
+@app.get("/api/bubble-sounds")
+def get_bubble_sounds() -> dict:
+    return {"sounds": [sound.dict() for sound in list_bubble_sounds(PUBLIC)]}
+
+
+@app.post("/api/bubble-sounds/{slot}")
+async def post_bubble_sound(slot: str, file: UploadFile = File(...)) -> dict:
+    sounds = await replace_bubble_sound(PUBLIC, slot, file)
+    return {"sounds": [sound.dict() for sound in sounds]}
+
+
+@app.post("/api/themes/{theme_id}/bubbles/{slot}")
+async def post_theme_bubble(
+    theme_id: str,
+    slot: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+) -> dict:
+    theme = await upload_theme_bubble(db, THEMES_DIR, LOTTIES_DIR, theme_id, slot, file)
+    return theme.dict()
 
 
 @app.delete("/api/symbol-groups/{group_id}")
@@ -1338,6 +2652,32 @@ def compress_card_videos(card_id: str, request: CompressCardRequest) -> dict:
     return job.public()
 
 
+@app.post("/api/jobs/cards/hd-variants")
+def backfill_hd_variants(
+    db: Annotated[Session, Depends(get_session)],
+    card_id: str | None = None,
+) -> dict:
+    """Build missing HD video twins for published cards from .video-backups/."""
+    if card_id:
+        card_ids = [safe_card_id(card_id)]
+    else:
+        card_ids = [
+            card.id
+            for card in list_cards(db, ROOT, CARDS_DIR, MESH_DIR)
+            if card.id != "original" and not card.background_hd
+        ]
+
+    def action(card_ids: list[str] = card_ids) -> None:
+        print(f"HD backfill: {len(card_ids)} card(s)")
+        for target in card_ids:
+            result = backfill_card_hd_variants(ROOT, CARDS_DIR, target)
+            status = "ok" if result["available"] else f"skipped ({result['reason']})"
+            print(f"HD backfill {target}: {status}")
+
+    job = enqueue("hd-variants", ["backend.cards.backfill_card_hd_variants", card_id or "all"], action)
+    return job.public()
+
+
 @app.post("/api/files/upload")
 async def upload_file(
     request: Request,
@@ -1363,11 +2703,12 @@ def preview_file(path: str) -> FileResponse:
     target = workspace_path(path, must_exist=True)
     if not target.is_file():
         raise HTTPException(status_code=404, detail=f"File not found: {path}")
-    # Work-dir clips are rewritten in place during trim — never let the browser
-    # keep a stale first frame after Fix frames.
+    # Work-dir clips and stills (picture-N.png) are rewritten in place — never
+    # let the browser keep a stale frame.
+    in_flow_work = (ROOT / ".tmp" / "video-flow") in target.parents
     headers = (
         {"Cache-Control": "no-store, max-age=0"}
-        if target.suffix.lower() in {".mp4", ".webm", ".mov"}
+        if in_flow_work or target.suffix.lower() in {".mp4", ".webm", ".mov"}
         else None
     )
     return FileResponse(target, headers=headers)
@@ -1561,15 +2902,29 @@ def video_flow_draft_kwargs(request: VideoFlowRequest, *, image: Path | str) -> 
         "tracker": request.tracker,
         "write_webm": request.write_webm,
         "compress_preset": request.compress_preset,
-        "source_mode": request.source_mode,
-        "source_prompt": request.source_prompt,
-        "face_image": request.face_image,
-        "base_image": request.base_image,
+        "source_mode": request.source_mode if "source_mode" in request.model_fields_set else None,
+        "source_prompt": request.source_prompt if "source_prompt" in request.model_fields_set else None,
+        "face_image": request.face_image if "face_image" in request.model_fields_set else None,
+        "bikini_image": request.bikini_image if "bikini_image" in request.model_fields_set else None,
+        "base_image": request.base_image if "base_image" in request.model_fields_set else None,
         "mesh_tune": request.mesh_tune.model_dump(),
         "ai_provider": request.provider,
         "source_image_model": request.image_model,
         "background_video_model": request.background_video_model,
         "dress_video_model": request.dress_video_model,
+        "picture_prompt": request.picture_prompt,
+        "picture_prompts": request.picture_prompts,
+        "picture_variation_count": request.picture_variation_count,
+        "overlap_prompt": request.overlap_prompt if "overlap_prompt" in request.model_fields_set else None,
+        "overlap_prompt_enabled": (
+            request.overlap_prompt_enabled
+            if "overlap_prompt_enabled" in request.model_fields_set
+            else None
+        ),
+        "picture_compare_mode": (
+            request.picture_compare_mode if "picture_compare_mode" in request.model_fields_set else None
+        ),
+        "picture_models": request.picture_models if "picture_models" in request.model_fields_set else None,
     }
 
 
@@ -1624,7 +2979,9 @@ def get_video_flows() -> dict:
 def get_video_flow_state(card_id: str) -> dict:
     if not re.fullmatch(r"[a-z0-9_]+", card_id):
         raise HTTPException(status_code=400, detail="Invalid card id")
-    return flow_state(card_id)
+    # Polls hit this every few seconds — skip ffprobe so the sync handler
+    # cannot block the event loop (and starve operator session checks).
+    return flow_state(card_id, probe_videos=False)
 
 
 @app.post("/api/video-flow/{card_id}/draft")
@@ -1668,6 +3025,32 @@ def import_video_flow_clips(card_id: str, request: VideoFlowImportClipsRequest) 
     return result
 
 
+@app.post("/api/video-flow/{card_id}/import-picture")
+def import_video_flow_picture(card_id: str, request: VideoFlowImportPictureRequest) -> dict:
+    if not re.fullmatch(r"[a-z0-9_]+", card_id):
+        raise HTTPException(status_code=400, detail="Invalid card id")
+    image = workspace_path(request.image, must_exist=True)
+    try:
+        result = import_picture_still(card_id=card_id, image=image)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    cancel_stale_video_flow_jobs(card_id)
+    return result
+
+
+@app.post("/api/video-flow/{card_id}/import-dress")
+def import_video_flow_dress(card_id: str, request: VideoFlowImportDressRequest) -> dict:
+    if not re.fullmatch(r"[a-z0-9_]+", card_id):
+        raise HTTPException(status_code=400, detail="Invalid card id")
+    foreground = workspace_path(request.foreground, must_exist=True)
+    try:
+        result = import_dress_clip(card_id=card_id, foreground=foreground)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    cancel_stale_video_flow_jobs(card_id)
+    return result
+
+
 @app.post("/api/video-flow/{card_id}/approve")
 def approve_video_flow_step(card_id: str, request: VideoFlowStepAction) -> dict:
     if not re.fullmatch(r"[a-z0-9_]+", card_id):
@@ -1677,11 +3060,26 @@ def approve_video_flow_step(card_id: str, request: VideoFlowStepAction) -> dict:
             card_id,
             request.step,
             mesh_tracker=request.mesh_tracker,
+            picture_choice=request.picture_choice,
         )
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     cancel_stale_video_flow_jobs(card_id)
     return result
+
+
+@app.post("/api/video-flow/{card_id}/feedback")
+def post_video_flow_feedback(card_id: str, request: VideoFlowFeedbackRequest) -> dict:
+    if not re.fullmatch(r"[a-z0-9_]+", card_id):
+        raise HTTPException(status_code=400, detail="Invalid card id")
+    message = request.message.strip()
+    if not message:
+        raise HTTPException(status_code=400, detail="Feedback is empty")
+    try:
+        record_game_feedback(card_id, message)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"ok": True}
 
 
 @app.post("/api/video-flow/{card_id}/reject")
@@ -1693,39 +3091,33 @@ def reject_video_flow_step(card_id: str, request: VideoFlowStepAction) -> dict:
     return result
 
 
-@app.get("/api/video-flow/{card_id}/trim")
-def get_video_flow_trim(card_id: str) -> dict:
+@app.post("/api/video-flow/{card_id}/boomerang")
+def post_video_flow_boomerang(card_id: str, request: VideoFlowBoomerangRequest) -> dict:
     if not re.fullmatch(r"[a-z0-9_]+", card_id):
         raise HTTPException(status_code=400, detail="Invalid card id")
     try:
-        return trim_step_info(card_id)
-    except RuntimeError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-@app.post("/api/video-flow/{card_id}/trim")
-def post_video_flow_trim(card_id: str, request: VideoFlowTrimRequest) -> dict:
-    if not re.fullmatch(r"[a-z0-9_]+", card_id):
-        raise HTTPException(status_code=400, detail="Invalid card id")
-    try:
-        result = apply_trim_step(
-            card_id,
-            drop_start=request.drop_start,
-            drop_end=request.drop_end,
-            auto=request.auto,
-        )
+        if request.skip:
+            result = skip_boomerang_step(card_id, card_label=request.card_label)
+        else:
+            result = apply_boomerang_step(
+                card_id,
+                card_label=request.card_label,
+                seconds=request.seconds,
+            )
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     cancel_stale_video_flow_jobs(card_id)
     return result
 
 
-@app.post("/api/video-flow/{card_id}/trim/reset")
-def post_video_flow_trim_reset(card_id: str) -> dict:
+@app.post("/api/video-flow/{card_id}/boomerang/reset")
+def post_video_flow_boomerang_reset(
+    card_id: str, request: VideoFlowBoomerangResetRequest
+) -> dict:
     if not re.fullmatch(r"[a-z0-9_]+", card_id):
         raise HTTPException(status_code=400, detail="Invalid card id")
     try:
-        result = reset_trim_step(card_id)
+        result = reset_boomerang_step(card_id, card_label=request.card_label)
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     cancel_stale_video_flow_jobs(card_id)
@@ -1769,20 +3161,44 @@ def save_symbol_points(card_id: str, request: SymbolPointsRequest) -> dict:
 
 @app.post("/api/jobs/video-flow/step")
 def video_flow_step_job(request: VideoFlowStepRequest) -> dict:
+    # Mesh / symbols / compress only need the published card — source image is optional.
+    # Picture needs her photo too. A blank path used to become the project folder,
+    # so re-running after a girl change ignored the new photo.
+    # Resolve that fallback before the staleness checks. A blank or "/" image
+    # would otherwise skip them, or compare Path("/") instead of her main picture.
+    image_required = request.step in ("picture", "background", "dress", "card")
+    raw_image = request.image.strip()
+    if not raw_image or raw_image == "/":
+        raw_image = main_picture_workspace_path(request.model_id)
     try:
-        validate_step_enqueue(request.card_id, request.step, force=request.force, image=request.image)
+        validate_step_enqueue(
+            request.card_id, request.step, force=request.force, image=raw_image
+        )
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    # Mesh / symbols / compress only need the published card — source image is optional.
-    image_required = request.step in ("background", "dress", "card")
-    if request.image.strip():
-        image = (
-            request.image
-            if request.image.startswith(("http://", "https://"))
-            else workspace_path(request.image, must_exist=image_required)
-        )
+    if raw_image.startswith(("http://", "https://")):
+        image = raw_image
+    elif raw_image:
+        if raw_image == "/":
+            if image_required:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Pick her photo in Setup before running this step.",
+                )
+            image = ""
+        else:
+            resolved = workspace_path(raw_image, must_exist=False)
+            if resolved == ROOT or resolved.is_dir() or (image_required and not resolved.is_file()):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Pick her photo in Setup. The source image is missing or is the project folder.",
+                )
+            image = resolved
     elif image_required:
-        raise HTTPException(status_code=400, detail="Source image is required for this step")
+        raise HTTPException(
+            status_code=400,
+            detail="Pick her photo in Setup before running this step.",
+        )
     else:
         image = ""
     dress_reference = request.dress_reference_image.strip()
@@ -1817,6 +3233,17 @@ def video_flow_step_job(request: VideoFlowStepRequest) -> dict:
             dress_video_model=request.dress_video_model,
             compress_preset=request.compress_preset,
             model_id=request.model_id,
+            picture_prompt=request.picture_prompt,
+            picture_prompts=request.picture_prompts,
+            picture_variation_count=request.picture_variation_count,
+            picture_compare_mode=request.picture_compare_mode,
+            picture_models=request.picture_models,
+            overlap_prompt=request.overlap_prompt if "overlap_prompt" in request.model_fields_set else None,
+            overlap_prompt_enabled=(
+                request.overlap_prompt_enabled
+                if "overlap_prompt_enabled" in request.model_fields_set
+                else None
+            ),
         ),
     )
     return job.public()
@@ -1864,6 +3291,293 @@ def video_flow_job(request: VideoFlowRequest) -> dict:
         ),
     )
     return job.public()
+
+
+class FoilPackageRequest(BaseModel):
+    name: str = ""
+    kind: str = ""
+
+
+@app.get("/api/jobs/models/{model_id}/foil-packages")
+def get_foil_packages(
+    model_id: str,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    from backend.services.foil_packages import list_packages
+
+    model = get_model(db, MODELS_DIR, model_id)
+    return {"packages": list_packages(model.id)}
+
+
+@app.delete("/api/jobs/models/{model_id}/foil-packages")
+def delete_foil_package(
+    model_id: str,
+    request: FoilPackageRequest,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    from backend.services.foil_packages import delete_package
+
+    model = get_model(db, MODELS_DIR, model_id)
+    delete_package(model.id, request.name)
+    return {"ok": True}
+
+
+@app.post("/api/jobs/models/{model_id}/foil-packages/use")
+def use_foil_package(
+    model_id: str,
+    request: FoilPackageRequest,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    """Render one saved package onto foil 1 or foil 2."""
+    from backend.services.foil_n8n import FOIL_KINDS
+    from backend.services.foil_packages import apply_package, resolve_package
+
+    if request.kind not in FOIL_KINDS:
+        raise HTTPException(status_code=400, detail="kind must be pack-face or pack-face-2")
+    model = get_model(db, MODELS_DIR, model_id)
+    resolve_package(model.id, request.name)
+    job = enqueue(
+        "foil-package",
+        ["foil-package", model.id, request.kind, request.name],
+        lambda model_id=model.id, name=request.name, kind=request.kind: apply_package(
+            model_id=model_id,
+            name=name,
+            kind=kind,
+            models_dir=MODELS_DIR,
+        ),
+    )
+    return job.public()
+
+
+@app.get("/api/jobs/foil-n8n/status")
+def foil_n8n_status() -> dict:
+    from backend.services.foil_n8n import webhook_status
+
+    return webhook_status()
+
+
+@app.post("/api/jobs/models/{model_id}/foil-n8n")
+async def post_foil_n8n(
+    model_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+    kind: str = Form(...),
+    start: float = Form(0),
+    name: str = Form(""),
+    code: str = Form(""),
+    keyer: str = Form(""),
+) -> dict:
+    """Trim an uploaded clip to 4 seconds and run the foil n8n workflow."""
+    import secrets
+
+    from backend.services.foil_n8n import run_foil_pack_n8n, save_source
+    from backend.services.foil_packages import pack_folder_base
+    from backend.services.influencer_n8n import normalize_keyer, require_label
+
+    if start != start or start < 0 or start > 60 * 60:
+        raise HTTPException(status_code=400, detail="start must be between 0 and 3600 seconds")
+    model = get_model(db, MODELS_DIR, model_id)
+    influencer_name = require_label(name or model.influencerName or model.label or model.id, "Name")
+    influencer_code = require_label(code or model.id, "Code")
+    folder_base = pack_folder_base(influencer_name, running_season_acronym(db))
+    chosen_keyer = normalize_keyer(keyer)
+    source = save_source(ROOT, model.id, kind, file.filename or "", await file.read())
+    job_id = uuid.uuid4().hex[:12]
+    token = secrets.token_urlsafe(24)
+    job = enqueue(
+        "foil-n8n",
+        ["foil-n8n", model.id, kind, f"{start:.3f}", influencer_name, influencer_code, folder_base],
+        lambda source=source, model_id=model.id, kind=kind, start=start, influencer_name=influencer_name, influencer_code=influencer_code, folder_base=folder_base, job_id=job_id, token=token: run_foil_pack_n8n(
+            models_dir=MODELS_DIR,
+            model_id=model_id,
+            kind=kind,
+            source=source,
+            start=start,
+            name=influencer_name,
+            code=influencer_code,
+            job_id=job_id,
+            progress_token=token,
+            folder_base=folder_base,
+        ),
+        job_id=job_id,
+        progress_token=token,
+        key_provider=chosen_keyer,
+        folder_base=folder_base,
+    )
+    return job.public()
+
+
+@app.post("/api/internal/influencer-run")
+async def post_internal_influencer_run(
+    request: Request,
+    db: Annotated[Session, Depends(get_session)],
+) -> dict:
+    """n8n's form asks the Mac to run the creator steps. Docker cannot start After Effects."""
+    import asyncio
+    import secrets
+
+    from backend.services.foil_packages import pack_folder_base
+    from backend.services.influencer_n8n import FORM_RUN_TOKEN, normalize_keyer, require_label, run_form_steps
+
+    token = request.headers.get("x-progress-token", "")
+    if not token or not secrets.compare_digest(token, FORM_RUN_TOKEN):
+        raise HTTPException(status_code=404, detail="Job not found")
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Body must be JSON") from exc
+    name = require_label(str(payload.get("name") or ""), "Name")
+    card = require_label(str(payload.get("id") or payload.get("code") or ""), "Id")
+    clip_path = Path(str(payload.get("clip") or ""))
+    if not clip_path.is_file():
+        raise HTTPException(status_code=400, detail="Clip file was not found")
+    folder_base = str(payload.get("folderBase") or payload.get("folder_base") or "").strip()
+    if not folder_base:
+        folder_base = pack_folder_base(name, running_season_acronym(db))
+    try:
+        line = await asyncio.to_thread(
+            run_form_steps,
+            clip=clip_path,
+            name=name,
+            card_id=card,
+            key_provider=normalize_keyer(str(payload.get("keyer") or "")),
+            folder_base=folder_base,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return {"ok": True, "line": line}
+
+
+@app.post("/api/jobs/models/{model_id}/influencer-n8n")
+async def post_influencer_n8n(
+    model_id: str,
+    db: Annotated[Session, Depends(get_session)],
+    file: UploadFile = File(...),
+    name: str = Form(""),
+    card_id: str = Form(""),
+    keyer: str = Form(""),
+) -> dict:
+    """Send an influencer name, id, and clip through the n8n creator steps."""
+    import secrets
+
+    from backend.services.foil_packages import pack_folder_base
+    from backend.services.influencer_n8n import (
+        normalize_keyer,
+        require_label,
+        run_influencer_n8n,
+        save_clip,
+    )
+
+    model = get_model(db, MODELS_DIR, model_id)
+    influencer_name = require_label(name or (model.influencerName or ""), "Name")
+    influencer_id = require_label(card_id or model.id, "Id")
+    folder_base = pack_folder_base(influencer_name, running_season_acronym(db))
+    chosen_keyer = normalize_keyer(keyer)
+    clip = save_clip(ROOT, model.id, file.filename or "", await file.read())
+    job_id = uuid.uuid4().hex[:12]
+    token = secrets.token_urlsafe(24)
+    job = enqueue(
+        "influencer-n8n",
+        ["influencer-n8n", model.id, influencer_id, influencer_name, folder_base],
+        lambda clip=clip, influencer_name=influencer_name, influencer_id=influencer_id, folder_base=folder_base, job_id=job_id, token=token: run_influencer_n8n(
+            clip=clip,
+            name=influencer_name,
+            card_id=influencer_id,
+            job_id=job_id,
+            progress_token=token,
+            folder_base=folder_base,
+        ),
+        job_id=job_id,
+        progress_token=token,
+        key_provider=chosen_keyer,
+        folder_base=folder_base,
+    )
+    return job.public()
+
+
+def _progress_job(job_id: str, token: str) -> Job:
+    import secrets
+
+    with jobs_lock:
+        job = jobs.get(job_id)
+        if job is None or not token or not secrets.compare_digest(token, job.progress_token):
+            raise HTTPException(status_code=404, detail="Job not found")
+        return job
+
+
+@app.post("/api/jobs/{job_id}/progress")
+async def post_job_progress(job_id: str, request: Request) -> dict:
+    """Live line from the n8n workflow, shown on the page that is waiting."""
+    import secrets
+
+    from backend.services.influencer_n8n import note_progress
+
+    token = request.headers.get("x-progress-token", "")
+    job = _progress_job(job_id, token)
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Progress body must be JSON") from exc
+    line = str(payload.get("line") or "").strip()
+    if line:
+        with jobs_lock:
+            job.logs.append(line)
+        note_progress(job_id, line)
+    return {"ok": True}
+
+
+@app.post("/api/jobs/{job_id}/progress/run")
+async def post_job_progress_run(job_id: str, request: Request) -> dict:
+    """n8n asks the Mac to run the steps when the workflow cannot launch After Effects."""
+    import asyncio
+
+    from backend.services.influencer_n8n import (
+        host_progress_url_for,
+        note_progress,
+        run_hosted_steps,
+    )
+
+    token = request.headers.get("x-progress-token", "")
+    job = _progress_job(job_id, token)
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Progress body must be JSON") from exc
+    name = str(payload.get("name") or "")
+    card = str(payload.get("id") or payload.get("card_id") or "")
+    kind = str(payload.get("kind") or "")
+    pack_model_id = str(payload.get("model_id") or "")
+    folder_base = str(payload.get("folderBase") or payload.get("folder_base") or "").strip() or job.folder_base
+    clip_path = Path(str(payload.get("clip") or ""))
+    if not clip_path.is_file():
+        raise HTTPException(status_code=400, detail="Clip file was not found")
+
+    def report_line(line: str) -> None:
+        text = line.strip()
+        if not text:
+            return
+        with jobs_lock:
+            job.logs.append(text)
+        note_progress(job_id, text)
+
+    try:
+        line = await asyncio.to_thread(
+            run_hosted_steps,
+            clip=clip_path,
+            name=name,
+            card_id=card,
+            progress_url=host_progress_url_for(job_id),
+            progress_token=token,
+            kind=kind,
+            model_id=pack_model_id,
+            models_dir=MODELS_DIR,
+            report_line=report_line,
+            key_provider=job.key_provider or "byebg",
+            folder_base=folder_base,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return {"ok": True, "line": line}
 
 
 @app.get("/api/jobs")

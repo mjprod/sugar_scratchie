@@ -3,9 +3,6 @@ import {
   ArrowLeft,
   ChevronDown,
   ChevronUp,
-  ExternalLink,
-  Gamepad2,
-  Home,
   Images,
   Import,
   LoaderCircle,
@@ -35,9 +32,9 @@ import {
   Text,
   TextField,
 } from "@radix-ui/themes";
-import { useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "./shared/api";
+import { hrefWithModel, writeCurrentModelId } from "./shared/currentModel";
 import {
   COUNTRY_FLAG_OPTIONS,
   countryFlagSvgUrl,
@@ -51,31 +48,68 @@ import {
   createMotionCardDraft,
   deleteCard,
   deleteModel,
+  fetchPhotoSets,
   deleteModelFlagSvg,
   fetchModels,
-  fetchPhotoScratchSlots,
   photoScratchPlayHref,
-  publishPhotoScratchGame,
   reorderModelCards,
+  updateCardPricing,
+  updateCardStatus,
   updateModel,
   uploadCardTrailer,
+  uploadCardTrailerPoster,
+  uploadCardMotionPoster,
   uploadModelAvatar,
   uploadModelFlagSvg,
   uploadModelThemeAvatar,
   uploadModelVideo,
+  uploadModelPoster,
+  uploadModelCover,
+  uploadModelMainPicture,
+  CARD_STATUS_OPTIONS,
+  INFLUENCER_STATUS_OPTIONS,
+  MODEL_SOCIAL_FIELDS,
+  MODEL_VIDEO_POSTER_KIND,
+  cardStatusOf,
+  influencerStatusOf,
+  setPhotoScratchSlotStatus,
+  deleteModelThemeMovieSticker,
+  uploadModelThemeMovieSticker,
+  uploadModelThemeMovieStickerPoster,
+  type CardPricing,
+  type CardStatus,
+  type InfluencerStatus,
+  type CardTier,
   type ModelInfo,
+  type ModelSocialKey,
   type ModelVideoKind,
   type PhotoInfo,
-  type PhotoScratchSlot,
 } from "./shared/models";
-import { fetchThemes, uploadThemeIntro, type ThemeInfo } from "./shared/themes";
+import { CardPricingControl, CardTierBadge } from "./CardPricingControl";
+import {
+  fetchThemes,
+  uploadThemeMovieSticker,
+  uploadThemeMovieStickerPoster,
+  uploadThemePhotoSticker,
+  uploadThemePoster,
+  type ThemeInfo,
+} from "./shared/themes";
 import {
   labelFromProjectId,
   PROJECT_ID_PATTERN,
   slugifyProjectId,
   type VideoFlowProject,
 } from "./videoFlow/projects";
+import { captureVideoFirstFrame, captureVideoSrcFirstFrame, dataUrlToFile } from "./shared/media";
+import { InfluencerN8nButton } from "./InfluencerN8nDialog";
+import { loadModelQueueSpots, ModelQueueLink, type ModelQueueSpot } from "./modelQueue";
+import { OperatorStatusBar } from "./OperatorStatusBar";
+import { ModelVideoSlot } from "./ModelVideoSlot";
 import { previewSource } from "./videoFlow/ui";
+
+function modelVideoPosterKey(modelId: string, kind: ModelVideoKind) {
+  return `${modelId}:${kind}`;
+}
 
 type CardInfo = {
   id: string;
@@ -87,14 +121,6 @@ type CardInfo = {
   /** Workspace-relative or public path to foreground.mp4 (from /api/cards). */
   foreground?: string;
   photos?: PhotoInfo[];
-  /** Slots with 3 layers + per-slot photo mesh + symbols. */
-  photo_scratch_done?: number;
-  /** Slots with any layer present but not fully done. */
-  photo_scratch_draft?: number;
-  /** Slots that have a photo-scratch mesh.json (not motion-card). */
-  photo_scratch_mesh_count?: number;
-  /** Slots that have 12 symbol points on their photo mesh. */
-  photo_scratch_symbols_count?: number;
   /** True when this row is a Video Flow draft that has not been published as a card yet. */
   draft?: boolean;
   /** Theme from the card's Video Flow draft (scenery + costume), when one exists. */
@@ -103,56 +129,49 @@ type CardInfo = {
   theme_id?: string | null;
   /** Collection trailer preview URL when uploaded. */
   trailer?: string | null;
+  /** First-frame poster for the trailer. */
+  trailerPoster?: string | null;
+  /** First-frame poster for the motion clip (foreground/background). */
+  motionPoster?: string | null;
+  /** Diamonds; `price` is the first play (unlock for premium / ultra). */
+  price?: number;
+  tier?: CardTier;
+  replay_price?: number;
+  max_win?: number;
+  /** published in the store, or unpublished while owners keep what they own. */
+  status?: CardStatus;
 };
 
-function slotLayersComplete(slot: PhotoScratchSlot): boolean {
-  return Boolean(slot.background && slot.bikini && slot.clothes);
-}
+/** Published photo card from `/api/photo-scratch` — belongs to a photo set, not a motion card. */
+type PublishedPhotoInfo = {
+  id: string;
+  set_id: string;
+  slot_id: string;
+  label: string;
+  background?: string;
+  bikini?: string;
+  clothes?: string;
+  mesh?: string;
+  model_id?: string | null;
+  theme_id?: string | null;
+  status?: CardStatus;
+};
 
-function slotHasAnyLayer(slot: PhotoScratchSlot): boolean {
-  return Boolean(
-    slot.background ||
-      slot.bikini ||
-      slot.clothes ||
-      slot.pending_bg ||
-      slot.pending_bikini ||
-      slot.pending_clothes,
-  );
-}
-
-function slotIsDone(slot: PhotoScratchSlot): boolean {
-  return Boolean(
-    slotLayersComplete(slot) &&
-      slot.has_match &&
-      slot.has_cutout &&
-      slot.has_zoom &&
-      slot.mesh &&
-      slot.has_symbols,
-  );
-}
-
-function photoScratchCountsFromSlots(slots: PhotoScratchSlot[]): {
-  photo_scratch_done: number;
-  photo_scratch_draft: number;
-  photo_scratch_mesh_count: number;
-  photo_scratch_symbols_count: number;
-} {
-  let done = 0;
-  let draft = 0;
-  let mesh = 0;
-  let symbols = 0;
-  for (const slot of slots) {
-    if (slot.mesh) mesh += 1;
-    if (slot.has_symbols) symbols += 1;
-    if (!slotHasAnyLayer(slot)) continue;
-    if (slotIsDone(slot)) done += 1;
-    else draft += 1;
-  }
+function modelSocials(model: ModelInfo): Record<ModelSocialKey, string> {
   return {
-    photo_scratch_done: done,
-    photo_scratch_draft: draft,
-    photo_scratch_mesh_count: mesh,
-    photo_scratch_symbols_count: symbols,
+    instagramUrl: model.instagramUrl?.trim() ?? "",
+    tiktokUrl: model.tiktokUrl?.trim() ?? "",
+    xUrl: model.xUrl?.trim() ?? "",
+    onlyfansUrl: model.onlyfansUrl?.trim() ?? "",
+  };
+}
+
+function cardPricing(card: CardInfo): CardPricing {
+  return {
+    tier: card.tier ?? "standard",
+    price: card.price ?? 0,
+    replay_price: card.replay_price ?? 0,
+    max_win: card.max_win ?? 0,
   };
 }
 
@@ -166,62 +185,25 @@ function playAllHref(modelId: string): string {
   return `/?model=${encodeURIComponent(modelId)}`;
 }
 
-function editCardHref(cardId: string): string {
-  return `/dashboard/video-flow/run?card=${encodeURIComponent(cardId)}`;
-}
-
-function pictureFlowHref(cardId: string, slotId?: string): string {
-  const base = `/dashboard/picture-flow?card=${encodeURIComponent(cardId)}`;
-  return slotId ? `${base}&slot=${encodeURIComponent(slotId)}` : base;
-}
-
-function slotThumbSrc(slot: PhotoScratchSlot): string {
-  // Prefer the dressed full-scene plate over cutouts / bikini-only.
-  return (
-    slot.clothes ||
-    slot.pending_clothes ||
-    slot.bikini ||
-    slot.pending_bikini ||
-    slot.background ||
-    slot.pending_bg ||
-    slot.clothes_cutout ||
-    slot.bikini_cutout ||
-    ""
-  );
-}
-
-type SlotPreviewLayers = {
-  background: string;
-  bikini: string;
-  clothes: string;
-};
-
-function slotPreviewLayers(slot: PhotoScratchSlot): SlotPreviewLayers {
-  const background = previewSource(slot.background || slot.pending_bg || "");
-  // RGBA cutouts need the room underneath to read as a full picture.
-  if (slot.clothes_cutout || slot.bikini_cutout) {
-    return {
-      background,
-      bikini: previewSource(slot.bikini_cutout || ""),
-      clothes: previewSource(slot.clothes_cutout || ""),
-    };
-  }
-  // Full-scene plates (pending JPGs) already include background + girl.
-  const clothes = previewSource(slot.clothes || slot.pending_clothes || "");
-  if (clothes) return { background: "", bikini: "", clothes };
-  const bikini = previewSource(slot.bikini || slot.pending_bikini || "");
-  if (bikini) return { background: "", bikini, clothes: "" };
-  return { background, bikini: "", clothes: "" };
-}
-
-function slotHasPreview(layers: SlotPreviewLayers): boolean {
-  return Boolean(layers.background || layers.bikini || layers.clothes);
+function editCardHref(cardId: string, modelId = ""): string {
+  const params = new URLSearchParams({ card: cardId });
+  if (modelId.trim()) params.set("model", modelId.trim());
+  return `/dashboard/video-flow/run?${params.toString()}`;
 }
 
 function motionCardVideoSrc(card: CardInfo): string {
   // Prefer foreground (the moving performer) for the motion-card miniature.
   const raw = card.foreground?.trim() || card.background?.trim() || "";
   return raw ? previewSource(raw) : "";
+}
+
+/** Open Picture Flow to edit one published photo in its photo set. */
+function photoEditHref(photo: PublishedPhotoInfo): string {
+  const setId = photo.set_id?.trim() || "";
+  const slotId = photo.slot_id?.trim() || "";
+  if (!setId) return photoScratchPlayHref(photo.id);
+  const base = `/dashboard/picture-flow?set=${encodeURIComponent(setId)}`;
+  return slotId ? `${base}&slot=${encodeURIComponent(slotId)}` : base;
 }
 
 function modelDetailHref(modelId: string): string {
@@ -407,6 +389,8 @@ function resolveThemeCatalogId(themeLabel: string, catalog: ThemeInfo[]): string
 type ThemeCardGroup = {
   theme: string;
   cards: CardInfo[];
+  /** Set when the group exists only because of photos (no motion cards). */
+  themeId?: string | null;
 };
 
 function groupCardsByTheme(
@@ -446,6 +430,68 @@ function groupCardsByTheme(
   return order.map((key) => groups.get(key)!);
 }
 
+/** Motion theme groups plus photo-only themes so photos aren’t trapped behind motion cards. */
+function themeGroupsForModel(
+  modelCards: CardInfo[],
+  photos: PublishedPhotoInfo[],
+  modelId: string,
+  themeCatalog: ThemeInfo[],
+  preferredOrder: string[],
+): ThemeCardGroup[] {
+  const groups = groupCardsByTheme(modelCards, preferredOrder);
+  const coveredKeys = new Set(groups.map((group) => themeKey(group.theme)));
+  const coveredThemeIds = new Set<string>();
+  for (const group of groups) {
+    const themeId =
+      group.cards.find((card) => card.theme_id)?.theme_id?.trim() ||
+      resolveThemeCatalogId(group.theme, themeCatalog);
+    if (themeId) coveredThemeIds.add(themeId);
+  }
+
+  let needsUnthemed = false;
+  const extras: ThemeCardGroup[] = [];
+  for (const photo of photos) {
+    if ((photo.model_id ?? "") !== modelId) continue;
+    const themeId = photo.theme_id?.trim() || "";
+    if (!themeId) {
+      needsUnthemed = true;
+      continue;
+    }
+    if (coveredThemeIds.has(themeId)) continue;
+    const theme = themeCatalog.find((entry) => entry.id === themeId);
+    const label = theme?.label?.trim() || themeId;
+    const key = themeKey(label);
+    if (coveredKeys.has(key)) continue;
+    coveredKeys.add(key);
+    coveredThemeIds.add(themeId);
+    extras.push({ theme: label, cards: [], themeId });
+  }
+
+  if (needsUnthemed && !coveredKeys.has(themeKey(UNTHEMED_LABEL))) {
+    extras.push({ theme: UNTHEMED_LABEL, cards: [], themeId: null });
+  }
+
+  if (extras.length === 0) return groups;
+
+  const preferredKeys = preferredOrder.map((theme) => themeKey(theme));
+  const preferredRank = new Map(preferredKeys.map((key, index) => [key, index]));
+  const merged = [...groups, ...extras];
+  merged.sort((a, b) => {
+    const keyA = themeKey(a.theme);
+    const keyB = themeKey(b.theme);
+    const unthemedKey = themeKey(UNTHEMED_LABEL);
+    if (keyA === unthemedKey) return 1;
+    if (keyB === unthemedKey) return -1;
+    const rankA = preferredRank.get(keyA);
+    const rankB = preferredRank.get(keyB);
+    if (rankA != null && rankB != null) return rankA - rankB;
+    if (rankA != null) return -1;
+    if (rankB != null) return 1;
+    return a.theme.localeCompare(b.theme);
+  });
+  return merged;
+}
+
 function draftCardsFromFlows(flows: VideoFlowProject[], publishedIds: Set<string>): CardInfo[] {
   const drafts: CardInfo[] = [];
   for (const flow of flows) {
@@ -458,31 +504,10 @@ function draftCardsFromFlows(flows: VideoFlowProject[], publishedIds: Set<string
       model_id: modelId,
       draft: true,
       photos: [],
-      photo_scratch_done: 0,
-      photo_scratch_draft: 0,
-      photo_scratch_mesh_count: 0,
-      photo_scratch_symbols_count: 0,
       theme: flow.draft?.theme?.trim() || undefined,
     });
   }
   return drafts;
-}
-
-async function enrichDraftPhotoScratchCounts(drafts: CardInfo[]): Promise<CardInfo[]> {
-  if (drafts.length === 0) return drafts;
-  return Promise.all(
-    drafts.map(async (card) => {
-      try {
-        const slots = await fetchPhotoScratchSlots(card.id, card.theme ?? "");
-        return {
-          ...card,
-          ...photoScratchCountsFromSlots(slots),
-        };
-      } catch {
-        return card;
-      }
-    }),
-  );
 }
 
 function themesByCardId(flows: VideoFlowProject[]): Map<string, string> {
@@ -515,6 +540,7 @@ export function ModelsPage() {
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [cards, setCards] = useState<CardInfo[]>([]);
   const [draftCards, setDraftCards] = useState<CardInfo[]>([]);
+  const [photoCatalog, setPhotoCatalog] = useState<PublishedPhotoInfo[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [newModelId, setNewModelId] = useState("");
@@ -545,25 +571,59 @@ export function ModelsPage() {
   const [newCardLabel, setNewCardLabel] = useState("");
   const [themeCatalog, setThemeCatalog] = useState<ThemeInfo[]>([]);
   const [createModelOpen, setCreateModelOpen] = useState(false);
+  const [addDefaultOpen, setAddDefaultOpen] = useState(false);
+  const [addDefaultModelId, setAddDefaultModelId] = useState("");
+  const [addDefaultCardId, setAddDefaultCardId] = useState("");
   const [selectedModelId, setSelectedModelId] = useState(readSelectedModelId);
   const avatarInputRef = useRef<HTMLInputElement>(null);
   const themeAvatarInputRef = useRef<HTMLInputElement>(null);
   const trailerInputRef = useRef<HTMLInputElement>(null);
-  const introInputRef = useRef<HTMLInputElement>(null);
+  const themePosterInputRef = useRef<HTMLInputElement>(null);
+  const movieStickerInputRef = useRef<HTMLInputElement>(null);
+  const themeMovieStickerInputRef = useRef<HTMLInputElement>(null);
+  const photoStickerInputRef = useRef<HTMLInputElement>(null);
   const flagInputRef = useRef<HTMLInputElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
+  const modelPosterInputRef = useRef<HTMLInputElement>(null);
+  const coverInputRef = useRef<HTMLInputElement>(null);
+  const mainPictureInputRef = useRef<HTMLInputElement>(null);
+  const trailerPosterInputRef = useRef<HTMLInputElement>(null);
+  const motionPosterInputRef = useRef<HTMLInputElement>(null);
   const [avatarTargetId, setAvatarTargetId] = useState("");
   const [themeAvatarTarget, setThemeAvatarTarget] = useState<{
     modelId: string;
     themeId: string;
   } | null>(null);
   const [trailerTargetId, setTrailerTargetId] = useState("");
-  const [introTargetId, setIntroTargetId] = useState("");
+  const [trailerPosterTargetId, setTrailerPosterTargetId] = useState("");
+  const [motionPosterTargetId, setMotionPosterTargetId] = useState("");
+  const [themePosterTargetId, setThemePosterTargetId] = useState("");
+  const [movieStickerTarget, setMovieStickerTarget] = useState<{
+    modelId: string;
+    themeId: string;
+  } | null>(null);
+  const [photoStickerTargetId, setPhotoStickerTargetId] = useState("");
+  const [themePosterPreview, setThemePosterPreview] = useState<Record<string, string>>({});
+  const [movieStickerPreview, setMovieStickerPreview] = useState<Record<string, string>>({});
+  const [themeMovieStickerPreview, setThemeMovieStickerPreview] = useState<Record<string, string>>(
+    {},
+  );
+  const [themeMovieStickerTargetId, setThemeMovieStickerTargetId] = useState("");
+  const [photoStickerPreview, setPhotoStickerPreview] = useState<Record<string, string>>({});
   const [flagTargetId, setFlagTargetId] = useState("");
   const [videoTarget, setVideoTarget] = useState<{
     modelId: string;
     kind: ModelVideoKind;
   } | null>(null);
+  const [posterTarget, setPosterTarget] = useState<{
+    modelId: string;
+    kind: ModelVideoKind;
+  } | null>(null);
+  const [coverTargetId, setCoverTargetId] = useState("");
+  const [mainPictureTargetId, setMainPictureTargetId] = useState("");
+  /** First-frame poster previews keyed by `modelVideoPosterKey`. */
+  const [videoPosters, setVideoPosters] = useState<Record<string, string>>({});
+  const [queueSpots, setQueueSpots] = useState<Map<string, ModelQueueSpot>>(() => new Map());
 
   useEffect(() => {
     const sync = () => setSelectedModelId(readSelectedModelId());
@@ -571,12 +631,51 @@ export function ModelsPage() {
     return () => window.removeEventListener("popstate", sync);
   }, []);
 
+  useEffect(() => {
+    let cancelled = false;
+    const load = () => {
+      loadModelQueueSpots()
+        .then((spots) => {
+          if (!cancelled) setQueueSpots(spots);
+        })
+        .catch(() => {
+          if (!cancelled) setQueueSpots(new Map());
+        });
+    };
+    load();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (selectedModelId) writeCurrentModelId(selectedModelId);
+  }, [selectedModelId]);
+
+  const themePosterPreviewRef = useRef(themePosterPreview);
+  themePosterPreviewRef.current = themePosterPreview;
+  const photoStickerPreviewRef = useRef(photoStickerPreview);
+  photoStickerPreviewRef.current = photoStickerPreview;
+  useEffect(() => {
+    return () => {
+      for (const url of Object.values(themePosterPreviewRef.current)) {
+        if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+      }
+      for (const url of Object.values(photoStickerPreviewRef.current)) {
+        if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+      }
+    };
+  }, []);
+
   async function refresh() {
-    const [nextModels, assets, flowData, nextThemes] = await Promise.all([
+    const [nextModels, assets, flowData, nextThemes, photoData] = await Promise.all([
       fetchModels(),
       api<{ cards: CardInfo[] }>("/api/cards"),
       api<{ flows: VideoFlowProject[] }>("/api/video-flow").catch(() => ({ flows: [] as VideoFlowProject[] })),
       fetchThemes().catch(() => [] as ThemeInfo[]),
+      api<{ cards: PublishedPhotoInfo[] }>("/api/photo-scratch").catch(() => ({
+        cards: [] as PublishedPhotoInfo[],
+      })),
     ]);
     const themes = themesByCardId(flowData.flows);
     const themeLabelById = new Map(nextThemes.map((theme) => [theme.id, theme.label]));
@@ -586,17 +685,15 @@ export function ModelsPage() {
         card.theme ??
         (card.theme_id ? themeLabelById.get(card.theme_id) : undefined) ??
         themes.get(card.id),
-      photo_scratch_done: card.photo_scratch_done ?? 0,
-      photo_scratch_draft: card.photo_scratch_draft ?? 0,
-      photo_scratch_mesh_count: card.photo_scratch_mesh_count ?? 0,
-      photo_scratch_symbols_count: card.photo_scratch_symbols_count ?? 0,
     }));
-    const drafts = await enrichDraftPhotoScratchCounts(
-      draftCardsFromFlows(flowData.flows, new Set(published.map((card) => card.id))),
+    const drafts = draftCardsFromFlows(
+      flowData.flows,
+      new Set(published.map((card) => card.id)),
     );
     setModels(nextModels);
     setCards(published);
     setDraftCards(drafts);
+    setPhotoCatalog(photoData.cards ?? []);
     setThemeCatalog(nextThemes);
     setError("");
   }
@@ -623,6 +720,21 @@ export function ModelsPage() {
     }
     return map;
   }, [cards, draftCards]);
+
+  /** Published motion cards only — invite demos cannot use video-flow drafts. */
+  const publishedCardsByModel = useMemo(() => {
+    const map = new Map<string, CardInfo[]>();
+    for (const card of cards) {
+      if (!card.model_id || card.id === "original" || card.draft) continue;
+      const bucket = map.get(card.model_id) ?? [];
+      bucket.push(card);
+      map.set(card.model_id, bucket);
+    }
+    for (const [modelId, bucket] of map) {
+      map.set(modelId, sortModelCards(bucket));
+    }
+    return map;
+  }, [cards]);
 
   const importableCards = useMemo(
     () => cards.filter((card) => card.id !== "original"),
@@ -658,6 +770,8 @@ export function ModelsPage() {
   const filteredModels = useMemo(() => {
     const query = modelSearch.trim().toLowerCase();
     return models.filter((model) => {
+      // Default influencers live only in the section above — not duplicated here.
+      if (model.defaultModal) return false;
       const tags = modelTags(model);
       if (selectedTags.length > 0 && !selectedTags.every((tag) => tags.includes(tag))) {
         return false;
@@ -666,6 +780,7 @@ export function ModelsPage() {
       const haystack = [
         model.id,
         model.label,
+        model.status ?? "",
         model.influencerName ?? "",
         model.influencerCity ?? "",
         model.influencerCountry ?? "",
@@ -676,6 +791,27 @@ export function ModelsPage() {
       return haystack.includes(query);
     });
   }, [modelSearch, models, selectedTags]);
+
+  const defaultInfluencers = useMemo(
+    () =>
+      models
+        .filter((model) => model.defaultModal)
+        .sort((a, b) => a.id.localeCompare(b.id)),
+    [models],
+  );
+
+  const addableDefaultModels = useMemo(
+    () =>
+      models
+        .filter(
+          (model) =>
+            !model.defaultModal &&
+            influencerStatusOf(model) === "published" &&
+            (publishedCardsByModel.get(model.id) ?? []).length > 0,
+        )
+        .sort((a, b) => a.id.localeCompare(b.id)),
+    [models, publishedCardsByModel],
+  );
 
   async function handleNewModelFlagCountrySelect(countryCode: string) {
     setError("");
@@ -769,6 +905,19 @@ export function ModelsPage() {
     }
   }
 
+  async function handleSaveStatus(modelId: string, status: InfluencerStatus) {
+    setBusy(true);
+    setError("");
+    try {
+      await updateModel(modelId, { status });
+      await refresh();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleSaveTags(modelId: string, tags: string[]) {
     setBusy(true);
     setError("");
@@ -782,17 +931,43 @@ export function ModelsPage() {
     }
   }
 
-  async function handleSavePackNames(
+  async function handleSetDefaultModal(
     modelId: string,
-    cardPackName: string,
-    cardPackName2: string,
-  ) {
+    cardId: string | null,
+  ): Promise<boolean> {
+    setBusy(true);
+    setError("");
+    try {
+      if (cardId) {
+        await updateModel(modelId, {
+          defaultModal: true,
+          defaultModalCardId: cardId,
+        });
+      } else {
+        await updateModel(modelId, {
+          defaultModal: false,
+          defaultModalCardId: null,
+        });
+      }
+      await refresh();
+      return true;
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveSocials(modelId: string, socials: Record<ModelSocialKey, string>) {
     setBusy(true);
     setError("");
     try {
       await updateModel(modelId, {
-        cardPackName: cardPackName.trim(),
-        cardPackName2: cardPackName2.trim(),
+        instagramUrl: socials.instagramUrl.trim(),
+        tiktokUrl: socials.tiktokUrl.trim(),
+        xUrl: socials.xUrl.trim(),
+        onlyfansUrl: socials.onlyfansUrl.trim(),
       });
       await refresh();
     } catch (caught) {
@@ -802,13 +977,86 @@ export function ModelsPage() {
     }
   }
 
+  async function handleSaveCardPricing(cardId: string, pricing: CardPricing) {
+    setBusy(true);
+    setError("");
+    try {
+      await updateCardPricing(cardId, pricing);
+      await refresh();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveCardStatus(cardId: string, status: CardStatus) {
+    setBusy(true);
+    setError("");
+    try {
+      await updateCardStatus(cardId, status);
+      await refresh();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSavePhotoStatus(
+    setId: string,
+    slotId: string,
+    status: CardStatus,
+  ) {
+    setBusy(true);
+    setError("");
+    try {
+      await setPhotoScratchSlotStatus(setId, slotId, status);
+      const photoId = `${setId}_${slotId}`;
+      setPhotoCatalog((current) =>
+        current.map((photo) =>
+          photo.id === photoId || (photo.set_id === setId && photo.slot_id === slotId)
+            ? { ...photo, status }
+            : photo,
+        ),
+      );
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleDeleteModel(modelId: string) {
     const linked = cardsByModel.get(modelId) ?? [];
-    const cardNote =
-      linked.length > 0
-        ? ` This will also permanently delete ${linked.length} motion card${linked.length === 1 ? "" : "s"} (videos, photo-scratch, mesh, video-flow).`
-        : "";
-    if (!window.confirm(`Delete model “${modelId}”?${cardNote}`)) return;
+    const linkedCardIds = new Set(linked.map((card) => card.id));
+    let photoSetCount = 0;
+    let photoSetCountUnknown = false;
+    try {
+      const sets = await fetchPhotoSets();
+      photoSetCount = sets.filter(
+        (set) =>
+          set.model_id === modelId ||
+          (!set.model_id && linkedCardIds.has(set.id)),
+      ).length;
+    } catch {
+      photoSetCountUnknown = true;
+    }
+    const notes: string[] = [];
+    if (linked.length > 0) {
+      notes.push(
+        `permanently delete ${linked.length} motion card${linked.length === 1 ? "" : "s"} (videos, mesh, video-flow)`,
+      );
+    }
+    if (photoSetCountUnknown) {
+      notes.push("delete her photo sets (slots, workshop files, published photo games)");
+    } else if (photoSetCount > 0) {
+      notes.push(
+        `delete ${photoSetCount} photo set${photoSetCount === 1 ? "" : "s"} (slots, workshop files, published photo games)`,
+      );
+    }
+    const extra = notes.length > 0 ? ` This will also ${notes.join(" and ")}.` : "";
+    if (!window.confirm(`Delete model “${modelId}”?${extra}`)) return;
     setBusy(true);
     setError("");
     try {
@@ -829,7 +1077,7 @@ export function ModelsPage() {
     const kind = card.draft ? "draft motion card" : "motion card";
     if (
       !window.confirm(
-        `Delete ${kind} “${card.label}” (${card.id})?\n\nThis permanently removes videos, photo-scratch slots, mesh, video-flow work, and published photo games.`,
+        `Delete ${kind} “${card.label}” (${card.id})?\n\nThis permanently removes videos, mesh, and video-flow work. Photo cards are not affected.`,
       )
     ) {
       return;
@@ -852,23 +1100,6 @@ export function ModelsPage() {
     try {
       await assignCardToModel(cardId, modelId);
       await refresh();
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handlePublishGame(cardId: string) {
-    setBusy(true);
-    setError("");
-    try {
-      const result = await publishPhotoScratchGame(cardId);
-      if (result.published === 0) {
-        setError("No fully done photo-scratch slots to publish.");
-        return;
-      }
-      window.open(photoScratchPlayHref(cardId, result.first_id), "_blank", "noopener,noreferrer");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -934,7 +1165,32 @@ export function ModelsPage() {
     setBusy(true);
     setError("");
     try {
+      const poster = await captureVideoFirstFrame(file).catch(() => null);
       await uploadCardTrailer(cardId, file);
+      await refresh();
+      if (poster) {
+        try {
+          await uploadCardTrailerPoster(
+            cardId,
+            dataUrlToFile(poster, "trailer-poster.webp"),
+          );
+          await refresh();
+        } catch (caughtPoster) {
+          setError(caughtPoster instanceof Error ? caughtPoster.message : String(caughtPoster));
+        }
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleTrailerPosterUpload(cardId: string, file: File) {
+    setBusy(true);
+    setError("");
+    try {
+      await uploadCardTrailerPoster(cardId, file);
       await refresh();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -943,13 +1199,230 @@ export function ModelsPage() {
     }
   }
 
-  async function handleIntroUpload(themeId: string, file: File) {
+  async function handleGenerateTrailerPoster(cardId: string, trailerUrl: string) {
     setBusy(true);
     setError("");
     try {
-      await uploadThemeIntro(themeId, file);
+      const poster = await captureVideoSrcFirstFrame(trailerUrl);
+      await uploadCardTrailerPoster(
+        cardId,
+        dataUrlToFile(poster, "trailer-poster.webp"),
+      );
       await refresh();
     } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleMotionPosterUpload(cardId: string, file: File) {
+    setBusy(true);
+    setError("");
+    try {
+      await uploadCardMotionPoster(cardId, file);
+      await refresh();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleGenerateMotionPoster(cardId: string, motionUrl: string) {
+    setBusy(true);
+    setError("");
+    try {
+      const poster = await captureVideoSrcFirstFrame(motionUrl);
+      await uploadCardMotionPoster(
+        cardId,
+        dataUrlToFile(poster, "motion-poster.webp"),
+      );
+      await refresh();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleThemePosterUpload(themeId: string, file: File) {
+    const preview = URL.createObjectURL(file);
+    setThemePosterPreview((current) => {
+      const previous = current[themeId];
+      if (previous?.startsWith("blob:")) URL.revokeObjectURL(previous);
+      return { ...current, [themeId]: preview };
+    });
+    setBusy(true);
+    setError("");
+    try {
+      await uploadThemePoster(themeId, file);
+      await refresh();
+    } catch (caught) {
+      setThemePosterPreview((current) => {
+        if (current[themeId] === preview) {
+          URL.revokeObjectURL(preview);
+          const next = { ...current };
+          delete next[themeId];
+          return next;
+        }
+        return current;
+      });
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleThemeMovieStickerUpload(themeId: string, file: File) {
+    setBusy(true);
+    setError("");
+    const poster = await captureVideoFirstFrame(file).catch(() => null);
+    if (poster) setThemeMovieStickerPreview((current) => ({ ...current, [themeId]: poster }));
+    try {
+      try {
+        await uploadThemeMovieSticker(themeId, file);
+      } catch (caught) {
+        if (poster) {
+          setThemeMovieStickerPreview((current) => {
+            if (current[themeId] !== poster) return current;
+            const next = { ...current };
+            delete next[themeId];
+            return next;
+          });
+        }
+        setError(caught instanceof Error ? caught.message : String(caught));
+        return;
+      }
+
+      await refresh().catch(() => undefined);
+      if (!poster) {
+        setError("Theme movie sticker saved, but a poster frame could not be generated.");
+        return;
+      }
+
+      try {
+        await uploadThemeMovieStickerPoster(
+          themeId,
+          dataUrlToFile(poster, "movie-sticker-poster.webp"),
+        );
+        await refresh();
+      } catch (caught) {
+        const detail = caught instanceof Error ? caught.message : String(caught);
+        setError(`Theme movie sticker saved, but the poster was not stored. ${detail}`);
+        setThemeMovieStickerPreview((current) => {
+          if (current[themeId] !== poster) return current;
+          const next = { ...current };
+          delete next[themeId];
+          return next;
+        });
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleMovieStickerDelete(modelId: string, themeId: string) {
+    if (
+      !window.confirm(
+        "Remove this girl's movie sticker for this theme? Players will fall back to the theme default.",
+      )
+    ) {
+      return;
+    }
+    const previewKey = movieStickerPreviewKey(modelId, themeId);
+    setBusy(true);
+    setError("");
+    try {
+      await deleteModelThemeMovieSticker(modelId, themeId);
+      setMovieStickerPreview((current) => {
+        if (!current[previewKey]) return current;
+        const next = { ...current };
+        delete next[previewKey];
+        return next;
+      });
+      await refresh();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleMovieStickerUpload(modelId: string, themeId: string, file: File) {
+    const previewKey = movieStickerPreviewKey(modelId, themeId);
+    setBusy(true);
+    setError("");
+    const poster = await captureVideoFirstFrame(file).catch(() => null);
+    if (poster) setMovieStickerPreview((current) => ({ ...current, [previewKey]: poster }));
+    try {
+      try {
+        await uploadModelThemeMovieSticker(modelId, themeId, file);
+      } catch (caught) {
+        if (poster) {
+          setMovieStickerPreview((current) => {
+            if (current[previewKey] !== poster) return current;
+            const next = { ...current };
+            delete next[previewKey];
+            return next;
+          });
+        }
+        setError(caught instanceof Error ? caught.message : String(caught));
+        return;
+      }
+
+      // The clip upload removes the previous poster. Refresh before the new
+      // frame is stored so a poster failure cannot keep that deleted URL.
+      await refresh().catch(() => undefined);
+      if (!poster) {
+        setError("Movie sticker saved, but a poster frame could not be generated.");
+        return;
+      }
+
+      try {
+        await uploadModelThemeMovieStickerPoster(
+          modelId,
+          themeId,
+          dataUrlToFile(poster, "movie-sticker-poster.webp"),
+        );
+        await refresh();
+      } catch (caught) {
+        const detail = caught instanceof Error ? caught.message : String(caught);
+        setError(`Movie sticker saved, but the poster was not stored. ${detail}`);
+        if (poster) {
+          setMovieStickerPreview((current) => {
+            if (current[previewKey] !== poster) return current;
+            const next = { ...current };
+            delete next[previewKey];
+            return next;
+          });
+        }
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handlePhotoStickerUpload(themeId: string, file: File) {
+    const preview = URL.createObjectURL(file);
+    setPhotoStickerPreview((current) => {
+      const previous = current[themeId];
+      if (previous?.startsWith("blob:")) URL.revokeObjectURL(previous);
+      return { ...current, [themeId]: preview };
+    });
+    setBusy(true);
+    setError("");
+    try {
+      await uploadThemePhotoSticker(themeId, file);
+      await refresh();
+    } catch (caught) {
+      setPhotoStickerPreview((current) => {
+        if (current[themeId] !== preview) return current;
+        URL.revokeObjectURL(preview);
+        const next = { ...current };
+        delete next[themeId];
+        return next;
+      });
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setBusy(false);
@@ -1002,8 +1475,96 @@ export function ModelsPage() {
   async function handleVideoUpload(modelId: string, kind: ModelVideoKind, file: File) {
     setBusy(true);
     setError("");
+    const posterKey = modelVideoPosterKey(modelId, kind);
+    const posterKind = MODEL_VIDEO_POSTER_KIND[kind];
     try {
+      const poster = await captureVideoFirstFrame(file).catch(() => null);
+      if (poster) {
+        setVideoPosters((prev) => ({ ...prev, [posterKey]: poster }));
+      }
+
       await uploadModelVideo(modelId, kind, file);
+      await refresh();
+
+      if (poster) {
+        try {
+          await uploadModelPoster(
+            modelId,
+            posterKind,
+            dataUrlToFile(poster, `${posterKind}.webp`),
+          );
+          await refresh();
+        } catch (caughtPoster) {
+          setError(caughtPoster instanceof Error ? caughtPoster.message : String(caughtPoster));
+        }
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleModelPosterUpload(
+    modelId: string,
+    kind: ModelVideoKind,
+    file: File,
+  ) {
+    setBusy(true);
+    setError("");
+    try {
+      await uploadModelPoster(modelId, MODEL_VIDEO_POSTER_KIND[kind], file);
+      await refresh();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCoverUpload(modelId: string, file: File) {
+    setBusy(true);
+    setError("");
+    try {
+      await uploadModelCover(modelId, file);
+      await refresh();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleMainPictureUpload(modelId: string, file: File) {
+    setBusy(true);
+    setError("");
+    try {
+      await uploadModelMainPicture(modelId, file);
+      await refresh();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleGenerateModelPoster(
+    modelId: string,
+    kind: ModelVideoKind,
+    videoUrl: string,
+  ) {
+    setBusy(true);
+    setError("");
+    const posterKey = modelVideoPosterKey(modelId, kind);
+    const posterKind = MODEL_VIDEO_POSTER_KIND[kind];
+    try {
+      const poster = await captureVideoSrcFirstFrame(videoUrl);
+      setVideoPosters((prev) => ({ ...prev, [posterKey]: poster }));
+      await uploadModelPoster(
+        modelId,
+        posterKind,
+        dataUrlToFile(poster, `${posterKind}.webp`),
+      );
       await refresh();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -1041,7 +1602,7 @@ export function ModelsPage() {
     try {
       await createMotionCardDraft(id, newCardLabel.trim() || labelFromProjectId(id), modelId);
       closeCreateCard();
-      window.location.href = editCardHref(id);
+      window.location.href = editCardHref(id, modelId);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
       setBusy(false);
@@ -1052,6 +1613,7 @@ export function ModelsPage() {
     <main className="dashboard-root">
       <Container size="4">
         <Flex direction="column" gap="4" py="6">
+          <OperatorStatusBar />
           <Flex align="center" justify="between" wrap="wrap" gap="3">
             <Box>
               <Text className="eyebrow" size="2">
@@ -1059,7 +1621,7 @@ export function ModelsPage() {
               </Text>
               <Heading size="7">Models</Heading>
               <Text color="gray" size="2">
-                A model is a girl/persona. Each model owns motion cards and their PhotoScratch photos.
+                A model is a girl/persona. Motion cards and photo cards both belong to the model — photos are not children of a motion card.
               </Text>
             </Box>
             <Flex gap="2" wrap="wrap">
@@ -1070,24 +1632,6 @@ export function ModelsPage() {
               >
                 <LoaderCircle {...iconProps} />
                 Refresh
-              </Button>
-              <Button asChild variant="soft">
-                <a href="/dashboard/themes">Themes</a>
-              </Button>
-              <Button asChild variant="soft">
-                <a href="/symbols">Symbols</a>
-              </Button>
-              <Button asChild variant="soft">
-                <a href="/dashboard">
-                  <ExternalLink {...iconProps} />
-                  Dashboard
-                </a>
-              </Button>
-              <Button asChild>
-                <a href="/">
-                  <Home {...iconProps} />
-                  Home
-                </a>
               </Button>
             </Flex>
           </Flex>
@@ -1117,8 +1661,10 @@ export function ModelsPage() {
               editingName={editingName}
               importableCards={importableCards}
               model={selectedModel}
+              queueSpot={queueSpots.get(selectedModel.id) ?? null}
               modelCards={cardsByModel.get(selectedModel.id) ?? []}
               models={models}
+              photoCatalog={photoCatalog}
               newCardId={newCardId}
               newCardLabel={newCardLabel}
               preferredThemeOrder={
@@ -1128,6 +1674,7 @@ export function ModelsPage() {
               }
               suggestedTags={allModelTags}
               themeCatalog={themeCatalog}
+              videoPosters={videoPosters}
               onAssignCard={(cardId, modelId) => void handleAssignCard(cardId, modelId)}
               onAvatarClick={() => {
                 setAvatarTargetId(selectedModel.id);
@@ -1141,10 +1688,43 @@ export function ModelsPage() {
                 setTrailerTargetId(cardId);
                 trailerInputRef.current?.click();
               }}
-              onIntroClick={(themeId) => {
-                setIntroTargetId(themeId);
-                introInputRef.current?.click();
+              onTrailerPosterClick={(cardId) => {
+                setTrailerPosterTargetId(cardId);
+                trailerPosterInputRef.current?.click();
               }}
+              onGenerateTrailerPoster={(cardId, trailerUrl) =>
+                void handleGenerateTrailerPoster(cardId, trailerUrl)
+              }
+              onMotionPosterClick={(cardId) => {
+                setMotionPosterTargetId(cardId);
+                motionPosterInputRef.current?.click();
+              }}
+              onGenerateMotionPoster={(cardId, motionUrl) =>
+                void handleGenerateMotionPoster(cardId, motionUrl)
+              }
+              onThemePosterClick={(themeId) => {
+                setThemePosterTargetId(themeId);
+                themePosterInputRef.current?.click();
+              }}
+              onMovieStickerClick={(themeId) => {
+                setMovieStickerTarget({ modelId: selectedModel.id, themeId });
+                movieStickerInputRef.current?.click();
+              }}
+              onThemeMovieStickerClick={(themeId) => {
+                setThemeMovieStickerTargetId(themeId);
+                themeMovieStickerInputRef.current?.click();
+              }}
+              onMovieStickerDelete={(modelId, themeId) => {
+                void handleMovieStickerDelete(modelId, themeId);
+              }}
+              onPhotoStickerClick={(themeId) => {
+                setPhotoStickerTargetId(themeId);
+                photoStickerInputRef.current?.click();
+              }}
+              themePosterPreview={themePosterPreview}
+              movieStickerPreview={movieStickerPreview}
+              themeMovieStickerPreview={themeMovieStickerPreview}
+              photoStickerPreview={photoStickerPreview}
               onFlagClick={() => {
                 setFlagTargetId(selectedModel.id);
                 flagInputRef.current?.click();
@@ -1157,10 +1737,36 @@ export function ModelsPage() {
                 setVideoTarget({ modelId: selectedModel.id, kind });
                 videoInputRef.current?.click();
               }}
-              onSavePackNames={(cardPackName, cardPackName2) =>
-                void handleSavePackNames(selectedModel.id, cardPackName, cardPackName2)
+              onPosterClick={(kind) => {
+                setPosterTarget({ modelId: selectedModel.id, kind });
+                modelPosterInputRef.current?.click();
+              }}
+              onGeneratePoster={(kind, videoUrl) =>
+                void handleGenerateModelPoster(selectedModel.id, kind, videoUrl)
               }
+              onSwipePosterClick={() => {
+                setPosterTarget({ modelId: selectedModel.id, kind: "swipe" });
+                modelPosterInputRef.current?.click();
+              }}
+              onCoverClick={() => {
+                setCoverTargetId(selectedModel.id);
+                coverInputRef.current?.click();
+              }}
+              onMainPictureClick={() => {
+                setMainPictureTargetId(selectedModel.id);
+                mainPictureInputRef.current?.click();
+              }}
+              onSaveStatus={(status) => void handleSaveStatus(selectedModel.id, status)}
               onSaveTags={(tags) => void handleSaveTags(selectedModel.id, tags)}
+              onSetDefaultModal={(cardId) =>
+                void handleSetDefaultModal(selectedModel.id, cardId)
+              }
+              onSaveSocials={(socials) => void handleSaveSocials(selectedModel.id, socials)}
+              onSaveCardPricing={(cardId, pricing) => void handleSaveCardPricing(cardId, pricing)}
+              onSaveCardStatus={(cardId, status) => void handleSaveCardStatus(cardId, status)}
+              onSavePhotoStatus={(cardId, slotId, status) =>
+                void handleSavePhotoStatus(cardId, slotId, status)
+              }
               onCancelCreateCard={closeCreateCard}
               onCancelRename={() => {
                 setEditingId("");
@@ -1191,7 +1797,6 @@ export function ModelsPage() {
               onEditingNameChange={setEditingName}
               onMoveCard={(cardId, direction) => void handleMoveCard(selectedModel.id, cardId, direction)}
               onOpenCreateCard={() => openCreateCard(selectedModel.id)}
-              onPublishGame={(cardId) => void handlePublishGame(cardId)}
               onRename={() => void handleRenameModel(selectedModel.id)}
               onStartRename={() => {
                 setEditingId(selectedModel.id);
@@ -1263,6 +1868,192 @@ export function ModelsPage() {
 
               {models.length > 0 ? (
                 <Flex direction="column" gap="3">
+                  <Card size="3">
+                    <Flex align="center" justify="between" gap="2" mb="2" wrap="wrap">
+                      <Box>
+                        <Heading size="4">Default influencers</Heading>
+                        <Text as="div" color="gray" size="2">
+                          Invite landing demos. When a new influencer has no card yet, the page
+                          scratches one of these.
+                        </Text>
+                      </Box>
+                      <Dialog.Root
+                        open={addDefaultOpen}
+                        onOpenChange={(open) => {
+                          setAddDefaultOpen(open);
+                          if (!open) {
+                            setAddDefaultModelId("");
+                            setAddDefaultCardId("");
+                          } else if (addableDefaultModels[0]) {
+                            const first = addableDefaultModels[0];
+                            setAddDefaultModelId(first.id);
+                            const firstCards = publishedCardsByModel.get(first.id) ?? [];
+                            setAddDefaultCardId(firstCards[0]?.id ?? "");
+                          }
+                        }}
+                      >
+                        <Dialog.Trigger>
+                          <Button
+                            size="2"
+                            variant="soft"
+                            disabled={addableDefaultModels.length === 0}
+                          >
+                            <Plus {...iconProps} />
+                            Add default
+                          </Button>
+                        </Dialog.Trigger>
+                        <Dialog.Content style={{ maxWidth: 440 }}>
+                          <Dialog.Title>Add default influencer</Dialog.Title>
+                          <Dialog.Description size="2" mb="3">
+                            Pick a model and which of their published motion cards the invite
+                            demo plays.
+                          </Dialog.Description>
+                          <Flex direction="column" gap="3">
+                            <label>
+                              <Text as="div" mb="1" size="1" weight="medium" color="gray">
+                                Model
+                              </Text>
+                              <Select.Root
+                                size="2"
+                                value={addDefaultModelId}
+                                onValueChange={(value) => {
+                                  setAddDefaultModelId(value);
+                                  const nextCards = publishedCardsByModel.get(value) ?? [];
+                                  setAddDefaultCardId(nextCards[0]?.id ?? "");
+                                }}
+                              >
+                                <Select.Trigger placeholder="Pick a model" />
+                                <Select.Content>
+                                  {addableDefaultModels.map((model) => (
+                                    <Select.Item key={model.id} value={model.id}>
+                                      {modelDisplayTitle(model)} ({model.id})
+                                    </Select.Item>
+                                  ))}
+                                </Select.Content>
+                              </Select.Root>
+                            </label>
+                            <label>
+                              <Text as="div" mb="1" size="1" weight="medium" color="gray">
+                                Motion card
+                              </Text>
+                              <Select.Root
+                                size="2"
+                                value={addDefaultCardId}
+                                onValueChange={setAddDefaultCardId}
+                                disabled={!addDefaultModelId}
+                              >
+                                <Select.Trigger placeholder="Pick a card" />
+                                <Select.Content>
+                                  {(publishedCardsByModel.get(addDefaultModelId) ?? []).map(
+                                    (card) => (
+                                      <Select.Item key={card.id} value={card.id}>
+                                        {card.label} ({card.id})
+                                      </Select.Item>
+                                    ),
+                                  )}
+                                </Select.Content>
+                              </Select.Root>
+                            </label>
+                            <Flex gap="2" justify="end">
+                              <Dialog.Close>
+                                <Button color="gray" disabled={busy} variant="soft">
+                                  Cancel
+                                </Button>
+                              </Dialog.Close>
+                              <Button
+                                disabled={busy || !addDefaultModelId || !addDefaultCardId}
+                                onClick={() => {
+                                  void handleSetDefaultModal(
+                                    addDefaultModelId,
+                                    addDefaultCardId,
+                                  ).then((ok) => {
+                                    if (!ok) return;
+                                    setAddDefaultOpen(false);
+                                    setAddDefaultModelId("");
+                                    setAddDefaultCardId("");
+                                  });
+                                }}
+                              >
+                                Add
+                              </Button>
+                            </Flex>
+                          </Flex>
+                        </Dialog.Content>
+                      </Dialog.Root>
+                    </Flex>
+                    {defaultInfluencers.length === 0 ? (
+                      <Text color="gray" size="2">
+                        None yet. Use Add default, or open a model and turn on Invite demo
+                        default.
+                      </Text>
+                    ) : (
+                      <Flex direction="column" gap="2">
+                        {defaultInfluencers.map((model) => {
+                          const count = (publishedCardsByModel.get(model.id) ?? []).length;
+                          const queueSpot = queueSpots.get(model.id);
+                          return (
+                            <Flex
+                              key={model.id}
+                              align="center"
+                              gap="3"
+                              justify="between"
+                              wrap="wrap"
+                              className="models-list-card"
+                              style={{ textDecoration: "none" }}
+                            >
+                              <a
+                                href={modelDetailHref(model.id)}
+                                style={{
+                                  display: "flex",
+                                  alignItems: "center",
+                                  gap: 12,
+                                  minWidth: 0,
+                                  flex: 1,
+                                  textDecoration: "none",
+                                  color: "inherit",
+                                }}
+                              >
+                                <ModelAvatar model={model} size={44} />
+                                <Box style={{ minWidth: 0 }}>
+                                  <Text as="div" size="3" weight="bold" truncate>
+                                    <Flex align="center" gap="2" asChild>
+                                      <span>
+                                        <ModelFlagMark model={model} size={16} />
+                                        {modelDisplayTitle(model)}
+                                        <InfluencerStatusBadge status={model.status} />
+                                      </span>
+                                    </Flex>
+                                  </Text>
+                                  <Text as="div" color="gray" size="2">
+                                    Demo card: {model.defaultModalCardId || "—"} · {count}{" "}
+                                    motion card{count === 1 ? "" : "s"}
+                                  </Text>
+                                </Box>
+                              </a>
+                              <Flex gap="2" align="center">
+                                {queueSpot ? <ModelQueueLink spot={queueSpot} /> : null}
+                                <Badge color="pink" size="1" variant="solid">
+                                  default
+                                </Badge>
+                                <Button
+                                  color="red"
+                                  size="1"
+                                  variant="soft"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    void handleSetDefaultModal(model.id, null);
+                                  }}
+                                >
+                                  Remove
+                                </Button>
+                              </Flex>
+                            </Flex>
+                          );
+                        })}
+                      </Flex>
+                    )}
+                  </Card>
+
                   <Heading size="4">Models</Heading>
                   <TextField.Root
                     placeholder="Search name, city, country, or tag"
@@ -1302,18 +2093,22 @@ export function ModelsPage() {
                     const count = (cardsByModel.get(model.id) ?? []).length;
                     const location = modelLocationLine(model);
                     const tags = modelTags(model);
-                    return (
-                      <a key={model.id} className="models-list-card" href={modelDetailHref(model.id)}>
+                    const queueSpot = queueSpots.get(model.id);
+                    const cardBody = (
+                      <>
                         <ModelAvatar model={model} size={44} />
-                        <Box style={{ minWidth: 0 }}>
-                          <Text as="div" size="3" weight="bold" truncate>
-                            <Flex align="center" gap="2" asChild>
-                              <span>
-                                <ModelFlagMark model={model} size={16} />
-                                {modelDisplayTitle(model)}
-                              </span>
-                            </Flex>
-                          </Text>
+                        <Box style={{ minWidth: 0, flex: 1 }}>
+                          <Flex align="center" gap="2">
+                            <Text as="div" size="3" weight="bold" truncate>
+                              <Flex align="center" gap="2" asChild>
+                                <span>
+                                  <ModelFlagMark model={model} size={16} />
+                                  {modelDisplayTitle(model)}
+                                </span>
+                              </Flex>
+                            </Text>
+                            <InfluencerStatusBadge status={model.status} />
+                          </Flex>
                           <Text as="div" color="gray" size="2">
                             {location || `${count} motion card${count === 1 ? "" : "s"}`}
                           </Text>
@@ -1360,7 +2155,22 @@ export function ModelsPage() {
                             </Flex>
                           ) : null}
                         </Box>
-                      </a>
+                      </>
+                    );
+                    if (!queueSpot) {
+                      return (
+                        <a key={model.id} className="models-list-card" href={modelDetailHref(model.id)}>
+                          {cardBody}
+                        </a>
+                      );
+                    }
+                    return (
+                      <div key={model.id} className="models-list-card">
+                        <a className="models-list-card-main" href={modelDetailHref(model.id)}>
+                          {cardBody}
+                        </a>
+                        <ModelQueueLink spot={queueSpot} />
+                      </div>
                     );
                   })
                   ) : (
@@ -1419,7 +2229,7 @@ export function ModelsPage() {
                                 </Select.Content>
                               </Select.Root>
                               <Button asChild size="1" variant="soft">
-                                <a href={editCardHref(card.id)} title={`Edit ${card.label} in Video Flow`}>
+                                <a href={editCardHref(card.id, card.model_id ?? "")} title={`Edit ${card.label} in Video Flow`}>
                                   <Pencil {...iconProps} />
                                   Edit
                                 </a>
@@ -1500,14 +2310,85 @@ export function ModelsPage() {
         }}
       />
       <input
-        ref={introInputRef}
-        accept="video/mp4,video/webm,.mp4,.webm"
+        ref={themePosterInputRef}
+        accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
         hidden
         type="file"
         onChange={(event) => {
           const file = event.currentTarget.files?.[0];
           event.currentTarget.value = "";
-          if (file && introTargetId) void handleIntroUpload(introTargetId, file);
+          if (file && themePosterTargetId) {
+            void handleThemePosterUpload(themePosterTargetId, file);
+          }
+        }}
+      />
+      <input
+        ref={themeMovieStickerInputRef}
+        accept="video/mp4,.mp4"
+        hidden
+        type="file"
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = "";
+          if (file && themeMovieStickerTargetId) {
+            void handleThemeMovieStickerUpload(themeMovieStickerTargetId, file);
+          }
+        }}
+      />
+      <input
+        ref={movieStickerInputRef}
+        accept="video/mp4,.mp4"
+        hidden
+        type="file"
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = "";
+          if (file && movieStickerTarget) {
+            void handleMovieStickerUpload(
+              movieStickerTarget.modelId,
+              movieStickerTarget.themeId,
+              file,
+            );
+          }
+        }}
+      />
+      <input
+        ref={photoStickerInputRef}
+        accept="image/webp,image/png,image/jpeg,.webp,.png,.jpg,.jpeg"
+        hidden
+        type="file"
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = "";
+          if (file && photoStickerTargetId) {
+            void handlePhotoStickerUpload(photoStickerTargetId, file);
+          }
+        }}
+      />
+      <input
+        ref={trailerPosterInputRef}
+        accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+        hidden
+        type="file"
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = "";
+          if (file && trailerPosterTargetId) {
+            void handleTrailerPosterUpload(trailerPosterTargetId, file);
+          }
+        }}
+      />
+      <input
+        ref={motionPosterInputRef}
+        accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+        hidden
+        type="file"
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = "";
+          if (file && motionPosterTargetId) {
+            void handleMotionPosterUpload(motionPosterTargetId, file);
+          }
         }}
       />
       <input
@@ -1532,6 +2413,42 @@ export function ModelsPage() {
           if (file && videoTarget) {
             void handleVideoUpload(videoTarget.modelId, videoTarget.kind, file);
           }
+        }}
+      />
+      <input
+        ref={modelPosterInputRef}
+        accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+        hidden
+        type="file"
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = "";
+          if (file && posterTarget) {
+            void handleModelPosterUpload(posterTarget.modelId, posterTarget.kind, file);
+          }
+        }}
+      />
+      <input
+        ref={coverInputRef}
+        accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+        hidden
+        type="file"
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = "";
+          if (file && coverTargetId) void handleCoverUpload(coverTargetId, file);
+        }}
+      />
+      <input
+        ref={mainPictureInputRef}
+        accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+        aria-label="Upload main picture"
+        hidden
+        type="file"
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = "";
+          if (file && mainPictureTargetId) void handleMainPictureUpload(mainPictureTargetId, file);
         }}
       />
     </main>
@@ -1681,65 +2598,410 @@ function ModelAvatar({ model, size }: { model: ModelInfo; size: number }) {
   );
 }
 
-function ModelVideoSlot({
+const MODEL_MEDIA_THUMB = {
+  width: 72,
+  height: 128,
+  borderRadius: 8,
+  marginBottom: 8,
+} as const;
+
+/** Facebook desktop cover recommendation (820×312); mobile safe center is 640×360. */
+const MODEL_COVER_THUMB = {
+  width: "100%",
+  maxWidth: 410,
+  aspectRatio: "820 / 312",
+  borderRadius: 8,
+  marginBottom: 8,
+} as const;
+
+const MODEL_MAIN_PICTURE_THUMB = {
+  width: "100%",
+  maxWidth: 220,
+  aspectRatio: "3 / 4",
+  borderRadius: 8,
+  marginBottom: 8,
+} as const;
+
+const MODEL_MEDIA_CARD_STYLE = {
+  border: "1px solid var(--gray-a6)",
+  borderRadius: 12,
+  padding: 12,
+  background: "var(--gray-a2)",
+  height: "100%",
+  display: "flex",
+  flexDirection: "column",
+} as const;
+
+function mediaPathBasename(path: string) {
+  const trimmed = path.trim();
+  if (!trimmed) return "";
+  return trimmed.split("/").pop()?.split("?")[0] ?? trimmed;
+}
+
+function ModelMainPictureSlot({
   busy,
-  label,
   pathHint,
   url,
   onUpload,
-  packName,
-  onPackNameChange,
 }: {
   busy: boolean;
-  label: string;
   pathHint: string;
   url?: string | null;
   onUpload: () => void;
-  packName?: string;
-  onPackNameChange?: (value: string) => void;
 }) {
   const src = url?.trim() || "";
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const thumbShellStyle = {
+    position: "relative" as const,
+    ...MODEL_MAIN_PICTURE_THUMB,
+    overflow: "hidden" as const,
+    background: "var(--gray-a3)",
+  };
+
   return (
-    <Box
-      style={{
-        border: "1px solid var(--gray-a6)",
-        borderRadius: 12,
-        padding: 12,
-        background: "var(--gray-a2)",
-      }}
-    >
-      <Text as="div" mb="2" size="1" weight="medium">
-        {label}
+    <Box style={MODEL_MEDIA_CARD_STYLE}>
+      <Text as="div" mb="1" size="2" weight="bold">
+        Main picture
+      </Text>
+      <Text as="div" color="gray" mb="2" size="1">
+        Clear photo of this girl. Covers, swipe, trailers, and every card are made from this
+        picture. The long side is kept up to 2048 px.
       </Text>
       {src ? (
-        <video
-          key={src}
-          autoPlay
-          loop
-          muted
-          playsInline
-          preload="auto"
-          src={src}
+        <button
+          type="button"
+          aria-label="Enlarge main picture"
+          title="Click preview to enlarge"
+          onClick={() => setPreviewOpen(true)}
           style={{
-            width: 72,
-            height: 128,
-            objectFit: "cover",
-            borderRadius: 8,
-            background: "#111",
+            ...thumbShellStyle,
             display: "block",
-            marginBottom: 8,
+            border: "none",
+            padding: 0,
+            cursor: "pointer",
           }}
-        />
+        >
+          <img
+            alt="Main picture of this girl"
+            src={src}
+            style={{
+              width: "100%",
+              height: "100%",
+              objectFit: "contain",
+              display: "block",
+            }}
+          />
+        </button>
       ) : (
         <Box
           style={{
-            width: 72,
-            height: 128,
-            borderRadius: 8,
-            background: "var(--gray-a3)",
+            ...thumbShellStyle,
             display: "grid",
             placeItems: "center",
-            marginBottom: 8,
+            color: "var(--gray-a9)",
+            fontSize: 12,
+          }}
+        >
+          No main picture yet
+        </Box>
+      )}
+      <Text as="div" color="gray" mb="2" size="1">
+        <CodeInline>{pathHint}</CodeInline>
+        {src ? ` · ${mediaPathBasename(src)}` : null}
+      </Text>
+      <Flex gap="2" mt="auto" wrap="wrap">
+        <Button disabled={busy} size="1" variant="soft" onClick={onUpload}>
+          <Upload {...iconProps} />
+          {src ? "Replace main picture" : "Upload main picture"}
+        </Button>
+      </Flex>
+      {src ? (
+        <Dialog.Root open={previewOpen} onOpenChange={setPreviewOpen}>
+          <Dialog.Content style={{ maxWidth: 520 }}>
+            <Dialog.Title>Main picture</Dialog.Title>
+            <Box
+              my="3"
+              style={{
+                display: "grid",
+                placeItems: "center",
+                borderRadius: 8,
+                background: "var(--gray-a3)",
+              }}
+            >
+              <img
+                alt="Main picture of this girl"
+                src={src}
+                style={{
+                  width: "100%",
+                  maxHeight: "70vh",
+                  objectFit: "contain",
+                  display: "block",
+                }}
+              />
+            </Box>
+            <Flex justify="end">
+              <Dialog.Close>
+                <Button size="2" variant="soft">
+                  Close
+                </Button>
+              </Dialog.Close>
+            </Flex>
+          </Dialog.Content>
+        </Dialog.Root>
+      ) : null}
+    </Box>
+  );
+}
+
+function ModelCoverSlot({
+  busy,
+  pathHint,
+  url,
+  onUpload,
+}: {
+  busy: boolean;
+  pathHint: string;
+  url?: string | null;
+  onUpload: () => void;
+}) {
+  const src = url?.trim() || "";
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const thumbShellStyle = {
+    position: "relative" as const,
+    ...MODEL_COVER_THUMB,
+    overflow: "hidden" as const,
+    background: "var(--gray-a3)",
+  };
+
+  return (
+    <Box style={{ ...MODEL_MEDIA_CARD_STYLE, height: "auto" }}>
+      <Text as="div" mb="1" size="1" weight="medium">
+        Cover image
+      </Text>
+      <Text as="div" color="gray" mb="2" size="1">
+        Recommended 820 × 312 (Facebook desktop). Smartphone-safe center crop is 640 × 360.
+      </Text>
+      {src ? (
+        <button
+          type="button"
+          aria-label="Enlarge cover image preview"
+          title="Click preview to enlarge"
+          onClick={() => setPreviewOpen(true)}
+          style={{
+            ...thumbShellStyle,
+            display: "block",
+            border: "none",
+            padding: 0,
+            cursor: "pointer",
+          }}
+        >
+          <img
+            alt="Model cover"
+            src={src}
+            style={{
+              width: "100%",
+              height: "100%",
+              objectFit: "cover",
+              display: "block",
+            }}
+          />
+        </button>
+      ) : (
+        <Box
+          style={{
+            ...thumbShellStyle,
+            display: "grid",
+            placeItems: "center",
+            color: "var(--gray-a9)",
+            fontSize: 12,
+          }}
+        >
+          No cover yet
+        </Box>
+      )}
+      <Text as="div" color="gray" mb="2" size="1">
+        <CodeInline>{pathHint}</CodeInline>
+        {src ? ` · ${mediaPathBasename(src)}` : null}
+      </Text>
+      <Flex gap="2" wrap="wrap">
+        <Button disabled={busy} size="1" variant="soft" onClick={onUpload}>
+          <Upload {...iconProps} />
+          {src ? "Replace cover" : "Upload cover"}
+        </Button>
+      </Flex>
+      {src ? (
+        <Dialog.Root open={previewOpen} onOpenChange={setPreviewOpen}>
+          <Dialog.Content style={{ maxWidth: 860 }}>
+            <Dialog.Title>Cover image</Dialog.Title>
+            <Box
+              my="3"
+              style={{
+                aspectRatio: "820 / 312",
+                overflow: "hidden",
+                borderRadius: 8,
+                background: "var(--gray-a3)",
+              }}
+            >
+              <img
+                alt="Model cover"
+                src={src}
+                style={{
+                  width: "100%",
+                  height: "100%",
+                  objectFit: "cover",
+                  display: "block",
+                }}
+              />
+            </Box>
+            <Flex justify="end">
+              <Dialog.Close>
+                <Button size="2" variant="soft">
+                  Close
+                </Button>
+              </Dialog.Close>
+            </Flex>
+          </Dialog.Content>
+        </Dialog.Root>
+      ) : null}
+    </Box>
+  );
+}
+
+function SwipeMotionVideoSlot({
+  busy,
+  url,
+  savedPosterUrl,
+  uploadPosterUrl,
+  pathHint,
+  posterPathHint,
+  onUpload,
+  onPosterUpload,
+  onGeneratePoster,
+}: {
+  busy: boolean;
+  url?: string | null;
+  savedPosterUrl?: string | null;
+  uploadPosterUrl?: string;
+  pathHint: string;
+  posterPathHint: string;
+  onUpload: () => void;
+  onPosterUpload: () => void;
+  onGeneratePoster?: () => void;
+}) {
+  const label = "Swipe motion video";
+  const src = url?.trim() || "";
+  const savedPoster = savedPosterUrl?.trim() || "";
+  const uploadPoster = uploadPosterUrl?.trim() || "";
+  const [srcPoster, setSrcPoster] = useState("");
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [dialogPlaying, setDialogPlaying] = useState(false);
+  const dialogVideoRef = useRef<HTMLVideoElement>(null);
+
+  function handlePreviewOpenChange(open: boolean) {
+    setPreviewOpen(open);
+    if (!open) setDialogPlaying(false);
+  }
+
+  useEffect(() => {
+    setSrcPoster("");
+    if (!src || savedPoster || uploadPoster) return;
+
+    let cancelled = false;
+    void captureVideoSrcFirstFrame(src)
+      .then((frame) => {
+        if (!cancelled) setSrcPoster(frame);
+      })
+      .catch(() => {
+        // Keep the idle placeholder when capture fails.
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [src, savedPoster, uploadPoster]);
+
+  useEffect(() => {
+    if (!previewOpen || !dialogPlaying || !src) return;
+    const video = dialogVideoRef.current;
+    if (!video) return;
+    try {
+      video.currentTime = 0;
+    } catch {
+      // ignore
+    }
+    void video.play().catch(() => undefined);
+  }, [previewOpen, dialogPlaying, src]);
+
+  const previewFrame = savedPoster || uploadPoster || srcPoster;
+  const thumbShellStyle = {
+    position: "relative" as const,
+    ...MODEL_MEDIA_THUMB,
+    overflow: "hidden" as const,
+    background: "var(--gray-a3)",
+  };
+
+  return (
+    <Box style={MODEL_MEDIA_CARD_STYLE}>
+      <Text as="div" mb="2" size="1" weight="medium">
+        {label}
+      </Text>
+      {previewFrame ? (
+        <button
+          type="button"
+          aria-label="Enlarge swipe photo"
+          title="Click photo to enlarge · play video inside preview"
+          onClick={() => handlePreviewOpenChange(true)}
+          style={{
+            ...thumbShellStyle,
+            display: "block",
+            border: "none",
+            padding: 0,
+            cursor: "pointer",
+          }}
+        >
+          <img
+            alt="Swipe motion photo"
+            src={previewFrame}
+            style={{
+              width: "100%",
+              height: "100%",
+              objectFit: "cover",
+              display: "block",
+            }}
+          />
+          <Box
+            aria-hidden="true"
+            style={{
+              position: "absolute",
+              right: 6,
+              bottom: 6,
+              width: 22,
+              height: 22,
+              borderRadius: 999,
+              background: "oklch(1 0 0 / 0.92)",
+              display: "grid",
+              placeItems: "center",
+              boxShadow: "0 2px 8px oklch(0 0 0 / 0.22)",
+            }}
+          >
+            <Search {...iconProps} style={{ width: 12, height: 12 }} />
+          </Box>
+        </button>
+      ) : src ? (
+        <Box style={thumbShellStyle}>
+          <Flex align="center" justify="center" height="100%">
+            <LoaderCircle
+              {...iconProps}
+              style={{ animation: "spin 1s linear infinite", opacity: 0.45 }}
+            />
+          </Flex>
+        </Box>
+      ) : (
+        <Box
+          style={{
+            ...thumbShellStyle,
+            display: "grid",
+            placeItems: "center",
           }}
         >
           <Text color="gray" size="1">
@@ -1750,23 +3012,217 @@ function ModelVideoSlot({
       <Text as="div" color="gray" mb="2" size="1" style={{ wordBreak: "break-all" }}>
         {src || `Saves to public/${pathHint}`}
       </Text>
-      {onPackNameChange ? (
-        <label style={{ display: "block", marginBottom: 8 }}>
-          <Text as="div" mb="1" size="1" weight="medium">
-            Card pack name
-          </Text>
-          <TextField.Root
-            disabled={busy}
-            value={packName ?? ""}
-            onChange={(event) => onPackNameChange(event.currentTarget.value)}
-          />
-        </label>
+      <Box mb="2" style={{ minHeight: 52 }}>
+        <Text as="div" mb="1" size="1" weight="medium">
+          Swipe photo
+        </Text>
+        <Text as="div" color="gray" size="1" style={{ wordBreak: "break-all", lineHeight: 1.35 }}>
+          {savedPoster
+            ? mediaPathBasename(savedPoster)
+            : `Saves to public/${posterPathHint}`}
+        </Text>
+      </Box>
+      <Flex direction="column" gap="2" style={{ marginTop: "auto" }}>
+        <Button disabled={busy} size="1" variant="soft" onClick={onPosterUpload}>
+          <Images {...iconProps} />
+          {savedPoster ? "Replace photo" : "Upload photo"}
+        </Button>
+        {onGeneratePoster && src && !savedPoster ? (
+          <Button disabled={busy} size="1" variant="soft" onClick={onGeneratePoster}>
+            Generate poster
+          </Button>
+        ) : null}
+        <Button disabled={busy} size="1" variant="soft" onClick={onUpload}>
+          <Upload {...iconProps} />
+          {src ? "Replace video" : "Upload video"}
+        </Button>
+      </Flex>
+
+      {previewFrame ? (
+        <Dialog.Root open={previewOpen} onOpenChange={handlePreviewOpenChange}>
+          <Dialog.Content style={{ maxWidth: 420, padding: 0, overflow: "hidden" }}>
+            <Box p="4" pb="3">
+              <Dialog.Title mb="1">{label}</Dialog.Title>
+              <Dialog.Description size="1" color="gray">
+                {dialogPlaying && src ? src : savedPoster || "Swipe photo preview"}
+              </Dialog.Description>
+            </Box>
+            {dialogPlaying && src ? (
+              <video
+                ref={dialogVideoRef}
+                key={src}
+                controls
+                autoPlay
+                loop
+                muted
+                playsInline
+                preload="auto"
+                src={src}
+                style={{
+                  width: "100%",
+                  display: "block",
+                  aspectRatio: "9 / 16",
+                  objectFit: "cover",
+                  background: "#111",
+                }}
+              />
+            ) : (
+              <img
+                alt="Swipe motion enlarged photo"
+                src={previewFrame}
+                style={{
+                  width: "100%",
+                  display: "block",
+                  aspectRatio: "9 / 16",
+                  objectFit: "cover",
+                  background: "#111",
+                }}
+              />
+            )}
+            <Flex justify="between" align="center" gap="2" p="3" pt="2" wrap="wrap">
+              <Flex gap="2" wrap="wrap">
+                {dialogPlaying ? (
+                  <Button
+                    size="2"
+                    variant="soft"
+                    onClick={() => {
+                      const video = dialogVideoRef.current;
+                      try {
+                        video?.pause();
+                        if (video) video.currentTime = 0;
+                      } catch {
+                        // ignore
+                      }
+                      setDialogPlaying(false);
+                    }}
+                  >
+                    Show photo
+                  </Button>
+                ) : (
+                  <Button
+                    size="2"
+                    variant="solid"
+                    disabled={!src}
+                    onClick={() => setDialogPlaying(true)}
+                  >
+                    <Play {...iconProps} />
+                    Play video
+                  </Button>
+                )}
+              </Flex>
+              <Dialog.Close>
+                <Button size="2" variant="soft">
+                  Close
+                </Button>
+              </Dialog.Close>
+            </Flex>
+          </Dialog.Content>
+        </Dialog.Root>
       ) : null}
-      <Button disabled={busy} size="1" variant="soft" onClick={onUpload}>
-        <Upload {...iconProps} />
-        {src ? "Replace" : "Upload"}
-      </Button>
     </Box>
+  );
+}
+
+function InfluencerStatusBadge({ status }: { status?: string | null }) {
+  const value = influencerStatusOf({ status });
+  const color = value === "published" ? "green" : value === "deprecated" ? "amber" : "gray";
+  const label = INFLUENCER_STATUS_OPTIONS.find((option) => option.value === value)?.label ?? "Published";
+  return (
+    <Badge color={color} size="1" variant="soft">
+      {label}
+    </Badge>
+  );
+}
+
+function CardStatusBadge({
+  status,
+  busy,
+  onToggle,
+}: {
+  status?: string | null;
+  busy?: boolean;
+  /** One-click flip. Saves immediately — no draft/confirm step. */
+  onToggle?: (status: CardStatus) => void;
+}) {
+  const value = cardStatusOf({ status });
+  const color = value === "published" ? "green" : "gray";
+  const label = CARD_STATUS_OPTIONS.find((option) => option.value === value)?.label ?? "Published";
+  if (!onToggle) {
+    return (
+      <Badge color={color} size="1" variant="soft">
+        {label}
+      </Badge>
+    );
+  }
+  const next = value === "published" ? "unpublished" : "published";
+  return (
+    <button
+      type="button"
+      className="models-card-status-badge-btn"
+      disabled={busy}
+      title={value === "published" ? "Unpublish this card" : "Publish this card"}
+      onClick={() => onToggle(next)}
+    >
+      <Badge color={color} size="1" variant="soft">
+        {label}
+      </Badge>
+    </button>
+  );
+}
+
+function InfluencerStatusControl({
+  model,
+  busy,
+  onSave,
+}: {
+  model: ModelInfo;
+  busy: boolean;
+  onSave: (status: InfluencerStatus) => void;
+}) {
+  const current = influencerStatusOf(model);
+  const [draft, setDraft] = useState<InfluencerStatus>(current);
+  useEffect(() => {
+    setDraft(current);
+  }, [model.id, current]);
+  const selected =
+    INFLUENCER_STATUS_OPTIONS.find((option) => option.value === draft) ??
+    INFLUENCER_STATUS_OPTIONS[0];
+  const hintId = `influencer-status-hint-${model.id}`;
+  return (
+    <fieldset className="influencer-status" aria-describedby={hintId}>
+      <legend>Status</legend>
+      <p className="influencer-status-hint" id={hintId}>
+        {selected.hint}
+      </p>
+      <div className="influencer-status-options">
+        {INFLUENCER_STATUS_OPTIONS.map((option) => {
+          const id = `influencer-status-${model.id}-${option.value}`;
+          return (
+            <label key={option.value} htmlFor={id}>
+              <input
+                type="radio"
+                id={id}
+                name={`influencer-status-${model.id}`}
+                value={option.value}
+                checked={draft === option.value}
+                disabled={busy}
+                aria-describedby={hintId}
+                onChange={() => setDraft(option.value)}
+              />
+              {option.label}
+            </label>
+          );
+        })}
+      </div>
+      <Button
+        type="button"
+        size="1"
+        disabled={busy || draft === current}
+        onClick={() => onSave(draft)}
+      >
+        Save status
+      </Button>
+    </fieldset>
   );
 }
 
@@ -1785,18 +3241,33 @@ function ModelDetail({
   editingName,
   importableCards,
   model,
+  queueSpot = null,
   modelCards,
   models,
+  photoCatalog,
   newCardId,
   newCardLabel,
   preferredThemeOrder,
   suggestedTags,
   themeCatalog,
+  themePosterPreview,
+  movieStickerPreview,
+  themeMovieStickerPreview,
+  photoStickerPreview,
+  videoPosters,
   onAssignCard,
   onAvatarClick,
   onThemeAvatarClick,
   onTrailerClick,
-  onIntroClick,
+  onTrailerPosterClick,
+  onGenerateTrailerPoster,
+  onMotionPosterClick,
+  onGenerateMotionPoster,
+  onThemePosterClick,
+  onMovieStickerClick,
+  onThemeMovieStickerClick,
+  onMovieStickerDelete,
+  onPhotoStickerClick,
   onCancelCreateCard,
   onCancelRename,
   onCardIdChange,
@@ -1819,12 +3290,21 @@ function ModelDetail({
   onFlagDelete,
   onMoveCard,
   onOpenCreateCard,
-  onPublishGame,
   onRename,
   onStartRename,
   onVideoClick,
-  onSavePackNames,
+  onPosterClick,
+  onGeneratePoster,
+  onSwipePosterClick,
+  onCoverClick,
+  onMainPictureClick,
+  onSaveStatus,
   onSaveTags,
+  onSetDefaultModal,
+  onSaveSocials,
+  onSaveCardPricing,
+  onSaveCardStatus,
+  onSavePhotoStatus,
 }: {
   busy: boolean;
   creatingCardFor: string;
@@ -1840,18 +3320,33 @@ function ModelDetail({
   editingName: string;
   importableCards: CardInfo[];
   model: ModelInfo;
+  queueSpot?: ModelQueueSpot | null;
   modelCards: CardInfo[];
   models: ModelInfo[];
+  photoCatalog: PublishedPhotoInfo[];
   newCardId: string;
   newCardLabel: string;
   preferredThemeOrder: string[];
   suggestedTags: string[];
   themeCatalog: ThemeInfo[];
+  themePosterPreview: Record<string, string>;
+  movieStickerPreview: Record<string, string>;
+  themeMovieStickerPreview: Record<string, string>;
+  photoStickerPreview: Record<string, string>;
+  videoPosters: Record<string, string>;
   onAssignCard: (cardId: string, modelId: string) => void;
   onAvatarClick: () => void;
   onThemeAvatarClick: (themeId: string) => void;
   onTrailerClick: (cardId: string) => void;
-  onIntroClick: (themeId: string) => void;
+  onTrailerPosterClick: (cardId: string) => void;
+  onGenerateTrailerPoster: (cardId: string, trailerUrl: string) => void;
+  onMotionPosterClick: (cardId: string) => void;
+  onGenerateMotionPoster: (cardId: string, motionUrl: string) => void;
+  onThemePosterClick: (themeId: string) => void;
+  onMovieStickerClick: (themeId: string) => void;
+  onThemeMovieStickerClick: (themeId: string) => void;
+  onMovieStickerDelete: (modelId: string, themeId: string) => void;
+  onPhotoStickerClick: (themeId: string) => void;
   onCancelCreateCard: () => void;
   onCancelRename: () => void;
   onCardIdChange: (value: string) => void;
@@ -1874,12 +3369,21 @@ function ModelDetail({
   onFlagDelete: () => void;
   onMoveCard: (cardId: string, direction: -1 | 1) => void;
   onOpenCreateCard: () => void;
-  onPublishGame: (cardId: string) => void;
   onRename: () => void;
   onStartRename: () => void;
   onVideoClick: (kind: ModelVideoKind) => void;
-  onSavePackNames: (cardPackName: string, cardPackName2: string) => void;
+  onPosterClick: (kind: ModelVideoKind) => void;
+  onGeneratePoster: (kind: ModelVideoKind, videoUrl: string) => void;
+  onSwipePosterClick: () => void;
+  onCoverClick: () => void;
+  onMainPictureClick: () => void;
+  onSaveStatus: (status: InfluencerStatus) => void;
   onSaveTags: (tags: string[]) => void;
+  onSetDefaultModal: (cardId: string | null) => void;
+  onSaveSocials: (socials: Record<ModelSocialKey, string>) => void;
+  onSaveCardPricing: (cardId: string, pricing: CardPricing) => void;
+  onSaveCardStatus: (cardId: string, status: CardStatus) => void;
+  onSavePhotoStatus: (setId: string, slotId: string, status: CardStatus) => void;
 }) {
   const candidates = importableCards.filter((card) => card.model_id !== model.id);
   const publishedCards = modelCards.filter((entry) => !entry.draft);
@@ -1892,16 +3396,30 @@ function ModelDetail({
     model.cardLightColor1,
     model.cardLightColor2,
   );
-  const [packNameDraft, setPackNameDraft] = useState(model.cardPackName ?? "");
-  const [packName2Draft, setPackName2Draft] = useState(model.cardPackName2 ?? "");
   const [tagsDraft, setTagsDraft] = useState(formatTagsInput(model.tags));
   const tagsSaveTimer = useRef<number | null>(null);
+  const savedSocials = modelSocials(model);
+  const [socialsDraft, setSocialsDraft] = useState(savedSocials);
+  const firstPublishedCardId = publishedCards[0]?.id || "";
+  const [defaultCardId, setDefaultCardId] = useState(
+    model.defaultModalCardId || firstPublishedCardId,
+  );
 
   useEffect(() => {
-    setPackNameDraft(model.cardPackName ?? "");
-    setPackName2Draft(model.cardPackName2 ?? "");
+    setDefaultCardId(model.defaultModalCardId || firstPublishedCardId);
+  }, [model.id, model.defaultModalCardId, firstPublishedCardId]);
+
+  useEffect(() => {
     setTagsDraft(formatTagsInput(model.tags));
-  }, [model.id, model.cardPackName, model.cardPackName2, model.tags]);
+  }, [model.id, model.tags]);
+
+  useEffect(() => {
+    setSocialsDraft(modelSocials(model));
+  }, [model.id, model.instagramUrl, model.tiktokUrl, model.xUrl, model.onlyfansUrl]);
+
+  const socialsDirty = MODEL_SOCIAL_FIELDS.some(
+    ({ key }) => socialsDraft[key].trim() !== savedSocials[key],
+  );
 
   useEffect(() => {
     return () => {
@@ -1909,9 +3427,6 @@ function ModelDetail({
     };
   }, [model.id]);
 
-  const packNamesDirty =
-    packNameDraft.trim() !== (model.cardPackName ?? "").trim() ||
-    packName2Draft.trim() !== (model.cardPackName2 ?? "").trim();
   const savedTagsKey = formatTagsInput(model.tags);
   const tagsDirty = formatTagsInput(parseTagInput(tagsDraft)) !== savedTagsKey;
 
@@ -2039,6 +3554,9 @@ function ModelDetail({
                     </Flex>
                   </Box>
                 </Grid>
+                <Box mt="3">
+                  <InfluencerN8nButton busy={busy} modelId={model.id} name={editingName} />
+                </Box>
                 <Box>
                   <Text as="div" mb="2" size="1" weight="bold">
                     Card overlay
@@ -2094,6 +3612,8 @@ function ModelDetail({
                   <Badge color="plum" variant="soft">
                     {model.id}
                   </Badge>
+                  <InfluencerStatusBadge status={model.status} />
+                  {queueSpot ? <ModelQueueLink spot={queueSpot} /> : null}
                   {modelTags(model).map((tag) => (
                     <Badge key={tag} color={tagColor(tag)} variant="soft">
                       {tag}
@@ -2146,7 +3666,13 @@ function ModelDetail({
           </Box>
         </Flex>
 
-        <Flex gap="2" mb="3" wrap="wrap">
+        <InfluencerStatusControl
+          busy={busy}
+          model={model}
+          onSave={onSaveStatus}
+        />
+
+        <Flex gap="2" mb={creatingCardFor === model.id ? "2" : "3"} wrap="wrap">
           {publishedCards.length > 0 ? (
             <Button asChild size="1">
               <a href={playAllHref(model.id)}>
@@ -2155,12 +3681,24 @@ function ModelDetail({
               </a>
             </Button>
           ) : null}
-          {creatingCardFor === model.id ? null : (
-            <Button disabled={busy} size="1" variant="soft" onClick={onOpenCreateCard}>
-              <Plus {...iconProps} />
-              New motion card
-            </Button>
-          )}
+          <Button
+            disabled={busy}
+            size="1"
+            variant={creatingCardFor === model.id ? "solid" : "soft"}
+            onClick={creatingCardFor === model.id ? onCancelCreateCard : onOpenCreateCard}
+          >
+            <Plus {...iconProps} />
+            New motion card
+          </Button>
+          <Button asChild size="1" variant="soft">
+            <a href={hrefWithModel("/dashboard/video-flow/run", model.id)}>Run flow</a>
+          </Button>
+          <Button asChild size="1" variant="soft">
+            <a href={hrefWithModel("/dashboard/video-flow/dress", model.id)}>Dress</a>
+          </Button>
+          <Button asChild size="1" variant="soft">
+            <a href={`/dashboard/packs?model=${encodeURIComponent(model.id)}`}>Packs</a>
+          </Button>
           <Button disabled={busy} size="1" variant="soft" onClick={onStartRename}>
             Edit profile
           </Button>
@@ -2177,6 +3715,112 @@ function ModelDetail({
             Delete
           </Button>
         </Flex>
+
+        {creatingCardFor === model.id ? (
+          <Box mb="3" style={{ maxWidth: 420 }}>
+            <CreateCardForm
+              busy={busy}
+              cardId={newCardId}
+              cardLabel={newCardLabel}
+              onCancel={onCancelCreateCard}
+              onCardIdChange={onCardIdChange}
+              onCardLabelChange={onCardLabelChange}
+              onSubmit={onCreateCard}
+            />
+          </Box>
+        ) : null}
+
+        <Box mb="3">
+          <Flex align="center" justify="between" gap="2" mb="2" wrap="wrap">
+            <Box>
+              <Text as="div" size="2" weight="bold">
+                Invite demo default
+              </Text>
+              <Text as="div" color="gray" size="1">
+                When a new influencer has no motion card yet, the landing page scratches
+                this model’s card. Shows as a pink “default” badge on the Models list.
+              </Text>
+            </Box>
+            {model.defaultModal ? (
+              <Badge color="pink" variant="solid">
+                default
+              </Badge>
+            ) : (
+              <Badge color="gray" variant="soft">
+                off
+              </Badge>
+            )}
+          </Flex>
+          {publishedCards.length === 0 ? (
+            <Text color="gray" size="2">
+              Create a motion card first, then you can mark this model as the invite demo.
+            </Text>
+          ) : (
+            <Flex align="end" gap="2" wrap="wrap">
+              <Box style={{ minWidth: 220 }}>
+                <Text as="div" mb="1" size="1" weight="medium" color="gray">
+                  Demo card
+                </Text>
+                <Select.Root
+                  size="2"
+                  value={defaultCardId}
+                  onValueChange={(value) => {
+                    setDefaultCardId(value);
+                    // Already a default: persist the new card immediately.
+                    if (
+                      model.defaultModal &&
+                      value &&
+                      value !== (model.defaultModalCardId || "")
+                    ) {
+                      onSetDefaultModal(value);
+                    }
+                  }}
+                  disabled={busy}
+                >
+                  <Select.Trigger placeholder="Pick a card" />
+                  <Select.Content>
+                    {publishedCards.map((card) => (
+                      <Select.Item key={card.id} value={card.id}>
+                        {card.label} ({card.id})
+                      </Select.Item>
+                    ))}
+                  </Select.Content>
+                </Select.Root>
+              </Box>
+              {model.defaultModal ? (
+                <>
+                  {defaultCardId &&
+                  defaultCardId !== (model.defaultModalCardId || "") ? (
+                    <Button
+                      size="2"
+                      disabled={busy}
+                      onClick={() => onSetDefaultModal(defaultCardId)}
+                    >
+                      Save demo card
+                    </Button>
+                  ) : null}
+                  <Button
+                    color="red"
+                    size="2"
+                    variant="soft"
+                    disabled={busy}
+                    onClick={() => onSetDefaultModal(null)}
+                  >
+                    Remove default
+                  </Button>
+                </>
+              ) : (
+                <Button
+                  size="2"
+                  disabled={busy || !defaultCardId}
+                  onClick={() => onSetDefaultModal(defaultCardId)}
+                >
+                  Make default
+                </Button>
+              )}
+            </Flex>
+          )}
+        </Box>
 
         <Box mb="3">
           <div className="model-tags-section">
@@ -2213,159 +3857,286 @@ function ModelDetail({
             Global media
           </Text>
           <Text as="div" color="gray" mb="2" size="1">
-            Foil pack and home swipe videos for this model — served to the product app via{" "}
-            <CodeInline>/api/models</CodeInline>. Card pack names replace “Pack Nº …” under the
-            foil packs in the product app.
+            Main picture is the source for this girl. Cover, home swipe, and ultra trailer
+            are what the product app shows, via <CodeInline>/api/models</CodeInline>. Foil
+            packs are on the Packs page.
           </Text>
-          <Grid columns={{ initial: "1", sm: "3" }} gap="3">
-            <ModelVideoSlot
+          <Grid columns={{ initial: "1", sm: "2" }} gap="3" mb="3" style={{ alignItems: "stretch" }}>
+            <ModelMainPictureSlot
               busy={busy}
-              label="Foil 3D pack video"
-              pathHint={`models/${model.id}/pack-face.*`}
-              url={model.packFaceVideoUrl}
-              packName={packNameDraft}
-              onPackNameChange={setPackNameDraft}
-              onUpload={() => onVideoClick("pack-face")}
+              pathHint={`models/${model.id}/main-picture.*`}
+              url={model.mainPictureUrl}
+              onUpload={onMainPictureClick}
             />
-            <ModelVideoSlot
+            <ModelCoverSlot
               busy={busy}
-              label="Foil 3D pack video 2"
-              pathHint={`models/${model.id}/pack-face-2.*`}
-              url={model.packFaceVideoUrl2}
-              packName={packName2Draft}
-              onPackNameChange={setPackName2Draft}
-              onUpload={() => onVideoClick("pack-face-2")}
+              pathHint={`models/${model.id}/cover.*`}
+              url={model.coverUrl}
+              onUpload={onCoverClick}
             />
-            <ModelVideoSlot
+          </Grid>
+          <Grid columns={{ initial: "1", sm: "2" }} gap="3" style={{ alignItems: "stretch" }}>
+            <SwipeMotionVideoSlot
               busy={busy}
-              label="Swipe motion video"
               pathHint={`models/${model.id}/swipe.*`}
+              posterPathHint={`models/${model.id}/swipe-poster.webp`}
               url={model.swipeVideoUrl}
+              savedPosterUrl={model.swipePosterUrl}
+              uploadPosterUrl={videoPosters[modelVideoPosterKey(model.id, "swipe")]}
+              onPosterUpload={onSwipePosterClick}
+              onGeneratePoster={
+                model.swipeVideoUrl
+                  ? () => onGeneratePoster("swipe", model.swipeVideoUrl!)
+                  : undefined
+              }
               onUpload={() => onVideoClick("swipe")}
             />
+            <ModelVideoSlot
+              busy={busy}
+              label="Ultra card video trailer"
+              pathHint={`models/${model.id}/ultra-card-trailer.*`}
+              posterPathHint={`models/${model.id}/ultra-card-trailer-poster.webp`}
+              photoLabel="Trailer poster"
+              url={model.ultraCardTrailerUrl}
+              savedPosterUrl={model.ultraCardTrailerPosterUrl}
+              uploadPosterUrl={videoPosters[modelVideoPosterKey(model.id, "ultra-card-trailer")]}
+              onUpload={() => onVideoClick("ultra-card-trailer")}
+              onPosterUpload={() => onPosterClick("ultra-card-trailer")}
+              onGeneratePoster={
+                model.ultraCardTrailerUrl
+                  ? () => onGeneratePoster("ultra-card-trailer", model.ultraCardTrailerUrl!)
+                  : undefined
+              }
+            />
+          </Grid>
+        </Box>
+
+        <Box mb="3">
+          <Text as="div" mb="2" size="2" weight="bold">
+            Social links
+          </Text>
+          <Grid columns={{ initial: "1", sm: "2", lg: "4" }} gap="2">
+            {MODEL_SOCIAL_FIELDS.map(({ key, label, placeholder }) => (
+              <label key={key}>
+                <Text as="div" mb="1" size="1" weight="medium">
+                  {label}
+                </Text>
+                <TextField.Root
+                  disabled={busy}
+                  placeholder={placeholder}
+                  value={socialsDraft[key]}
+                  onChange={(event) => {
+                    const value = event.currentTarget.value;
+                    setSocialsDraft((current) => ({ ...current, [key]: value }));
+                  }}
+                />
+              </label>
+            ))}
           </Grid>
           <Flex align="center" gap="2" mt="2" wrap="wrap">
             <Button
-              disabled={busy || !packNamesDirty}
+              disabled={busy || !socialsDirty}
               size="1"
-              onClick={() => onSavePackNames(packNameDraft, packName2Draft)}
+              onClick={() => onSaveSocials(socialsDraft)}
             >
-              Save pack names
+              Save social links
             </Button>
-            {packNamesDirty ? (
+            {socialsDirty ? (
               <Text color="gray" size="1">
-                Unsaved name changes
+                Unsaved link changes
               </Text>
             ) : null}
           </Flex>
         </Box>
 
-        {creatingCardFor === model.id ? (
-          <Box mb="3">
-            <CreateCardForm
-              busy={busy}
-              cardId={newCardId}
-              cardLabel={newCardLabel}
-              onCancel={onCancelCreateCard}
-              onCardIdChange={onCardIdChange}
-              onCardLabelChange={onCardLabelChange}
-              onSubmit={onCreateCard}
-            />
-          </Box>
-        ) : null}
-
-        {modelCards.length > 0 ? (
-          <Box className="models-card-list">
-            {groupCardsByTheme(modelCards, preferredThemeOrder).map((group) => {
-              const publishedInTheme = group.cards.filter((card) => !card.draft);
-              const themeId =
-                group.cards.find((card) => card.theme_id)?.theme_id ??
-                resolveThemeCatalogId(group.theme, themeCatalog);
-              const themeAvatarUrl =
-                themeId && model.theme_avatars ? model.theme_avatars[themeId] : undefined;
-              const themeIntroUrl =
-                themeId
-                  ? themeCatalog.find((theme) => theme.id === themeId)?.intro?.trim() || ""
+        {(() => {
+          const themeGroups = themeGroupsForModel(
+            modelCards,
+            photoCatalog,
+            model.id,
+            themeCatalog,
+            preferredThemeOrder,
+          );
+          if (themeGroups.length === 0) {
+            return (
+              <Text color="gray" size="2">
+                No motion or photo cards yet. Create a motion card above or import one below.
+              </Text>
+            );
+          }
+          return (
+            <Box className="models-card-list">
+              {themeGroups.map((group) => {
+                const publishedInTheme = group.cards.filter((card) => !card.draft);
+                const themeId =
+                  group.themeId !== undefined
+                    ? group.themeId
+                    : group.cards.find((card) => card.theme_id)?.theme_id ??
+                      resolveThemeCatalogId(group.theme, themeCatalog);
+                const themeAvatarUrl =
+                  themeId && model.theme_avatars ? model.theme_avatars[themeId] : undefined;
+                const themeRecord = themeId
+                  ? themeCatalog.find((theme) => theme.id === themeId)
+                  : undefined;
+                const savedPoster = themeRecord?.poster?.trim() || "";
+                const themePosterUrl = themeId
+                  ? themePosterPreview[themeId] || savedPoster
                   : "";
-              return (
-                <div key={themeKey(group.theme)} className="models-theme-group">
-                  <div className="models-theme-group-header">
-                    <Text className="models-theme-group-eyebrow" color="gray" size="1" weight="medium">
-                      Theme
-                    </Text>
-                    <Flex align="center" gap="3" justify="between" wrap="wrap">
-                      <Flex align="center" gap="2" wrap="wrap">
-                        <Heading as="h3" size="3">
-                          {group.theme}
-                        </Heading>
-                        <Badge color="iris" size="1" variant="soft">
-                          {group.cards.length}
-                        </Badge>
-                        {themeIntroUrl ? (
-                          <Badge color="blue" size="1" variant="soft">
-                            intro
+                const girlMovieStickerClip = themeId
+                  ? model.theme_movie_stickers?.[themeId]
+                  : undefined;
+                const girlMovieStickerPoster = themeId
+                  ? model.theme_movie_sticker_posters?.[themeId]
+                  : undefined;
+                const inheritedMovieStickerClip = themeRecord?.movie_sticker;
+                const inheritedMovieStickerPoster = themeRecord?.movie_sticker_poster;
+                const inheritedMovieSticker =
+                  inheritedMovieStickerClip || inheritedMovieStickerPoster;
+                const movieStickerSavedPoster = girlMovieStickerPoster
+                  ? girlMovieStickerPoster
+                  : girlMovieStickerClip
+                    ? undefined
+                    : inheritedMovieStickerPoster;
+                const movieStickerSrc = themeId
+                  ? stickerPreviewSrc(
+                      movieStickerPreview[movieStickerPreviewKey(model.id, themeId)],
+                      movieStickerSavedPoster,
+                    )
+                  : "";
+                const movieStickerMissingPoster =
+                  Boolean(girlMovieStickerClip) && !girlMovieStickerPoster && !movieStickerSrc;
+                const themeMovieStickerSrc = themeId
+                  ? stickerPreviewSrc(
+                      themeMovieStickerPreview[themeId],
+                      themeRecord?.movie_sticker_poster,
+                    )
+                  : "";
+                const photoStickerSrc = themeId
+                  ? stickerPreviewSrc(photoStickerPreview[themeId], themeRecord?.photo_sticker)
+                  : "";
+                return (
+                  <div key={themeKey(group.theme)} className="models-theme-group">
+                    <div className="models-theme-group-header">
+                      <Text className="models-theme-group-eyebrow" color="gray" size="1" weight="medium">
+                        Theme
+                      </Text>
+                      <Flex align="center" gap="3" justify="between" wrap="wrap">
+                        <Flex align="center" gap="2" wrap="wrap">
+                          <Heading as="h3" size="3">
+                            {group.theme}
+                          </Heading>
+                          <Badge color="iris" size="1" variant="soft">
+                            {group.cards.length}
                           </Badge>
-                        ) : null}
+                        </Flex>
+                        <Flex align="center" gap="2">
+                          {themeId ? (
+                            <ThemePosterCard
+                              busy={busy}
+                              src={
+                                themePosterUrl.startsWith("blob:")
+                                  ? themePosterUrl
+                                  : themePosterUrl
+                                    ? previewSource(themePosterUrl)
+                                    : ""
+                              }
+                              onUpload={() => onThemePosterClick(themeId)}
+                            />
+                          ) : null}
+                          {themeId ? (
+                            <ThemeStickerSlot
+                              busy={busy}
+                              label="girl movie sticker"
+                              hint={
+                                movieStickerMissingPoster
+                                  ? "Clip saved; poster missing"
+                                  : !girlMovieStickerClip &&
+                                      !girlMovieStickerPoster &&
+                                      inheritedMovieSticker
+                                    ? "Theme default"
+                                    : undefined
+                              }
+                              src={movieStickerSrc}
+                              onUpload={() => onMovieStickerClick(themeId)}
+                              onRemove={
+                                girlMovieStickerClip || girlMovieStickerPoster
+                                  ? () => onMovieStickerDelete(model.id, themeId)
+                                  : undefined
+                              }
+                            />
+                          ) : null}
+                          {themeId ? (
+                            <ThemeStickerSlot
+                              busy={busy}
+                              label="theme movie sticker"
+                              src={themeMovieStickerSrc}
+                              onUpload={() => onThemeMovieStickerClick(themeId)}
+                            />
+                          ) : null}
+                          {themeId ? (
+                            <button
+                              aria-label={
+                                themeAvatarUrl ? "Replace theme avatar" : "Upload theme avatar"
+                              }
+                              className="models-theme-avatar-btn"
+                              disabled={busy}
+                              title={
+                                themeAvatarUrl ? "Replace theme avatar" : "Upload theme avatar"
+                              }
+                              type="button"
+                              onClick={() => onThemeAvatarClick(themeId)}
+                            >
+                              {themeAvatarUrl ? (
+                                <img alt="" className="models-theme-avatar" src={themeAvatarUrl} />
+                              ) : (
+                                <span className="models-theme-avatar models-theme-avatar--empty">
+                                  <Upload size={14} strokeWidth={2} />
+                                </span>
+                              )}
+                            </button>
+                          ) : null}
+                        </Flex>
                       </Flex>
-                      <Flex align="center" gap="2">
-                        {themeId ? (
-                          <ThemeIntroControl
-                            busy={busy}
-                            label={`${group.theme} intro`}
-                            src={themeIntroUrl ? previewSource(themeIntroUrl) : ""}
-                            onUpload={() => onIntroClick(themeId)}
-                          />
-                        ) : null}
-                        {themeId ? (
-                          <button
-                            aria-label={themeAvatarUrl ? "Replace theme avatar" : "Upload theme avatar"}
-                            className="models-theme-avatar-btn"
-                            disabled={busy}
-                            title={themeAvatarUrl ? "Replace theme avatar" : "Upload theme avatar"}
-                            type="button"
-                            onClick={() => onThemeAvatarClick(themeId)}
-                          >
-                            {themeAvatarUrl ? (
-                              <img alt="" className="models-theme-avatar" src={themeAvatarUrl} />
-                            ) : (
-                              <span className="models-theme-avatar models-theme-avatar--empty">
-                                <Upload size={14} strokeWidth={2} />
-                              </span>
-                            )}
-                          </button>
-                        ) : null}
-                      </Flex>
-                    </Flex>
-                  </div>
-                  {group.cards.map((card, index) => {
-                    const publishedIndex = publishedInTheme.findIndex((entry) => entry.id === card.id);
-                    return (
-                      <MotionCardRow
-                        key={card.id}
+                    </div>
+                    {group.cards.length > 0 ? (
+                      <ThemeCardStrip
                         busy={busy}
-                        card={card}
-                        index={index}
+                        cards={group.cards}
                         modelId={model.id}
-                        publishedIndex={publishedIndex}
-                        publishedCount={publishedInTheme.length}
-                        onDelete={() => onDeleteCard(card)}
-                        onDetach={() => onDetachCard(card.id)}
-                        onMoveDown={() => onMoveCard(card.id, 1)}
-                        onMoveUp={() => onMoveCard(card.id, -1)}
-                        onPublishGame={() => onPublishGame(card.id)}
-                        onTrailerClick={() => onTrailerClick(card.id)}
+                        publishedInTheme={publishedInTheme}
+                        onDeleteCard={onDeleteCard}
+                        onDetachCard={onDetachCard}
+                        onMoveCard={onMoveCard}
+                        onSaveCardPricing={onSaveCardPricing}
+                        onSaveCardStatus={onSaveCardStatus}
+                        onTrailerClick={onTrailerClick}
+                        onTrailerPosterClick={onTrailerPosterClick}
+                        onGenerateTrailerPoster={onGenerateTrailerPoster}
+                        onMotionPosterClick={onMotionPosterClick}
+                        onGenerateMotionPoster={onGenerateMotionPoster}
                       />
-                    );
-                  })}
-                </div>
-              );
-            })}
-          </Box>
-        ) : (
-          <Text color="gray" size="2">
-            No motion cards yet. Create one above or import an existing card below.
-          </Text>
-        )}
+                    ) : (
+                      <Text color="gray" size="1">
+                        No motion cards in this theme.
+                      </Text>
+                    )}
+                    <ThemePhotosSection
+                      busy={busy}
+                      modelId={model.id}
+                      photos={photoCatalog}
+                      photoStickerSrc={photoStickerSrc}
+                      themeId={themeId}
+                      onPhotoStickerClick={
+                        themeId ? () => onPhotoStickerClick(themeId) : undefined
+                      }
+                      onSavePhotoStatus={onSavePhotoStatus}
+                    />
+                  </div>
+                );
+              })}
+            </Box>
+          );
+        })()}
 
         {candidates.length > 0 ? (
           <Flex align="center" gap="2" mt="3" wrap="wrap">
@@ -2399,443 +4170,279 @@ function ModelDetail({
   );
 }
 
-function PhotoScratchStatus({ card }: { card: CardInfo }) {
-  const draft = card.photo_scratch_draft ?? 0;
-  const done = card.photo_scratch_done ?? 0;
-  const mesh = card.photo_scratch_mesh_count ?? 0;
-  const symbols = card.photo_scratch_symbols_count ?? 0;
-  const empty = draft === 0 && done === 0 && mesh === 0 && symbols === 0;
+function ThemeCardStrip({
+  busy,
+  cards,
+  modelId,
+  publishedInTheme,
+  onDeleteCard,
+  onDetachCard,
+  onMoveCard,
+  onSaveCardPricing,
+  onSaveCardStatus,
+  onTrailerClick,
+  onTrailerPosterClick,
+  onGenerateTrailerPoster,
+  onMotionPosterClick,
+  onGenerateMotionPoster,
+}: {
+  busy: boolean;
+  cards: CardInfo[];
+  modelId: string;
+  publishedInTheme: CardInfo[];
+  onDeleteCard: (card: CardInfo) => void;
+  onDetachCard: (cardId: string) => void;
+  onMoveCard: (cardId: string, direction: 1 | -1) => void;
+  onSaveCardPricing: (cardId: string, pricing: CardPricing) => void;
+  onSaveCardStatus: (cardId: string, status: CardStatus) => void;
+  onTrailerClick: (cardId: string) => void;
+  onTrailerPosterClick: (cardId: string) => void;
+  onGenerateTrailerPoster: (cardId: string, trailerUrl: string) => void;
+  onMotionPosterClick: (cardId: string) => void;
+  onGenerateMotionPoster: (cardId: string, motionUrl: string) => void;
+}) {
+  const firstId = cards[0]?.id ?? "";
+  const [selectedId, setSelectedId] = useState(firstId);
+  useEffect(() => {
+    if (cards.some((card) => card.id === selectedId)) return;
+    setSelectedId(cards[0]?.id ?? "");
+  }, [cards, selectedId]);
 
-  if (empty) {
+  const selectedIndex = cards.findIndex((card) => card.id === selectedId);
+  const selected = selectedIndex >= 0 ? cards[selectedIndex] : cards[0];
+  if (!selected) return null;
+
+  const publishedIndex = publishedInTheme.findIndex((entry) => entry.id === selected.id);
+  const tabId = (cardId: string) => `theme-card-tab-${modelId}-${cardId}`;
+  const panelId = `theme-card-panel-${modelId}-${selected.id}`;
+
+  return (
+    <div className="models-theme-strip">
+      <div
+        aria-label="Motion cards"
+        className="models-theme-strip-track"
+        role="tablist"
+      >
+        {cards.map((card, index) => {
+          const selectedCard = card.id === selected.id;
+          const isDraft = Boolean(card.draft);
+          return (
+            <button
+              key={card.id}
+              aria-controls={panelId}
+              aria-selected={selectedCard}
+              className={
+                selectedCard
+                  ? "models-theme-strip-tile is-selected"
+                  : "models-theme-strip-tile"
+              }
+              id={tabId(card.id)}
+              role="tab"
+              tabIndex={selectedCard ? 0 : -1}
+              type="button"
+              onClick={() => setSelectedId(card.id)}
+              onKeyDown={(event) => {
+                if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+                event.preventDefault();
+                const delta = event.key === "ArrowRight" ? 1 : -1;
+                const next = cards[(index + delta + cards.length) % cards.length];
+                if (!next) return;
+                setSelectedId(next.id);
+                document.getElementById(tabId(next.id))?.focus();
+              }}
+            >
+              <span className="models-theme-strip-thumb" aria-hidden="true">
+                <StaticMotionThumb card={card} />
+                {isDraft ? (
+                  <span className="models-theme-strip-chip is-draft">draft</span>
+                ) : cardStatusOf(card) === "unpublished" ? (
+                  <span className="models-theme-strip-chip is-off">off</span>
+                ) : null}
+              </span>
+              <span className="models-theme-strip-label">
+                {index + 1}. {card.label}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      <div
+        aria-labelledby={tabId(selected.id)}
+        className="models-theme-strip-detail"
+        id={panelId}
+        role="tabpanel"
+      >
+        <SelectedCardPanel
+          busy={busy}
+          card={selected}
+          index={Math.max(0, selectedIndex)}
+          modelId={modelId}
+          publishedCount={publishedInTheme.length}
+          publishedIndex={publishedIndex}
+          onDelete={() => onDeleteCard(selected)}
+          onDetach={() => onDetachCard(selected.id)}
+          onMoveDown={() => onMoveCard(selected.id, 1)}
+          onMoveUp={() => onMoveCard(selected.id, -1)}
+          onSavePricing={(pricing) => onSaveCardPricing(selected.id, pricing)}
+          onSaveStatus={(status) => onSaveCardStatus(selected.id, status)}
+          onTrailerClick={() => onTrailerClick(selected.id)}
+          onTrailerPosterClick={() => onTrailerPosterClick(selected.id)}
+          onGenerateTrailerPoster={() => {
+            const trailer = selected.trailer?.trim();
+            if (trailer) onGenerateTrailerPoster(selected.id, previewSource(trailer));
+          }}
+          onMotionPosterClick={() => onMotionPosterClick(selected.id)}
+          onGenerateMotionPoster={() => {
+            const motion = motionCardVideoSrc(selected);
+            if (motion) onGenerateMotionPoster(selected.id, motion);
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
+/** Non-interactive poster for the theme strip (tiles are already buttons). */
+function StaticMotionThumb({ card }: { card: CardInfo }) {
+  const poster = card.motionPoster?.trim()
+    ? previewSource(card.motionPoster)
+    : "";
+  if (poster) {
     return (
-      <Text color="gray" size="1">
-        No photo-scratch yet
-      </Text>
+      <span className="models-card-thumb models-card-thumb--static">
+        <img alt="" className="models-card-thumb-media" src={poster} />
+      </span>
     );
   }
-
   return (
-    <Flex align="center" className="models-card-status" gap="1">
-      {draft > 0 ? (
-        <Badge color="yellow" size="1" variant="soft">
-          {draft} draft
-        </Badge>
-      ) : null}
-      {done > 0 ? (
-        <Badge color="green" size="1" variant="soft">
-          {done} done
-        </Badge>
-      ) : null}
-      <Badge
-        color={mesh > 0 ? "green" : "gray"}
-        size="1"
-        title="Photo-scratch meshes (per slot), not motion-card"
-        variant="soft"
-      >
-        Mesh {mesh}
-      </Badge>
-      <Badge
-        color={symbols > 0 ? "green" : "gray"}
-        size="1"
-        title="Slots with 12 photo-scratch symbols"
-        variant="soft"
-      >
-        Sym {symbols}
-      </Badge>
-    </Flex>
-  );
-}
-
-const TOUCH_LONG_PRESS_MS = 450;
-const PEEK_WIDTH_PX = 148;
-
-type PeekPoint = { x: number; y: number };
-
-function peekPosition(point: PeekPoint): { top: number; left: number; width: number } {
-  const width = PEEK_WIDTH_PX;
-  const height = width * (16 / 9);
-  const margin = 10;
-  const offset = 14;
-  // Prefer above-right of the pointer; flip so the full peek stays on-screen.
-  let left = point.x + offset;
-  let top = point.y - height - offset;
-  if (left + width > window.innerWidth - margin) left = point.x - width - offset;
-  if (top < margin) top = point.y + offset;
-  if (top + height > window.innerHeight - margin) {
-    top = Math.max(margin, window.innerHeight - height - margin);
-  }
-  left = Math.min(Math.max(margin, left), window.innerWidth - width - margin);
-  top = Math.min(Math.max(margin, top), window.innerHeight - height - margin);
-  return { top, left, width };
-}
-
-/** Instagram-style peek: hold to view at pointer, release to close. */
-function useInstagramPeek(onOpen: (point: PeekPoint) => void, onClose: () => void) {
-  const timerRef = useRef<number | null>(null);
-  const peekingRef = useRef(false);
-  const suppressClickRef = useRef(false);
-  const pointRef = useRef<PeekPoint>({ x: 0, y: 0 });
-
-  const clearTimer = () => {
-    if (timerRef.current != null) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-  };
-
-  const startPeek = () => {
-    if (peekingRef.current) return;
-    peekingRef.current = true;
-    suppressClickRef.current = true;
-    onOpen({ ...pointRef.current });
-  };
-
-  const endPeek = () => {
-    clearTimer();
-    if (!peekingRef.current) return;
-    peekingRef.current = false;
-    onClose();
-  };
-
-  useEffect(
-    () => () => {
-      clearTimer();
-    },
-    [],
-  );
-
-  return {
-    consumeSuppressClick: () => {
-      if (!suppressClickRef.current) return false;
-      suppressClickRef.current = false;
-      return true;
-    },
-    bind: {
-      onPointerDown: (event: PointerEvent<HTMLElement>) => {
-        if (event.pointerType === "mouse" && event.button !== 0) return;
-        if (event.pointerType === "pen" && event.button !== 0) return;
-        pointRef.current = { x: event.clientX, y: event.clientY };
-        const el = event.currentTarget;
-        el.setPointerCapture(event.pointerId);
-        clearTimer();
-        if (event.pointerType === "touch") {
-          peekingRef.current = false;
-          timerRef.current = window.setTimeout(startPeek, TOUCH_LONG_PRESS_MS);
-          return;
-        }
-        startPeek();
-      },
-      onPointerMove: (event: PointerEvent<HTMLElement>) => {
-        pointRef.current = { x: event.clientX, y: event.clientY };
-        // Keep peek glued to the pointer while held (helps after scroll).
-        if (peekingRef.current) onOpen({ ...pointRef.current });
-      },
-      onPointerUp: (event: PointerEvent<HTMLElement>) => {
-        if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-          event.currentTarget.releasePointerCapture(event.pointerId);
-        }
-        endPeek();
-      },
-      onPointerCancel: (event: PointerEvent<HTMLElement>) => {
-        if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-          event.currentTarget.releasePointerCapture(event.pointerId);
-        }
-        endPeek();
-      },
-      onLostPointerCapture: () => {
-        endPeek();
-      },
-      onContextMenu: (event: MouseEvent) => {
-        if (peekingRef.current || timerRef.current != null) event.preventDefault();
-      },
-      onDragStart: (event: DragEvent) => {
-        event.preventDefault();
-      },
-    },
-  };
-}
-
-function MiniMediaOverlay({
-  point,
-  label,
-  layers,
-  src,
-  type,
-}: {
-  point: PeekPoint;
-  label: string;
-  layers?: SlotPreviewLayers;
-  src?: string;
-  type: "image" | "video" | "layers";
-}) {
-  const pos = peekPosition(point);
-
-  return createPortal(
-    <div
-      aria-label={`${label} preview`}
-      className="models-media-peek"
-      role="dialog"
-      style={{ top: pos.top, left: pos.left, width: pos.width }}
-    >
-      {type === "video" && src ? (
-        <video autoPlay className="models-media-peek-media" muted playsInline src={src} />
-      ) : type === "layers" && layers ? (
-        <div className="models-media-peek-stack">
-          {layers.background ? (
-            <img alt="" className="models-media-peek-layer" src={layers.background} />
-          ) : null}
-          {layers.bikini ? (
-            <img alt="" className="models-media-peek-layer" src={layers.bikini} />
-          ) : null}
-          {layers.clothes ? (
-            <img alt="" className="models-media-peek-layer" src={layers.clothes} />
-          ) : null}
-        </div>
-      ) : src ? (
-        <img alt={label} className="models-media-peek-media" src={src} />
-      ) : null}
-    </div>,
-    document.body,
-  );
-}
-
-function SlotPictureStack({
-  layers,
-  className,
-}: {
-  layers: SlotPreviewLayers;
-  className?: string;
-}) {
-  const fallback = layers.clothes || layers.bikini || layers.background;
-  const stacked = Boolean(layers.background && (layers.clothes || layers.bikini));
-
-  if (!fallback) return null;
-
-  if (!stacked) {
-    return <img alt="" className={className} src={fallback} draggable={false} />;
-  }
-
-  return (
-    <span className={`models-slot-stack${className ? ` ${className}` : ""}`}>
-      {layers.background ? <img alt="" src={layers.background} draggable={false} /> : null}
-      {layers.bikini ? <img alt="" src={layers.bikini} draggable={false} /> : null}
-      {layers.clothes ? <img alt="" src={layers.clothes} draggable={false} /> : null}
-    </span>
-  );
-}
-
-function ActionSlot({ children }: { children?: ReactNode }) {
-  return <span className="models-card-action-slot">{children}</span>;
-}
-
-function MotionCardThumb({ card }: { card: CardInfo }) {
-  return <CardVideoThumb label={card.label} src={motionCardVideoSrc(card)} />;
-}
-
-function TrailerThumb({ card }: { card: CardInfo }) {
-  const raw = card.trailer?.trim() || "";
-  return (
-    <CardVideoThumb
-      label={`${card.label} trailer`}
-      src={raw ? previewSource(raw) : ""}
+    <span
+      aria-hidden
+      className="models-card-thumb models-card-thumb--empty models-card-thumb--static"
     />
   );
 }
 
-function ThemeIntroControl({
+function movieStickerPreviewKey(modelId: string, themeId: string): string {
+  return `${modelId}:${themeId}`;
+}
+
+function stickerPreviewSrc(preview: string | undefined, saved: string | null | undefined): string {
+  const raw = preview || saved?.trim() || "";
+  if (!raw) return "";
+  if (raw.startsWith("blob:") || raw.startsWith("data:")) return raw;
+  return previewSource(raw);
+}
+
+function ThemeStickerSlot({
   busy,
   label,
+  hint,
+  src,
+  onUpload,
+  onRemove,
+}: {
+  busy: boolean;
+  label: string;
+  hint?: string;
+  src: string;
+  onUpload: () => void;
+  onRemove?: () => void;
+}) {
+  const filled = Boolean(src);
+  const title = hint
+    ? `${hint}. ${filled ? `Replace ${label}` : `Upload ${label}`}`
+    : filled
+      ? `Replace ${label}`
+      : `Upload ${label}`;
+  return (
+    <span className="models-theme-sticker-wrap">
+      <button
+        type="button"
+        className={filled ? "models-theme-sticker is-filled" : "models-theme-sticker"}
+        disabled={busy}
+        aria-label={filled ? `Replace ${label}` : `Upload ${label}`}
+        title={title}
+        onClick={onUpload}
+      >
+        {filled ? (
+          <img alt="" src={src} />
+        ) : (
+          <span className="models-theme-sticker-empty">
+            <Upload size={12} strokeWidth={2} />
+          </span>
+        )}
+      </button>
+      {onRemove ? (
+        <button
+          type="button"
+          className="models-theme-sticker-remove"
+          disabled={busy}
+          aria-label={`Remove ${label}`}
+          title={`Remove ${label}`}
+          onClick={onRemove}
+        >
+          ×
+        </button>
+      ) : null}
+    </span>
+  );
+}
+
+function ThemePosterCard({
+  busy,
   src,
   onUpload,
 }: {
   busy: boolean;
-  label: string;
   src: string;
   onUpload: () => void;
 }) {
+  const [attempt, setAttempt] = useState(0);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    setAttempt(0);
+    return () => {
+      alive.current = false;
+    };
+  }, [src]);
+  const shown =
+    !src || src.startsWith("blob:") || attempt === 0
+      ? src
+      : `${src}${src.includes("?") ? "&" : "?"}retry=${attempt}`;
   return (
-    <Flex align="center" gap="1">
-      <CardVideoThumb label={label} src={src} />
-      <Button
-        disabled={busy}
-        size="1"
-        title={src ? "Replace intro video" : "Upload intro video"}
-        variant="soft"
-        onClick={onUpload}
-      >
-        <Upload size={14} strokeWidth={2} />
-        {src ? "Replace" : "Intro"}
-      </Button>
-    </Flex>
-  );
-}
-
-function CardVideoThumb({ label, src }: { label: string; src: string }) {
-  const [peek, setPeek] = useState<{ point: PeekPoint } | null>(null);
-  const peekHandlers = useInstagramPeek(
-    (point) => setPeek({ point }),
-    () => setPeek(null),
-  );
-
-  if (!src) {
-    return <div aria-hidden className="models-card-thumb models-card-thumb--empty" />;
-  }
-
-  return (
-    <>
-      <button
-        aria-label={`Hold to preview ${label}`}
-        className="models-card-thumb models-card-thumb--button"
-        type="button"
-        title="Hold to preview · release to close"
-        onClick={(event) => {
-          if (peekHandlers.consumeSuppressClick()) event.preventDefault();
-        }}
-        {...peekHandlers.bind}
-      >
-        <video
-          aria-hidden
-          className="models-card-thumb-media"
-          muted
-          playsInline
-          preload="metadata"
-          src={src}
-          onLoadedData={(event) => {
-            const video = event.currentTarget;
-            if (video.readyState >= 2 && video.currentTime < 0.05) {
-              try {
-                video.currentTime = Math.min(0.15, (video.duration || 1) * 0.08);
-              } catch {
-                /* ignore seek failures */
-              }
-            }
+    <button
+      type="button"
+      className="models-theme-poster-btn"
+      disabled={busy}
+      title={src ? "Replace theme poster" : "Upload theme poster"}
+      onClick={onUpload}
+    >
+      {shown ? (
+        <img
+          alt=""
+          className="models-theme-poster-img"
+          decoding="async"
+          src={shown}
+          onError={() => {
+            if (src.startsWith("blob:") || attempt >= 2) return;
+            window.setTimeout(() => {
+              if (!alive.current) return;
+              setAttempt((current) => (current < 2 ? current + 1 : current));
+            }, 200);
           }}
         />
-      </button>
-      {peek ? (
-        <MiniMediaOverlay label={label} point={peek.point} src={src} type="video" />
-      ) : null}
-    </>
+      ) : (
+        <span className="models-theme-poster-empty">
+          <Upload size={14} strokeWidth={2} />
+        </span>
+      )}
+    </button>
   );
 }
 
-function PhotoScratchThumbs({ card }: { card: CardInfo }) {
-  const [thumbs, setThumbs] = useState<
-    Array<{ id: string; layers: SlotPreviewLayers; done: boolean }>
-  >([]);
-  const [peek, setPeek] = useState<{
-    label: string;
-    layers: SlotPreviewLayers;
-    point: PeekPoint;
-  } | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    const hasAny =
-      (card.photo_scratch_draft ?? 0) > 0 ||
-      (card.photo_scratch_done ?? 0) > 0 ||
-      (card.photo_scratch_mesh_count ?? 0) > 0;
-    if (!hasAny) {
-      setThumbs([]);
-      return;
-    }
-    fetchPhotoScratchSlots(card.id, card.theme ?? "")
-      .then((slots) => {
-        if (cancelled) return;
-        const next = slots
-          .map((slot) => {
-            const layers = slotPreviewLayers(slot);
-            if (!slotHasPreview(layers) && !slotThumbSrc(slot)) return null;
-            if (!slotHasPreview(layers)) {
-              const src = previewSource(slotThumbSrc(slot));
-              layers.clothes = src;
-            }
-            return { id: slot.id, layers, done: slotIsDone(slot) };
-          })
-          .filter(
-            (entry): entry is { id: string; layers: SlotPreviewLayers; done: boolean } =>
-              entry != null,
-          );
-        setThumbs(next);
-      })
-      .catch(() => {
-        if (!cancelled) setThumbs([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    card.id,
-    card.theme,
-    card.photo_scratch_draft,
-    card.photo_scratch_done,
-    card.photo_scratch_mesh_count,
-  ]);
-
-  if (thumbs.length === 0) return null;
-
-  return (
-    <>
-      <div className="models-card-ps-thumbs">
-        {thumbs.map((thumb) => (
-          <PhotoScratchThumbLink
-            key={thumb.id}
-            done={thumb.done}
-            href={pictureFlowHref(card.id, thumb.id)}
-            label={thumb.id}
-            layers={thumb.layers}
-            onClosePeek={() => setPeek(null)}
-            onOpenPeek={(point) =>
-              setPeek({ label: thumb.id, layers: thumb.layers, point })
-            }
-          />
-        ))}
-      </div>
-      {peek ? (
-        <MiniMediaOverlay
-          label={peek.label}
-          layers={peek.layers}
-          point={peek.point}
-          type="layers"
-        />
-      ) : null}
-    </>
-  );
-}
-
-function PhotoScratchThumbLink({
-  done,
-  href,
-  label,
-  layers,
-  onOpenPeek,
-  onClosePeek,
-}: {
-  done: boolean;
-  href: string;
-  label: string;
-  layers: SlotPreviewLayers;
-  onOpenPeek: (point: PeekPoint) => void;
-  onClosePeek: () => void;
-}) {
-  const peekHandlers = useInstagramPeek(onOpenPeek, onClosePeek);
-
-  return (
-    <a
-      className={`models-card-ps-thumb${done ? " is-done" : ""}`}
-      href={href}
-      title={`${label}${done ? " (done)" : ""} · hold to preview`}
-      onClick={(event) => {
-        if (peekHandlers.consumeSuppressClick()) event.preventDefault();
-      }}
-      {...peekHandlers.bind}
-    >
-      <SlotPictureStack layers={layers} />
-    </a>
-  );
-}
-
-function MotionCardRow({
+function SelectedCardPanel({
   busy,
   card,
   index,
@@ -2846,8 +4453,13 @@ function MotionCardRow({
   onDetach,
   onMoveDown,
   onMoveUp,
-  onPublishGame,
+  onSavePricing,
+  onSaveStatus,
   onTrailerClick,
+  onTrailerPosterClick,
+  onGenerateTrailerPoster,
+  onMotionPosterClick,
+  onGenerateMotionPoster,
 }: {
   busy: boolean;
   card: CardInfo;
@@ -2859,190 +4471,272 @@ function MotionCardRow({
   onDetach: () => void;
   onMoveDown: () => void;
   onMoveUp: () => void;
-  onPublishGame: () => void;
+  onSavePricing: (pricing: CardPricing) => void;
+  onSaveStatus: (status: CardStatus) => void;
   onTrailerClick: () => void;
+  onTrailerPosterClick: () => void;
+  onGenerateTrailerPoster: () => void;
+  onMotionPosterClick: () => void;
+  onGenerateMotionPoster: () => void;
 }) {
-  const hasPicture =
-    (card.photo_scratch_draft ?? 0) > 0 || (card.photo_scratch_done ?? 0) > 0;
-  const hasGame = (card.photo_scratch_done ?? 0) > 0;
   const isDraft = Boolean(card.draft);
   const hasTrailer = Boolean(card.trailer?.trim());
+  const hasMotionVideo = Boolean(motionCardVideoSrc(card));
+  const hasMotionPoster = Boolean(card.motionPoster?.trim());
+
+  if (isDraft) {
+    return (
+      <div className="models-card-panel">
+        <div className="models-card-panel-head">
+          <div className="models-card-panel-title">
+            <Text size="3" weight="medium">
+              {index + 1}. {card.label}
+            </Text>
+            <Badge color="amber" size="1" variant="soft">
+              draft
+            </Badge>
+          </div>
+          <Flex align="center" gap="2" wrap="wrap">
+            <Button asChild size="1">
+              <a href={editCardHref(card.id, modelId)}>
+                <Pencil {...iconProps} />
+                Continue in Video Flow
+              </a>
+            </Button>
+            <Button
+              color="red"
+              disabled={busy}
+              size="1"
+              variant="ghost"
+              onClick={onDelete}
+            >
+              <Trash2 {...iconProps} />
+              Delete
+            </Button>
+          </Flex>
+        </div>
+        <Text as="p" className="models-card-panel-note" color="gray" size="2">
+          Not published yet. Finish the video in Video Flow, then publish it — pricing
+          and trailer show up here after that.
+        </Text>
+      </div>
+    );
+  }
 
   return (
-    <div className="models-card-list-row">
-      <div className="models-card-list-line models-card-list-line--motion">
-        <div className="models-card-list-identity">
-          <MotionCardThumb card={card} />
-          <div className="models-card-list-identity-text">
-            <Text className="models-card-list-line-label" color="gray" size="1" weight="medium">
-              Motion card
-            </Text>
-            <Flex align="baseline" gap="2" wrap="wrap">
-              <Text size="2" weight="medium">
-                {index + 1}. {card.label}
-              </Text>
-              {isDraft ? (
-                <Badge color="amber" size="1" variant="soft">
-                  draft
-                </Badge>
-              ) : null}
-              {!isDraft && hasTrailer ? (
-                <Badge color="green" size="1" variant="soft">
-                  trailer
-                </Badge>
-              ) : null}
-            </Flex>
-            <CodeInline>{card.id}</CodeInline>
-          </div>
-        </div>
-
-        <div className="models-card-list-actions">
-          <Flex align="center" gap="1" justify="end">
-            {isDraft ? (
-              <>
-                <ActionSlot />
-                <ActionSlot />
-                <ActionSlot />
-              </>
-            ) : (
-              <>
-                <ActionSlot>
-                  <Button
-                    color="gray"
-                    disabled={busy || publishedIndex <= 0}
-                    size="1"
-                    title="Move up"
-                    variant="ghost"
-                    onClick={onMoveUp}
-                  >
-                    <ChevronUp {...iconProps} />
-                  </Button>
-                </ActionSlot>
-                <ActionSlot>
-                  <Button
-                    color="gray"
-                    disabled={busy || publishedIndex < 0 || publishedIndex >= publishedCount - 1}
-                    size="1"
-                    title="Move down"
-                    variant="ghost"
-                    onClick={onMoveDown}
-                  >
-                    <ChevronDown {...iconProps} />
-                  </Button>
-                </ActionSlot>
-                <ActionSlot>
-                  <Button asChild size="1" variant="soft">
-                    <a href={playCardHref(modelId, card.id)} title={`Play ${card.label}`}>
-                      <Play {...iconProps} />
-                    </a>
-                  </Button>
-                </ActionSlot>
-              </>
-            )}
-            <ActionSlot>
-              <Button asChild size="1" variant="soft">
-                <a href={editCardHref(card.id)} title={`Edit ${card.label} in Video Flow`}>
-                  <Pencil {...iconProps} />
-                </a>
-              </Button>
-            </ActionSlot>
-            <ActionSlot>
-              {isDraft ? null : (
-                <Button
-                  color="gray"
-                  disabled={busy}
-                  size="1"
-                  title="Detach card from this model"
-                  variant="ghost"
-                  onClick={onDetach}
-                >
-                  <X {...iconProps} />
-                </Button>
-              )}
-            </ActionSlot>
-            <ActionSlot>
-              <Button
-                color="red"
-                disabled={busy}
-                size="1"
-                title={isDraft ? "Delete draft motion card" : "Delete motion card"}
-                variant="ghost"
-                onClick={onDelete}
-              >
-                <Trash2 {...iconProps} />
-              </Button>
-            </ActionSlot>
-          </Flex>
-        </div>
-      </div>
-
-      {!isDraft ? (
-        <div className="models-card-list-line models-card-list-line--trailer">
-          {hasTrailer ? (
-            <div className="models-card-list-identity">
-              <TrailerThumb card={card} />
-              <div className="models-card-list-identity-text">
-                <Text as="div" className="models-card-list-line-label" color="gray" size="1" weight="medium">
-                  Trailer
-                </Text>
-                <Text as="div" color="gray" size="1">
-                  Ready for collection preview
-                </Text>
-              </div>
-            </div>
-          ) : (
-            <div className="models-card-list-identity-text">
-              <Text as="div" className="models-card-list-line-label" color="gray" size="1" weight="medium">
-                Trailer
-              </Text>
-            </div>
-          )}
-          <div className="models-card-list-actions">
-            <Button disabled={busy} size="1" variant="soft" onClick={onTrailerClick}>
-              <Upload {...iconProps} />
-              {hasTrailer ? "Replace trailer" : "Upload trailer"}
-            </Button>
-          </div>
-        </div>
-      ) : null}
-
-      <div className="models-card-list-line models-card-list-line--photos">
-        <div className="models-card-list-photos">
-          <Text className="models-card-list-line-label" color="gray" size="1" weight="medium">
-            Photo Scratch
+    <div className="models-card-panel">
+      <div className="models-card-panel-head">
+        <div className="models-card-panel-title">
+          <Text size="3" weight="medium">
+            {index + 1}. {card.label}
           </Text>
-          <PhotoScratchThumbs card={card} />
-          <PhotoScratchStatus card={card} />
+          <CardStatusBadge busy={busy} status={card.status} onToggle={onSaveStatus} />
+          <CardTierBadge tier={card.tier} />
         </div>
-
-        <div className="models-card-list-actions">
-          <Flex align="center" gap="1" justify="end">
-            <ActionSlot>
-              {hasPicture ? (
-                <Button asChild color="green" size="1" variant="soft">
-                  <a href={pictureFlowHref(card.id)} title="Picture Flow">
-                    <Images {...iconProps} />
-                  </a>
-                </Button>
-              ) : null}
-            </ActionSlot>
-            <ActionSlot>
-              {hasGame ? (
-                <Button
-                  color="green"
-                  disabled={busy}
-                  size="1"
-                  title="Publish photo-scratch game"
-                  variant="soft"
-                  onClick={onPublishGame}
-                >
-                  <Gamepad2 {...iconProps} />
-                </Button>
-              ) : null}
-            </ActionSlot>
-          </Flex>
-        </div>
+        <Flex align="center" gap="1" wrap="wrap">
+          <Button
+            color="gray"
+            disabled={busy || publishedIndex <= 0}
+            size="1"
+            title="Move earlier"
+            variant="ghost"
+            onClick={onMoveUp}
+          >
+            <ChevronUp {...iconProps} />
+          </Button>
+          <Button
+            color="gray"
+            disabled={busy || publishedIndex < 0 || publishedIndex >= publishedCount - 1}
+            size="1"
+            title="Move later"
+            variant="ghost"
+            onClick={onMoveDown}
+          >
+            <ChevronDown {...iconProps} />
+          </Button>
+          <Button asChild size="1" variant="soft">
+            <a href={editCardHref(card.id, modelId)}>
+              <Pencil {...iconProps} />
+              Edit
+            </a>
+          </Button>
+          <Button asChild size="1" variant="soft">
+            <a href={playCardHref(modelId, card.id)}>
+              <Play {...iconProps} />
+              Play
+            </a>
+          </Button>
+          <Button
+            color="gray"
+            disabled={busy}
+            size="1"
+            title="Detach from model"
+            variant="ghost"
+            onClick={onDetach}
+          >
+            <X {...iconProps} />
+          </Button>
+          <Button
+            color="red"
+            disabled={busy}
+            size="1"
+            title="Delete card"
+            variant="ghost"
+            onClick={onDelete}
+          >
+            <Trash2 {...iconProps} />
+          </Button>
+        </Flex>
       </div>
+
+      <div className="models-card-panel-section">
+        <Text className="models-card-panel-label" color="gray" size="1" weight="medium">
+          Pricing
+        </Text>
+        <CardPricingControl busy={busy} pricing={cardPricing(card)} onSave={onSavePricing} />
+      </div>
+
+      <div className="models-card-panel-section">
+        <Text className="models-card-panel-label" color="gray" size="1" weight="medium">
+          Media
+        </Text>
+        <Flex align="center" gap="2" wrap="wrap">
+          {hasMotionVideo ? (
+            <Button disabled={busy} size="1" variant="soft" onClick={onMotionPosterClick}>
+              <Images {...iconProps} />
+              {hasMotionPoster ? "Poster" : "Add poster"}
+            </Button>
+          ) : null}
+          {!hasMotionPoster && hasMotionVideo ? (
+            <Button disabled={busy} size="1" variant="ghost" onClick={onGenerateMotionPoster}>
+              Generate poster
+            </Button>
+          ) : null}
+          <Button disabled={busy} size="1" variant="soft" onClick={onTrailerClick}>
+            <Upload {...iconProps} />
+            {hasTrailer ? "Replace trailer" : "Add trailer"}
+          </Button>
+          {hasTrailer ? (
+            <Button disabled={busy} size="1" variant="ghost" onClick={onTrailerPosterClick}>
+              Trailer photo
+            </Button>
+          ) : null}
+          {hasTrailer && !card.trailerPoster?.trim() ? (
+            <Button disabled={busy} size="1" variant="ghost" onClick={onGenerateTrailerPoster}>
+              Generate trailer photo
+            </Button>
+          ) : null}
+        </Flex>
+      </div>
+    </div>
+  );
+}
+
+function publishedPhotoPoster(photo: PublishedPhotoInfo): string {
+  const raw = photo.clothes || photo.bikini || photo.background || "";
+  return raw ? previewSource(raw) : "";
+}
+
+function ThemePhotosSection({
+  busy,
+  modelId,
+  photos,
+  photoStickerSrc,
+  themeId,
+  onPhotoStickerClick,
+  onSavePhotoStatus,
+}: {
+  busy: boolean;
+  modelId: string;
+  photos: PublishedPhotoInfo[];
+  photoStickerSrc: string;
+  themeId: string | null | undefined;
+  onPhotoStickerClick?: () => void;
+  onSavePhotoStatus: (setId: string, slotId: string, status: CardStatus) => void;
+}) {
+  // Published photo cards belong to the model + theme — not to a motion card.
+  const themePhotos = useMemo(
+    () =>
+      photos.filter((photo) => {
+        if ((photo.model_id ?? "") !== modelId) return false;
+        if (!themeId) return !photo.theme_id;
+        return photo.theme_id === themeId;
+      }),
+    [photos, modelId, themeId],
+  );
+
+  return (
+    <div className="models-theme-photos">
+      <Flex align="center" gap="2" justify="between" wrap="wrap">
+        <Text className="models-card-panel-label" color="gray" size="1" weight="medium">
+          Photos
+        </Text>
+        <Flex align="center" gap="2">
+          <Text color="gray" size="1">
+            {themePhotos.length} card{themePhotos.length === 1 ? "" : "s"}
+          </Text>
+          {onPhotoStickerClick ? (
+            <ThemeStickerSlot
+              busy={busy}
+              label="photo sticker"
+              src={photoStickerSrc}
+              onUpload={onPhotoStickerClick}
+            />
+          ) : null}
+        </Flex>
+      </Flex>
+
+      {themePhotos.length === 0 ? (
+        <Text color="gray" size="1">
+          No photo cards in this theme yet.
+        </Text>
+      ) : (
+        <div className="models-card-ps-thumbs">
+          {themePhotos.map((photo) => {
+            const status = cardStatusOf(photo);
+            const poster = publishedPhotoPoster(photo);
+            return (
+              <div
+                key={photo.id}
+                className={`models-card-ps-thumb${
+                  status === "unpublished" ? " is-unpublished" : ""
+                }`}
+                title={photo.label}
+              >
+                <a
+                  className="models-card-ps-thumb-link"
+                  href={photoEditHref(photo)}
+                  title={`Edit ${photo.label} in Picture Flow`}
+                >
+                  {poster ? (
+                    <img alt="" src={poster} />
+                  ) : (
+                    <span className="models-card-thumb models-card-thumb--empty" />
+                  )}
+                </a>
+                <button
+                  type="button"
+                  className={
+                    status === "published"
+                      ? "models-card-ps-thumb-status is-on"
+                      : "models-card-ps-thumb-status is-off"
+                  }
+                  disabled={busy}
+                  aria-label={status === "published" ? "Unpublish photo" : "Publish photo"}
+                  title={status === "published" ? "On — click to unpublish" : "Off — click to publish"}
+                  onClick={() =>
+                    onSavePhotoStatus(
+                      photo.set_id,
+                      photo.slot_id,
+                      status === "published" ? "unpublished" : "published",
+                    )
+                  }
+                />
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }
@@ -3421,12 +5115,17 @@ function CreateCardForm({
   onCardLabelChange: (value: string) => void;
   onSubmit: () => void;
 }) {
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    rootRef.current?.scrollIntoView({ block: "nearest" });
+  }, []);
+
   return (
     <Flex
-      align={{ initial: "stretch", md: "end" }}
-      direction={{ initial: "column", md: "row" }}
-      gap="2"
-      wrap="wrap"
+      ref={rootRef}
+      direction="column"
+      gap="3"
       style={{
         padding: 12,
         borderRadius: 10,
@@ -3434,18 +5133,22 @@ function CreateCardForm({
         border: "1px solid var(--gray-5)",
       }}
     >
-      <label style={{ flex: 1, minWidth: 140 }}>
+      <label>
         <Text as="div" mb="1" size="1" weight="medium">
           Card id
         </Text>
         <TextField.Root
+          autoFocus
           disabled={busy}
           placeholder="shine_5"
           value={cardId}
           onChange={(event) => onCardIdChange(event.currentTarget.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && cardId.trim()) onSubmit();
+          }}
         />
       </label>
-      <label style={{ flex: 1, minWidth: 140 }}>
+      <label>
         <Text as="div" mb="1" size="1" weight="medium">
           Label
         </Text>
@@ -3454,15 +5157,18 @@ function CreateCardForm({
           placeholder="Shine 5"
           value={cardLabel}
           onChange={(event) => onCardLabelChange(event.currentTarget.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && cardId.trim()) onSubmit();
+          }}
         />
       </label>
-      <Flex gap="2">
+      <Flex gap="2" justify="end">
+        <Button color="gray" disabled={busy} variant="soft" onClick={onCancel}>
+          Cancel
+        </Button>
         <Button disabled={busy || !cardId.trim()} onClick={onSubmit}>
           <Plus {...iconProps} />
           Create & edit
-        </Button>
-        <Button color="gray" disabled={busy} variant="soft" onClick={onCancel}>
-          Cancel
         </Button>
       </Flex>
     </Flex>

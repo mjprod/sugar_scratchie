@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Gamepad2, ImagePlus, Loader2, Play, RotateCcw, Sparkles, X } from "lucide-react";
+import { Check, ChevronDown, Gamepad2, ImagePlus, Loader2, Play, RotateCcw, Shuffle, Sparkles, X } from "lucide-react";
 import {
   Badge,
   Box,
@@ -7,6 +7,7 @@ import {
   Card,
   Checkbox,
   Code,
+  Dialog,
   Flex,
   Grid,
   Heading,
@@ -18,39 +19,66 @@ import {
   TextField,
 } from "@radix-ui/themes";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../shared/api";
+import { api, uploadFile } from "../shared/api";
 import {
   approvePhotoScratchLayer,
+  CARD_PRICE_MAX,
   defaultPhotoScratchPrompt,
   deletePhotoScratchLayer,
   fetchPhotoScratchSlots,
+  fetchPhotoScratchVariationCatalog,
+  savePhotoScratchVariationCatalog,
   generatePhotoScratchLayer,
   photoScratchSlotIsDone,
   rejectPhotoScratchLayer,
+  CARD_STATUS_OPTIONS,
+  cardStatusOf,
+  setPhotoScratchClothesRef,
+  setPhotoScratchSlotPrice,
+  setPhotoScratchSlotStatus,
   setPhotoScratchSlotPrompt,
+  type CardStatus,
   slotLayerPrompt,
   uploadPhotoScratchLayer,
+  type PhotoScratchImageChoice,
   type PhotoScratchLayerType,
   type PhotoScratchSlot,
+  type PhotoScratchVariationCatalog,
+  type PhotoScratchVariationChoice,
+  type PhotoScratchVariationOption,
 } from "../shared/models";
 import { fetchThemes, type ThemeInfo } from "../shared/themes";
 import { flowStepBadge, type FlowNodeRuntime } from "./flowCanvas";
 import {
-  COMPRESS_PRESETS,
+  DEFAULT_THEME,
   nodeToStep,
   stepToNode,
   type CompressPreset,
   type FlowNodeId,
+  type PictureCompareMode,
+  type PictureModels,
+  type PicturePrompts,
+  type PictureVariationCount,
   type VideoFlowJson,
   type VideoFlowStepKey,
+  ensureImageTokens,
+  normalizePicturePrompts,
+  pictureImageTokens,
 } from "./schema";
 import type { CompressReport } from "./projects";
 import { MaskEditor } from "./MaskEditor";
 import { MeshTunePanel } from "./MeshTunePanel";
 import { meshTuneToApi, type MeshTuneSettings } from "./meshTune";
+import { flowStepBody } from "./stepRequest";
 import { SymbolPointPicker } from "./SymbolPointPicker";
-import { Field, FilePathPicker, iconProps, MediaPreview, MESH_TRACKERS, MESH_TRACKER_MODES, meshTrackerFromArtifact, meshTrackerModeLabel, type MeshTracker, type MeshTrackerMode } from "./ui";
-import { isStockPortraitPrompt, storedDraftFromApi, wavespeedPipelineModelValue, type AiProvider, type BackgroundVideoModel, type DressVideoModel, type SourceImageMode, type SourceImageModel, type StoredVideoFlowDraft } from "./storage";
+import { DressGalleryPicker } from "./DressGalleryPicker";
+import { Field, FilePathPicker, iconProps, MediaPreview, MESH_TRACKERS, MESH_TRACKER_MODES, meshTrackerFromArtifact, meshTrackerModeLabel, previewSource, type MeshTracker, type MeshTrackerMode } from "./ui";
+import { isWavespeedDressVideoModel, type AiProvider, type BackgroundVideoModel, type DressVideoModel, type SourceImageModel } from "./storage";
+import {
+  findGenerationModel,
+  GenerationModelSelect,
+  useGenerationCatalog,
+} from "../shared/generationModels";
 
 function ThemeSelect({
   themes,
@@ -63,8 +91,11 @@ function ThemeSelect({
 }) {
   const trimmed = value.trim();
   const matched = themes.find((entry) => entry.label.toLowerCase() === trimmed.toLowerCase());
-  const selectValue = matched?.label ?? (trimmed || themes[0]!.label);
-  const showLegacy = Boolean(trimmed && !matched);
+  // The built-in default is not a catalog theme. Leave the menu on real themes only.
+  const orphanDefault =
+    Boolean(trimmed) && !matched && trimmed.toLowerCase() === DEFAULT_THEME.toLowerCase();
+  const selectValue = matched?.label ?? (orphanDefault ? "" : trimmed || themes[0]!.label);
+  const showLegacy = Boolean(trimmed && !matched && !orphanDefault);
 
   return (
     <>
@@ -124,9 +155,28 @@ type VideoFlowState = {
   complete: boolean;
   mesh_compare?: { path: string; tracker: string; active: boolean }[];
   compress_report?: CompressReport | null;
+  boomerang?: BoomerangReport | null;
   timings?: FlowTimings | null;
   recovered_approvals?: boolean;
+  picture_choice?: number | null;
+  picture_uploaded?: boolean;
 };
+
+type BoomerangReport = {
+  seconds: number;
+  fps?: number;
+  forward_frames?: number;
+  frames_before?: number;
+  frames_after?: number;
+  duration_after?: number;
+  mesh_cleared?: boolean;
+  applied_at?: number;
+  skipped?: boolean;
+};
+
+const BOOMERANG_DEFAULT_SECONDS = 5;
+const BOOMERANG_MIN_SECONDS = 1;
+const BOOMERANG_MAX_SECONDS = 30;
 
 function formatTimingDateTime(epochSeconds: number): string {
   return new Date(epochSeconds * 1000).toLocaleString(undefined, {
@@ -165,6 +215,8 @@ function CompressReportPanel({ report }: { report: CompressReport }) {
   const beforeFg = report.before?.foreground;
   const afterBg = report.after?.background;
   const afterFg = report.after?.foreground;
+  const hdBg = report.hd?.background;
+  const hdFg = report.hd?.foreground;
   const ratioPct =
     typeof report.size_ratio === "number" ? Math.round(report.size_ratio * 100) : null;
   const targetLabel =
@@ -173,15 +225,14 @@ function CompressReportPanel({ report }: { report: CompressReport }) {
       : report.target_width
         ? `${report.target_width}px`
         : "?";
+  const showHd = Boolean(hdBg?.exists || hdFg?.exists);
 
   return (
     <Callout.Root color={report.aspect_ok === false ? "orange" : "green"}>
       <Callout.Text size="2">
-        <strong>Last finalize:</strong> {report.preset_label ?? report.preset ?? "delivery"} ·{" "}
+        <strong>Last finalize:</strong> {report.preset_label ?? report.preset ?? "VideoSquash"} ·{" "}
         {targetLabel}
-        {report.aspect ? ` (${report.aspect})` : ""} · {report.fit ?? "cover-crop"} · CRF{" "}
-        {report.crf ?? "?"}
-        {report.write_webm ? " · WebM on" : " · WebM off"}
+        {report.aspect ? ` (${report.aspect})` : ""}
       </Callout.Text>
       <Box mt="2">
         <Grid columns="2" gap="3">
@@ -198,7 +249,7 @@ function CompressReportPanel({ report }: { report: CompressReport }) {
           </Box>
           <Box>
             <Text size="1" color="gray" weight="medium">
-              After
+              SD
             </Text>
             <Text as="div" size="2">
               BG {afterBg?.width ?? "?"}×{afterBg?.height ?? "?"} · {afterBg?.size ?? "—"}
@@ -208,6 +259,13 @@ function CompressReportPanel({ report }: { report: CompressReport }) {
             </Text>
           </Box>
         </Grid>
+        {showHd ? (
+          <Text as="div" size="2" mt="2">
+            HD BG {hdBg?.width ?? "?"}×{hdBg?.height ?? "?"} · {hdBg?.size ?? "—"}
+            {" · "}
+            FG {hdFg?.width ?? "?"}×{hdFg?.height ?? "?"} · {hdFg?.size ?? "—"}
+          </Text>
+        ) : null}
         <Text as="div" size="2" mt="2">
           Saved {report.saved ?? "—"}
           {ratioPct != null ? ` · now ${ratioPct}% of original` : ""}
@@ -225,9 +283,10 @@ function flowStepFromJobCommand(command: string[]): VideoFlowStepKey | null {
   if (command[0] !== "video-flow-step") return null;
   const step = command[1];
   if (
+    step === "picture" ||
     step === "background" ||
-    step === "trim" ||
     step === "dress" ||
+    step === "boomerang" ||
     step === "compress" ||
     step === "card" ||
     step === "mesh" ||
@@ -238,254 +297,223 @@ function flowStepFromJobCommand(command: string[]): VideoFlowStepKey | null {
   return null;
 }
 
-type TrimDetection = {
-  frames: number;
-  fps: number;
-  duration: number;
-  drop_start: number;
-  drop_end: number;
-  suggested: boolean;
-};
+function previewMediaType(path: string): "image" | "video" {
+  const clean = path.split("?")[0].split("#")[0].toLowerCase();
+  return /\.(png|jpe?g|webp|gif)$/.test(clean) ? "image" : "video";
+}
 
-type TrimApplied = {
-  drop_start: number;
-  drop_end: number;
-  frames_before: number | null;
-  frames_after: number | null;
-  auto?: boolean;
-  detected_start?: number;
-  detected_end?: number;
-};
+function pictureChoiceFromArtifact(path: string): number | null {
+  const name = path.split("?")[0].split("/").pop() ?? "";
+  const match = /^picture-([123])\.png$/i.exec(name);
+  return match ? Number(match[1]) : null;
+}
 
-type TrimStepInfo = {
-  source: string;
-  clip: string;
-  detection: TrimDetection;
-  applied: TrimApplied | null;
-  status: string;
-  revised_at?: number;
-};
+function apiErrorText(text: string): string {
+  try {
+    const body = JSON.parse(text) as { detail?: unknown };
+    if (typeof body.detail === "string" && body.detail.trim()) return body.detail;
+  } catch {
+    // Response was not JSON.
+  }
+  return text.trim() || "Something went wrong.";
+}
 
-function TrimFramesPanel({
+const IMAGE_TOKEN_HELP =
+  "@image1 is the main photo, @image2 is the bikini, @image3 is the picture you picked, @image4 is the theme uniform.";
+
+function PicturePromptFields({
+  prompts,
+  modelLabel,
+  overlapPrompt,
+  overlapEnabled,
+  disabled = false,
+  onPromptsChange,
+  onOverlapPromptChange,
+  onOverlapEnabledChange,
+}: {
+  prompts: PicturePrompts;
+  modelLabel: string;
+  overlapPrompt: string;
+  overlapEnabled: boolean;
+  disabled?: boolean;
+  onPromptsChange: (next: PicturePrompts) => void;
+  onOverlapPromptChange: (next: string) => void;
+  onOverlapEnabledChange: (next: boolean) => void;
+}) {
+  const overlapText = overlapPrompt.trim();
+  const overlapSends = overlapEnabled && overlapText.length > 0;
+  return (
+    <Flex direction="column" gap="3">
+      <Text color="gray" size="2">
+        Makes one picture from this prompt with {modelLabel}. {IMAGE_TOKEN_HELP} A name with no
+        photo uploaded yet is skipped, and the picture still runs.
+      </Text>
+      <Field label="Prompt">
+        <TextArea
+          disabled={disabled}
+          rows={8}
+          value={prompts[0] ?? ""}
+          onChange={(event) => {
+            const text = event.currentTarget.value;
+            onPromptsChange([text, text, text]);
+          }}
+        />
+      </Field>
+      <label className="checkbox-label">
+        <Checkbox
+          checked={overlapEnabled}
+          disabled={disabled}
+          onCheckedChange={(checked) => onOverlapEnabledChange(checked === true)}
+        />
+        Overlap prompt
+      </label>
+      <Field label="OVERLAP PROMPT">
+        <TextArea
+          disabled={disabled}
+          rows={6}
+          value={overlapPrompt}
+          placeholder="Type the text to send when Overlap prompt is on"
+          onChange={(event) => onOverlapPromptChange(event.currentTarget.value)}
+        />
+      </Field>
+      <Text color={overlapSends ? "orange" : "gray"} size="1">
+        {overlapSends
+          ? "Overlap prompt is on. Create picture sends only this text."
+          : overlapEnabled
+            ? "Overlap prompt is on. Type the text to send. The prompt above is used until this has text."
+            : "Turn this on to send only the overlap text. The prompt above stays saved."}
+      </Text>
+    </Flex>
+  );
+}
+
+function BoomerangPanel({
   cardId,
+  cardLabel,
+  report,
+  cardApproved,
   busy,
   onBusy,
   onError,
   onState,
+  onClipsChanged,
 }: {
   cardId: string;
+  cardLabel: string;
+  report: BoomerangReport | null;
+  cardApproved: boolean;
   busy: boolean;
   onBusy: (busy: boolean) => void;
   onError: (message: string) => void;
   onState: (state: VideoFlowState) => void;
+  onClipsChanged: () => void;
 }) {
-  const [info, setInfo] = useState<TrimStepInfo | null>(null);
-  const [dropStart, setDropStart] = useState(0);
-  const [dropEnd, setDropEnd] = useState(0);
-  const [loading, setLoading] = useState(false);
-  const [previewKey, setPreviewKey] = useState(0);
+  const applied = Boolean(report && !report.skipped && report.forward_frames && report.fps);
+  const [seconds, setSeconds] = useState(
+    String(applied && report?.seconds ? report.seconds : BOOMERANG_DEFAULT_SECONDS),
+  );
+  const parsedSeconds = Number(seconds);
+  const secondsValid =
+    Number.isFinite(parsedSeconds) &&
+    parsedSeconds >= BOOMERANG_MIN_SECONDS &&
+    parsedSeconds <= BOOMERANG_MAX_SECONDS;
+  const disabled = busy || !cardId || !cardLabel;
 
-  async function refresh() {
-    if (!cardId) return;
-    setLoading(true);
-    onError("");
-    try {
-      const next = await api<TrimStepInfo>(`/api/video-flow/${encodeURIComponent(cardId)}/trim`);
-      setInfo(next);
-      if (next.applied) {
-        setDropStart(next.applied.drop_start);
-        setDropEnd(next.applied.drop_end);
-      } else {
-        setDropStart(next.detection.drop_start);
-        setDropEnd(next.detection.drop_end);
-      }
-      setPreviewKey((value) => value + 1);
-    } catch (caught) {
-      onError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  useEffect(() => {
-    void refresh();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- refresh when card changes
-  }, [cardId]);
-
-  async function apply(body: { drop_start?: number; drop_end?: number; auto?: boolean }) {
+  async function post(path: string, body: Record<string, unknown>) {
     onBusy(true);
     onError("");
     try {
-      const next = await api<VideoFlowState & { trim?: TrimStepInfo }>(
-        `/api/video-flow/${encodeURIComponent(cardId)}/trim`,
-        { method: "POST", body: JSON.stringify(body) },
+      const next = await api<VideoFlowState>(
+        `/api/video-flow/${encodeURIComponent(cardId)}/${path}`,
+        { method: "POST", body: JSON.stringify({ card_label: cardLabel, ...body }) },
       );
       onState(next);
-      if (next.trim) {
-        setInfo(next.trim);
-        setDropStart(next.trim.applied?.drop_start ?? next.trim.detection.drop_start);
-        setDropEnd(next.trim.applied?.drop_end ?? next.trim.detection.drop_end);
-      } else {
-        await refresh();
-      }
-      setPreviewKey((value) => value + 1);
+      onClipsChanged();
     } catch (caught) {
       onError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       onBusy(false);
     }
   }
-
-  async function reset() {
-    onBusy(true);
-    onError("");
-    try {
-      const next = await api<VideoFlowState & { trim?: TrimStepInfo }>(
-        `/api/video-flow/${encodeURIComponent(cardId)}/trim/reset`,
-        { method: "POST", body: "{}" },
-      );
-      onState(next);
-      if (next.trim) {
-        setInfo(next.trim);
-        setDropStart(next.trim.detection.drop_start);
-        setDropEnd(next.trim.detection.drop_end);
-      } else {
-        await refresh();
-      }
-      setPreviewKey((value) => value + 1);
-    } catch (caught) {
-      onError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      onBusy(false);
-    }
-  }
-
-  const clip = info?.clip || info?.source || "";
-  const detection = info?.detection;
 
   return (
-    <Flex direction="column" gap="4">
+    <Flex direction="column" gap="3">
       <Callout.Root color="blue">
         <Callout.Text size="2">
-          Image-to-video often flashes a white frame at the start or end. Drop those frames here
-          before Video edit, or keep the clip as-is if it looks clean.
+          Plays the first N seconds of the bikini clip and the dress clip forward, then the same
+          frames backwards. <strong>Create card</strong> publishes the version you approve here.
+          Keep the clips as-is when this card should stay a straight loop.
         </Callout.Text>
       </Callout.Root>
-
-      {clip ? (
-        <MediaPreview
-          key={`${clip}:${previewKey}:${info?.revised_at ?? 0}`}
-          label="Bikini clip (edit before dress-up)"
-          type="video"
-          value={clip}
-          cacheBust={info?.revised_at ?? previewKey}
-        />
-      ) : (
-        <Text color="gray" size="2">
-          {loading ? "Scanning frames…" : "No background clip yet — approve step 1 first."}
-        </Text>
-      )}
-
-      {detection ? (
-        <Callout.Root color={detection.suggested ? "amber" : "green"}>
-          <Callout.Text size="2">
-            {detection.suggested ? (
-              <>
-                Detected a bright flash: drop <strong>{detection.drop_start}</strong> frame
-                {detection.drop_start === 1 ? "" : "s"} from the start and{" "}
-                <strong>{detection.drop_end}</strong> from the end (
-                {detection.frames} frames · {detection.fps.toFixed(1)} fps). Click{" "}
-                <strong>Delete white frames</strong> to apply.
-              </>
-            ) : (
-              <>
-                No bright flash at the edges ({detection.frames} frames ·{" "}
-                {detection.fps.toFixed(1)} fps). You can still drop frames manually if the loop
-                looks wrong.
-              </>
-            )}
-          </Callout.Text>
-        </Callout.Root>
-      ) : null}
-
-      <Grid columns="2" gap="3">
-        <Field label="Drop start frames">
+      <Flex align="end" gap="3" wrap="wrap">
+        <Field label="Forward seconds">
           <TextField.Root
             type="number"
-            min={0}
-            max={60}
-            value={String(dropStart)}
-            onChange={(event) => setDropStart(Math.max(0, Number(event.currentTarget.value) || 0))}
+            min={BOOMERANG_MIN_SECONDS}
+            max={BOOMERANG_MAX_SECONDS}
+            step={0.5}
+            value={seconds}
+            onChange={(event) => setSeconds(event.currentTarget.value)}
           />
         </Field>
-        <Field label="Drop end frames">
-          <TextField.Root
-            type="number"
-            min={0}
-            max={60}
-            value={String(dropEnd)}
-            onChange={(event) => setDropEnd(Math.max(0, Number(event.currentTarget.value) || 0))}
-          />
-        </Field>
-      </Grid>
-
-      <Flex gap="2" wrap="wrap" align="center">
         <Button
-          disabled={busy || loading || !cardId}
+          disabled={disabled || !secondsValid}
           type="button"
-          onClick={() => void apply({ auto: true })}
+          onClick={() => void post("boomerang", { seconds: parsedSeconds })}
         >
-          Delete white frames
+          {busy ? <Loader2 {...iconProps} className="spin" /> : <RotateCcw {...iconProps} />}
+          {applied ? "Re-make boomerang" : "Make boomerang"}
         </Button>
         <Button
-          disabled={busy || loading || !cardId}
+          disabled={disabled}
           type="button"
           variant="soft"
-          onClick={() => void apply({ drop_start: dropStart, drop_end: dropEnd, auto: false })}
-        >
-          Apply trim
-        </Button>
-        <Button
-          disabled={busy || loading || !cardId}
-          type="button"
-          variant="soft"
-          onClick={() => void apply({ drop_start: 0, drop_end: 0, auto: false })}
+          onClick={() => void post("boomerang", { skip: true, seconds: BOOMERANG_DEFAULT_SECONDS })}
         >
           Keep as-is
         </Button>
-        <Button
-          disabled={busy || loading || !cardId}
-          type="button"
-          variant="outline"
-          onClick={() => void reset()}
-        >
-          <RotateCcw {...iconProps} />
-          Reset to original
-        </Button>
-        <Button
-          disabled={busy || loading || !cardId}
-          type="button"
-          variant="ghost"
-          onClick={() => void refresh()}
-        >
-          Re-scan
-        </Button>
+        {applied ? (
+          <Button
+            disabled={disabled}
+            type="button"
+            variant="outline"
+            onClick={() => void post("boomerang/reset", {})}
+          >
+            <X {...iconProps} />
+            Undo boomerang
+          </Button>
+        ) : null}
       </Flex>
-
-      {info?.applied ? (
+      {applied && report?.fps && report.forward_frames && report.duration_after ? (
         <Text color="gray" size="2">
-          Applied: drop start {info.applied.drop_start}, end {info.applied.drop_end}
-          {typeof info.applied.frames_before === "number" &&
-          typeof info.applied.frames_after === "number"
-            ? ` · ${info.applied.frames_before} → ${info.applied.frames_after} frames`
-            : ""}
-          . Approve when the loop looks right.
+          Boomerang: first {(report.forward_frames / report.fps).toFixed(1)}s forward + reverse,{" "}
+          {report.duration_after.toFixed(1)}s total ({report.frames_after} frames)
+          {report.mesh_cleared ? ". Mesh was cleared — run Generate mesh again" : ""}.
+          {cardApproved
+            ? " Published clips were replaced."
+            : " Continue when the loop looks right."}
+        </Text>
+      ) : report?.skipped ? (
+        <Text color="gray" size="2">
+          {cardApproved
+            ? "Clips kept as-is."
+            : "Kept the clips as-is. Continue to Create card."}
         </Text>
       ) : (
         <Text color="gray" size="2">
-          Apply a trim (or Keep as-is), preview the clip, then approve to unlock Video edit.
+          {cardApproved
+            ? "Make a boomerang to replace the published clips, or leave them as they are."
+            : "Make a boomerang or keep the clips as-is, then continue to Create card."}
         </Text>
       )}
+      {cardApproved ? (
+        <Callout.Root color="amber">
+          <Callout.Text size="2">
+            This card is already published. Making or undoing a boomerang replaces those clips, so
+            run <strong>Finalize</strong> again afterwards.
+          </Callout.Text>
+        </Callout.Root>
+      ) : null}
     </Flex>
   );
 }
@@ -497,32 +525,6 @@ function nextPipelineStep(
   const index = flow.pipeline.indexOf(current);
   if (index < 0 || index >= flow.pipeline.length - 1) return null;
   return flow.pipeline[index + 1] ?? null;
-}
-
-function formatSourceImageJobError(log: string | undefined): string {
-  if (!log) return "Source image job failed — check the Jobs tab for details.";
-  const fullLog = (log || "").replace(/^Job runner error: /, "");
-  const cleaned = fullLog.split("\n").pop()?.trim() || fullLog;
-  const lowered = cleaned.toLowerCase();
-  if (lowered.includes("both wavespeed and x.ai blocked")) {
-    return cleaned.replace(/^Job runner error: /, "");
-  }
-  if (
-    lowered.includes("content moderation") ||
-    lowered.includes("potentially sensitive") ||
-    lowered.includes("flagged as potentially sensitive")
-  ) {
-    const triedFallback = /retrying via x\.ai/i.test(log || "");
-    return (
-      (triedFallback
-        ? "WaveSpeed and x.ai both blocked this prompt (content moderation). "
-        : "Image generation was blocked (content moderation). ") +
-      "Use a neutral, fully-clothed studio portrait prompt, or upload a source image instead."
-    );
-  }
-  const wavespeedFailed = cleaned.match(/WaveSpeed [^:]+ failed: (.+)$/);
-  if (wavespeedFailed?.[1]) return wavespeedFailed[1];
-  return cleaned;
 }
 
 function formatStepJobError(log: string | undefined, step: VideoFlowStepKey | null): string {
@@ -537,76 +539,9 @@ function formatStepJobError(log: string | undefined, step: VideoFlowStepKey | nu
     ) {
       return cleaned;
     }
-    return `${cleaned} Step 3 sends your approved bikini clip to the API — x.ai scans the video frames, not just your dress prompt. Switch to WaveSpeed WAN 2.2 Video Edit above.`;
+    return `${cleaned} Step 3 sends your approved bikini clip to the API — x.ai scans the video frames, not just your dress prompt. Switch to a WaveSpeed video edit model above, or upload your own dress video.`;
   }
   return cleaned;
-}
-
-function SourceImageProviderFields({
-  aiProvider,
-  sourceImageModel,
-  backgroundVideoModel,
-  onAiProviderChange,
-  onSourceImageModelChange,
-  onBackgroundVideoModelChange,
-}: {
-  aiProvider: AiProvider;
-  sourceImageModel: SourceImageModel;
-  backgroundVideoModel: BackgroundVideoModel;
-  onAiProviderChange: (value: AiProvider) => void;
-  onSourceImageModelChange: (value: SourceImageModel) => void;
-  onBackgroundVideoModelChange: (value: BackgroundVideoModel) => void;
-}) {
-  const pipelineModel = wavespeedPipelineModelValue(sourceImageModel, backgroundVideoModel);
-
-  return (
-    <>
-      <Field label="Provider">
-        <Select.Root value={aiProvider} onValueChange={(value) => onAiProviderChange(value as AiProvider)}>
-          <Select.Trigger />
-          <Select.Content>
-            <Select.Item value="xai">x.ai</Select.Item>
-            <Select.Item value="wavespeed">WaveSpeed</Select.Item>
-          </Select.Content>
-        </Select.Root>
-      </Field>
-      {aiProvider === "wavespeed" ? (
-        <Field label="Image model">
-          <Select.Root
-            value={pipelineModel}
-            onValueChange={(value) => {
-              if (value === "wan-2.2-spicy") {
-                onBackgroundVideoModelChange("wan-2.2-spicy");
-                return;
-              }
-              onSourceImageModelChange(value as SourceImageModel);
-              onBackgroundVideoModelChange("grok-imagine");
-            }}
-          >
-            <Select.Trigger />
-            <Select.Content>
-              <Select.Item value="grok-imagine">Grok Imagine</Select.Item>
-              <Select.Item value="seedream-v5-lite">Seedream v5.0 Lite</Select.Item>
-              <Select.Item value="wan-2.2-spicy">WAN 2.2 Spicy (Step 1 video)</Select.Item>
-            </Select.Content>
-          </Select.Root>
-        </Field>
-      ) : (
-        <Text color="gray" size="2">
-          Seedream v5.0 Lite and WAN 2.2 Spicy are available under the WaveSpeed provider.
-        </Text>
-      )}
-      {aiProvider === "wavespeed" && backgroundVideoModel === "wan-2.2-spicy" ? (
-        <Callout.Root color="blue">
-          <Callout.Text>
-            WAN 2.2 Spicy animates your source portrait on <strong>Step 1 (image to video)</strong> via
-            WaveSpeed — not for still portraits. Use Grok Imagine or Seedream above to generate the source
-            image first.
-          </Callout.Text>
-        </Callout.Root>
-      ) : null}
-    </>
-  );
 }
 
 function resolveFlowNodeStatuses(
@@ -780,19 +715,99 @@ function MeshJobProgress({ logs }: { logs: string[] }) {
   );
 }
 
+/** Steps whose form is replaced by a loading panel while the job runs. */
+const LOADING_PANEL_STEPS = new Set<VideoFlowStepKey>([
+  "background",
+  "dress",
+  "card",
+  "compress",
+]);
+
+const STEP_RUNNING_HINT: Partial<Record<VideoFlowStepKey, string>> = {
+  picture: "Creating the stills.",
+  background: "Animating the approved picture.",
+  dress: "Editing the outfit onto the approved clip.",
+  card: "Publishing the card videos.",
+  compress: "Aligning and compressing both clips.",
+};
+
+function StepRunningPanel({
+  label,
+  hint,
+  logs,
+  startedAt,
+}: {
+  label: string;
+  hint: string;
+  logs: string[];
+  startedAt: number | null;
+}) {
+  const fallbackStart = useRef(Date.now());
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const startMs = typeof startedAt === "number" ? startedAt * 1000 : fallbackStart.current;
+  const elapsed = Math.max(0, (now - startMs) / 1000);
+  const tail = logs.map((line) => line.trimEnd()).filter((line) => line.trim()).slice(-12);
+  const latest = tail.at(-1) ?? "Starting…";
+  const headline = latest.length > 180 ? `${latest.slice(0, 177)}…` : latest;
+  return (
+    <Flex align="center" direction="column" gap="3" px="4" py="7">
+      <Loader2 size={32} strokeWidth={1.75} className="spin" color="var(--accent-9)" />
+      <Heading size="4">{label}</Heading>
+      <Text align="center" color="gray" size="2" style={{ maxWidth: 480 }}>
+        {hint} {formatTimingDuration(elapsed)} so far. You can leave this page — the job keeps
+        running.
+      </Text>
+      <Text align="center" size="2" style={{ maxWidth: 520 }}>
+        {headline}
+      </Text>
+      {tail.length > 0 ? (
+        <Box
+          className="flow-job-log"
+          mt="2"
+          style={{
+            width: "100%",
+            overflow: "auto",
+            fontFamily: "ui-monospace, monospace",
+            fontSize: 12,
+            lineHeight: 1.45,
+            whiteSpace: "pre-wrap",
+            background: "var(--gray-2)",
+            borderRadius: 8,
+            padding: "10px 12px",
+          }}
+        >
+          <pre style={{ margin: 0 }}>{tail.join("\n")}</pre>
+        </Box>
+      ) : null}
+    </Flex>
+  );
+}
+
 type RunModeProps = {
   flow: VideoFlowJson;
   jobs: JobInfo[];
   canUseGrok: boolean;
   canUseSourceAi: boolean;
   canUseWavespeed: boolean;
+  kleinReady: boolean;
   aiProvider: AiProvider;
   sourceImageModel: SourceImageModel;
+  onSourceImageModelChange: (value: SourceImageModel) => void;
   backgroundVideoModel: BackgroundVideoModel;
   dressVideoModel: DressVideoModel;
+  overlapPrompt: string;
+  overlapPromptEnabled: boolean;
   enhancePrompt: boolean;
   image: string;
   theme: string;
+  picturePrompts: PicturePrompts;
+  pictureVariationCount: PictureVariationCount;
+  pictureCompareMode: PictureCompareMode;
+  pictureModels: PictureModels;
   backgroundMotionPrompt: string;
   dressPrompt: string;
   dressReferenceImage: string;
@@ -804,13 +819,15 @@ type RunModeProps = {
   resolution: string;
   tracker: MeshTrackerMode;
   meshTune: MeshTuneSettings;
-  sourceMode: SourceImageMode;
-  sourcePrompt: string;
   faceImage: string;
-  baseImage: string;
+  bikiniImage: string;
   onImageChange: (value: string) => void;
   onThemeChange: (value: string) => void;
   onApplyThemeToPrompts: () => void;
+  onPicturePromptsChange: (value: PicturePrompts) => void;
+  onPictureVariationCountChange: (value: PictureVariationCount) => void;
+  onPictureCompareModeChange: (value: PictureCompareMode) => void;
+  onPictureModelsChange: (value: PictureModels) => void;
   onBackgroundMotionPromptChange: (value: string) => void;
   onDressPromptChange: (value: string) => void;
   onDressReferenceImageChange: (value: string) => void;
@@ -821,16 +838,16 @@ type RunModeProps = {
   onTrackerChange: (value: MeshTrackerMode) => void;
   onMeshTuneChange: (value: MeshTuneSettings) => void;
   onResolutionChange: (value: string) => void;
-  onSourceModeChange: (value: SourceImageMode) => void;
-  onSourcePromptChange: (value: string) => void;
   onFaceImageChange: (value: string) => void;
-  onBaseImageChange: (value: string) => void;
-  onAiProviderChange: (value: AiProvider) => void;
-  onSourceImageModelChange: (value: SourceImageModel) => void;
+  onBikiniImageChange: (value: string) => void;
   onBackgroundVideoModelChange: (value: BackgroundVideoModel) => void;
   onDressVideoModelChange: (value: DressVideoModel) => void;
+  onOverlapPromptChange: (value: string) => void;
+  onOverlapPromptEnabledChange: (value: boolean) => void;
   onEnhancePromptChange: (value: boolean) => void;
-  onApplyDraft: (draft: StoredVideoFlowDraft) => void;
+  promptsDirty: boolean;
+  draftSaving: boolean;
+  onSaveDraft: () => Promise<void>;
   onRefreshJobs: () => Promise<void>;
   onRefreshAssets: () => Promise<void>;
   onError: (message: string) => void;
@@ -846,12 +863,32 @@ const LAYER_META: Record<"background" | "bikini" | "clothes", { label: string; s
 /** Slot grid columns and Generate-button order: Background → Bikini → Top. */
 const PHOTO_SCRATCH_LAYER_ORDER = ["background", "bikini", "clothes"] as const;
 const PHOTO_SCRATCH_SLOT_COUNT = 10;
+const PHOTO_JOB_POLL_MS = 2000;
+const PHOTO_JOB_POLL_GIVE_UP = 8;
 
 const PENDING_FIELD: Record<PhotoScratchLayerType, keyof PhotoScratchSlot> = {
   background: "pending_bg",
   bikini: "pending_bikini",
   clothes: "pending_clothes",
 };
+
+const CHOICE_FIELD: Record<PhotoScratchLayerType, keyof PhotoScratchSlot> = {
+  background: "pending_bg_choices",
+  bikini: "pending_bikini_choices",
+  clothes: "pending_clothes_choices",
+};
+
+function pendingChoices(
+  slot: PhotoScratchSlot,
+  layer: PhotoScratchLayerType,
+): PhotoScratchImageChoice[] {
+  const choices = slot[CHOICE_FIELD[layer]];
+  if (Array.isArray(choices) && choices.length > 0) return choices;
+  const pending = slot[PENDING_FIELD[layer]];
+  return typeof pending === "string" && pending
+    ? [{ model: "", label: "", src: pending }]
+    : [];
+}
 
 /** Slots with neither approved nor pending for this layer (top-up targets). */
 function slotsNeedingLayer(
@@ -877,17 +914,6 @@ function slotsEligibleForLayer(
   });
 }
 
-/** Per-layer AI defaults: bikini → WaveSpeed/Seedream; background & top → x.ai. */
-function defaultProviderForLayer(layer: PhotoScratchLayerType): {
-  provider: AiProvider;
-  imageModel: SourceImageModel;
-} {
-  if (layer === "bikini") {
-    return { provider: "wavespeed", imageModel: "seedream-v5-lite" };
-  }
-  return { provider: "xai", imageModel: "grok-imagine" };
-}
-
 function photoScratchSlotStatusBadge(slot: PhotoScratchSlot): {
   color: "green" | "orange" | "gray";
   label: string;
@@ -906,129 +932,330 @@ function photoScratchSlotStatusBadge(slot: PhotoScratchSlot): {
   return { color: "orange", label: "3 layers · Picture Flow" };
 }
 
+function SlotStatusControl({
+  setId,
+  slotId,
+  status,
+  onSaved,
+}: {
+  setId: string;
+  slotId: string;
+  status?: CardStatus;
+  onSaved: (status: CardStatus) => void;
+}) {
+  const current = cardStatusOf({ status });
+  const [draft, setDraft] = useState<CardStatus>(current);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => setDraft(current), [current, slotId]);
+  return (
+    <Flex align="center" gap="2" wrap="wrap">
+      <select
+        aria-label="Photo card status"
+        disabled={busy}
+        value={draft}
+        onChange={(event) => setDraft(event.target.value as CardStatus)}
+        style={{ fontSize: 12, minHeight: 28 }}
+      >
+        {CARD_STATUS_OPTIONS.map((option) => (
+          <option key={option.value} value={option.value}>
+            {option.label}
+          </option>
+        ))}
+      </select>
+      <Button
+        type="button"
+        size="1"
+        disabled={busy || draft === current}
+        onClick={() => {
+          setBusy(true);
+          void setPhotoScratchSlotStatus(setId, slotId, draft)
+            .then((result) => onSaved(cardStatusOf(result)))
+            .finally(() => setBusy(false));
+        }}
+      >
+        Save status
+      </Button>
+    </Flex>
+  );
+}
+
+function SlotPriceInput({
+  value,
+  onCommit,
+}: {
+  value: number | null | undefined;
+  onCommit: (next: number | null) => Promise<boolean>;
+}) {
+  const saved = value == null ? "" : String(value);
+  const [draft, setDraft] = useState(saved);
+  useEffect(() => setDraft(saved), [saved]);
+
+  function commit(badInput: boolean) {
+    // Number inputs report partial entries like "e" or "-" as "" — revert, don't clear.
+    if (badInput) {
+      setDraft(saved);
+      return;
+    }
+    const trimmed = draft.trim();
+    const parsed = trimmed === "" ? null : Math.floor(Number(trimmed));
+    if (
+      parsed !== null &&
+      (!Number.isFinite(parsed) || parsed < 0 || parsed > CARD_PRICE_MAX)
+    ) {
+      setDraft(saved);
+      return;
+    }
+    if ((parsed == null ? "" : String(parsed)) === saved) {
+      setDraft(saved);
+      return;
+    }
+    void onCommit(parsed).then((ok) => {
+      if (!ok) setDraft(saved);
+    });
+  }
+
+  return (
+    <TextField.Root
+      aria-label="Card price"
+      max={CARD_PRICE_MAX}
+      min={0}
+      placeholder="Card price"
+      size="1"
+      step={1}
+      style={{ width: 110 }}
+      title="Saved on the slot; also updates the live catalog if this slot is already published"
+      type="number"
+      value={draft}
+      onBlur={(event) => commit(event.currentTarget.validity.badInput)}
+      onChange={(event) => setDraft(event.currentTarget.value)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") event.currentTarget.blur();
+      }}
+    />
+  );
+}
+
+function shuffledTake(options: string[], count: number): string[] {
+  if (count <= 0 || options.length === 0) return [];
+  const picked: string[] = [];
+  while (picked.length < count) {
+    const batch = [...options];
+    for (let index = batch.length - 1; index > 0; index -= 1) {
+      const swapIndex = Math.floor(Math.random() * (index + 1));
+      const current = batch[index];
+      batch[index] = batch[swapIndex];
+      batch[swapIndex] = current;
+    }
+    picked.push(...batch);
+  }
+  return picked.slice(0, count);
+}
+
+function photoNumber(slotId: string): string {
+  const num = slotId.replace("slot_", "");
+  return String(Number(num) || num);
+}
+
+function InfluencerPositionGuide() {
+  return (
+    <Flex align="start" gap="3">
+      <img
+        alt="Influencer position. Keep her head under the top band, centered, cropped around mid-thigh."
+        src="/guides/influencer-position.png"
+        style={{ width: 108, height: "auto", borderRadius: 8, flex: "0 0 auto", background: "#000" }}
+      />
+      <Box>
+        <Text as="div" size="2" weight="bold">
+          Influencer position
+        </Text>
+        <Text as="div" color="gray" size="1">
+          Motion cards use this frame. Her head stays under the top band, she stands centered, and the
+          crop ends around mid-thigh. Photo cards keep their own pose and position options.
+        </Text>
+      </Box>
+    </Flex>
+  );
+}
+
+type VariationDraft = {
+  slotId: string;
+  label: string;
+  pose: string;
+  scene: string;
+  placement: string;
+  hasClothesRef: boolean;
+};
+
+function variationRows(
+  targets: PhotoScratchSlot[],
+  catalog: PhotoScratchVariationCatalog,
+): VariationDraft[] {
+  const poses = shuffledTake(
+    catalog.poses.map((option) => option.text),
+    targets.length,
+  );
+  const scenes = shuffledTake(
+    catalog.scenes.map((option) => option.text),
+    targets.length,
+  );
+  const placements = shuffledTake(
+    catalog.placements.map((option) => option.text),
+    targets.length,
+  );
+  return targets.map((slot, index) => ({
+    slotId: slot.id,
+    label: slot.label,
+    pose: poses[index] ?? "",
+    scene: scenes[index] ?? "",
+    placement: placements[index] ?? "",
+    hasClothesRef: Boolean(slot.clothes_ref),
+  }));
+}
+
+function VariationSelect({
+  label,
+  value,
+  options,
+  onChange,
+  compact = false,
+  fill = false,
+}: {
+  label: string;
+  value: string;
+  options: PhotoScratchVariationOption[];
+  onChange: (next: string) => void;
+  compact?: boolean;
+  fill?: boolean;
+}) {
+  return (
+    <label
+      style={
+        fill
+          ? { display: "block", width: "100%", minWidth: 0 }
+          : compact
+            ? { flex: "0 0 200px" }
+            : { flex: "1 1 200px", minWidth: 160 }
+      }
+    >
+      {compact ? null : (
+        <Text as="div" color="gray" mb="1" size="1">
+          {label}
+        </Text>
+      )}
+      {!value ? (
+        <Text as="div" color="gray" size="1">
+          Choose one.
+        </Text>
+      ) : null}
+      {value ? (
+        <Select.Root value={value} onValueChange={onChange}>
+          <Select.Trigger style={{ width: "100%" }} />
+          <Select.Content>
+            {options.map((option) => (
+              <Select.Item key={option.text} value={option.text}>
+                {option.label}
+              </Select.Item>
+            ))}
+            {!options.some((option) => option.text === value) ? (
+              <Select.Item value={value}>{value}</Select.Item>
+            ) : null}
+          </Select.Content>
+        </Select.Root>
+      ) : null}
+    </label>
+  );
+}
+
 function SlotLayerUpload({
-  cardId,
+  setId,
   slotId,
   layer,
   src,
   theme,
-  sourceImage,
-  aiProvider,
-  sourceImageModel,
-  prompt,
   slotPrompt,
   aiBlockedReason,
   busy,
+  generating = false,
   onUpdate,
   onError,
-  onSlotAiDone,
+  onAskGenerate,
   onSlotPromptBlur,
+  clothesRef,
+  onClothesRefChange,
 }: {
-  cardId: string;
+  setId: string;
   slotId: string;
   layer: "background" | "bikini" | "clothes";
   src?: string;
   theme: string;
-  sourceImage: string;
-  aiProvider: string;
-  sourceImageModel: string;
-  prompt: string;
   /** Saved per-slot override for this layer (empty = use shared layer default). */
   slotPrompt: string;
   /** Non-empty when AI generate should be disabled (e.g. missing bikini for top). */
   aiBlockedReason?: string;
   busy: boolean;
+  /** Spinner on this tile. `busy` alone only disables the controls. */
+  generating?: boolean;
   onUpdate: (slot: PhotoScratchSlot) => void;
   onError: (msg: string) => void;
-  onSlotAiDone: () => void;
+  /** Opens the review step for this one photo. Generation starts only after Create. */
+  onAskGenerate: () => void;
   onSlotPromptBlur: (slotId: string, layer: PhotoScratchLayerType, value: string) => void;
+  /** Top tile only: this slot's clothes reference (empty = random themed costume). */
+  clothesRef?: string;
+  onClothesRefChange?: (slotId: string, image: string) => Promise<void>;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const refInputRef = useRef<HTMLInputElement>(null);
   const meta = LAYER_META[layer];
-  const [aiBusy, setAiBusy] = useState(false);
-  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (pollRef.current) clearInterval(pollRef.current);
-    };
-  }, []);
+  const [refBusy, setRefBusy] = useState(false);
 
   async function handleFile(file: File) {
     onError("");
     try {
-      const updated = await uploadPhotoScratchLayer(cardId, slotId, layer, file, theme);
+      const updated = await uploadPhotoScratchLayer(setId, slotId, layer, file, theme);
       onUpdate(updated);
     } catch (caught) {
       onError(caught instanceof Error ? caught.message : String(caught));
+    }
+  }
+
+async function handleClothesRef(image: string) {
+    if (!onClothesRefChange) return;
+    setRefBusy(true);
+    onError("");
+    try {
+      await onClothesRefChange(slotId, image);
+    } catch (caught) {
+      onError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setRefBusy(false);
+    }
+  }
+
+  async function handleClothesRefFile(file: File) {
+    setRefBusy(true);
+    onError("");
+    try {
+      const uploaded = await uploadFile(file);
+      await handleClothesRef(uploaded.path);
+    } catch (caught) {
+      onError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setRefBusy(false);
     }
   }
 
   async function handleDelete() {
     onError("");
     try {
-      const updated = await deletePhotoScratchLayer(cardId, slotId, layer, theme);
+      const updated = await deletePhotoScratchLayer(setId, slotId, layer, theme);
       onUpdate(updated);
     } catch (caught) {
       onError(caught instanceof Error ? caught.message : String(caught));
     }
   }
 
-  async function handleAiGenerate() {
-    if (aiBusy || aiBlockedReason) {
-      if (aiBlockedReason) onError(aiBlockedReason);
-      return;
-    }
-    onError("");
-    setAiBusy(true);
-    try {
-      const job = await generatePhotoScratchLayer(
-        cardId,
-        layer,
-        theme,
-        aiProvider,
-        sourceImageModel,
-        sourceImage,
-        slotId,
-        prompt,
-      );
-      if (pollRef.current) clearInterval(pollRef.current);
-      pollRef.current = setInterval(() => {
-        void (async () => {
-          try {
-            const next = await api<{ id: string; status: string; logs: string[] }>(
-              `/api/jobs/${encodeURIComponent(job.id)}`,
-            );
-            if (
-              next.status === "succeeded" ||
-              next.status === "failed" ||
-              next.status === "cancelled"
-            ) {
-              if (pollRef.current) {
-                clearInterval(pollRef.current);
-                pollRef.current = null;
-              }
-              setAiBusy(false);
-              if (next.status === "succeeded") {
-                onSlotAiDone();
-              } else {
-                onError(
-                  `AI ${layer} failed: ${next.logs?.[next.logs.length - 1] ?? next.status}`,
-                );
-              }
-            }
-          } catch {
-            /* ignore transient poll errors */
-          }
-        })();
-      }, 2500);
-    } catch (caught) {
-      setAiBusy(false);
-      onError(caught instanceof Error ? caught.message : String(caught));
-    }
-  }
-
-  const disabled = busy || aiBusy;
+  const disabled = busy;
 
   return (
     <Box
@@ -1061,12 +1288,12 @@ function SlotLayerUpload({
             disabled={disabled || Boolean(aiBlockedReason)}
             size="1"
             style={{ position: "absolute", top: 6, left: 6 }}
-            title={aiBlockedReason || "Regenerate with AI"}
+            title={aiBlockedReason || "Review pose and position, then create"}
             type="button"
             variant="soft"
-            onClick={() => void handleAiGenerate()}
+            onClick={onAskGenerate}
           >
-            {aiBusy ? <Loader2 {...iconProps} className="spin" /> : <Sparkles {...iconProps} />}
+            {generating ? <Loader2 {...iconProps} className="spin" /> : <Sparkles {...iconProps} />}
             AI
           </Button>
         </Box>
@@ -1082,7 +1309,7 @@ function SlotLayerUpload({
             padding: 8,
           }}
         >
-          {aiBusy ? (
+          {generating ? (
             <>
               <Loader2 size={22} strokeWidth={1.5} className="spin" color="var(--accent-9)" />
               <Text align="center" color="gray" size="1">
@@ -1094,9 +1321,9 @@ function SlotLayerUpload({
               <Button
                 disabled={disabled || Boolean(aiBlockedReason)}
                 size="1"
-                title={aiBlockedReason || `Generate ${meta.label} with AI`}
+                title={aiBlockedReason || `Review ${meta.label}, then create`}
                 type="button"
-                onClick={() => void handleAiGenerate()}
+                onClick={onAskGenerate}
               >
                 <Sparkles {...iconProps} />
                 AI
@@ -1134,6 +1361,52 @@ function SlotLayerUpload({
           style={{ width: "100%" }}
           onBlur={(event) => onSlotPromptBlur(slotId, layer, event.target.value)}
         />
+        {onClothesRefChange ? (
+          <Flex align="center" gap="2" mt="1">
+            {clothesRef ? (
+              <img
+                alt="Clothes reference"
+                src={previewSource(clothesRef)}
+                title={clothesRef}
+                style={{
+                  width: 28,
+                  height: 40,
+                  objectFit: "cover",
+                  borderRadius: 4,
+                  flexShrink: 0,
+                }}
+              />
+            ) : null}
+            <Text color="gray" size="1" style={{ flex: 1, minWidth: 0 }}>
+              {clothesRef ? "Clothes ref" : "Clothes: random"}
+            </Text>
+            <Button
+              color="gray"
+              disabled={disabled || refBusy}
+              size="1"
+              title="Upload a clothes reference for this card only"
+              type="button"
+              variant="soft"
+              onClick={() => refInputRef.current?.click()}
+            >
+              {refBusy ? <Loader2 {...iconProps} className="spin" /> : <ImagePlus {...iconProps} />}
+              Ref
+            </Button>
+            {clothesRef ? (
+              <Button
+                color="red"
+                disabled={disabled || refBusy}
+                size="1"
+                title="Clear clothes reference (back to random costume)"
+                type="button"
+                variant="soft"
+                onClick={() => void handleClothesRef("")}
+              >
+                <X {...iconProps} />
+              </Button>
+            ) : null}
+          </Flex>
+        ) : null}
       </Box>
       <input
         ref={inputRef}
@@ -1146,34 +1419,59 @@ function SlotLayerUpload({
           if (file) void handleFile(file);
         }}
       />
+      {onClothesRefChange ? (
+        <input
+          ref={refInputRef}
+          accept="image/jpeg,image/png,image/webp"
+          hidden
+          type="file"
+          onChange={(event) => {
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = "";
+            if (file) void handleClothesRefFile(file);
+          }}
+        />
+      ) : null}
     </Box>
   );
 }
 
-function CardPhotosPanel({
-  cardId,
+export function CardPhotosPanel({
+  setId,
   theme,
   image,
+  bikiniImage = "",
+  uniformImage = "",
   onError,
+  onSlotsDirty,
 }: {
-  cardId: string;
+  setId: string;
   theme: string;
   /** Flow Setup source image path — used so bikini/clothes match the same girl. */
   image: string;
-  aiProvider?: string;
-  sourceImageModel?: string;
+  bikiniImage?: string;
+  uniformImage?: string;
   onError: (message: string) => void;
+  /** Picture Flow workshop reloads slots itself — panel only signals edits. */
+  onSlotsDirty?: () => void;
 }) {
   const [slots, setSlots] = useState<PhotoScratchSlot[]>([]);
+  const onSlotsDirtyRef = useRef(onSlotsDirty);
+  onSlotsDirtyRef.current = onSlotsDirty;
+  useEffect(() => {
+    onSlotsDirtyRef.current?.();
+  }, [slots]);
   const [loading, setLoading] = useState(false);
   const [panelError, setPanelError] = useState("");
   const [layerBusy] = useState(false);
   const [showPrompts, setShowPrompts] = useState(true);
-  // Local provider/model for Photo Scratch AI (independent of Video Flow Setup).
-  // Defaults to x.ai; bikini batch uses WaveSpeed/Seedream unless the user overrides.
-  const [psProvider, setPsProvider] = useState<AiProvider>("xai");
-  const [psImageModel, setPsImageModel] = useState<SourceImageModel>("seedream-v5-lite");
-  const [psProviderTouched, setPsProviderTouched] = useState(false);
+  const [catalog, setCatalog] = useState<PhotoScratchVariationCatalog | null>(null);
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const catalogRef = useRef(catalog);
+  catalogRef.current = catalog;
+  const catalogSaveFlight = useRef<Promise<void> | null>(null);
+  const catalogSaveQueued = useRef<PhotoScratchVariationCatalog | null>(null);
+  const [slotConfig, setSlotConfig] = useState<VariationDraft[]>([]);
   const [prompts, setPrompts] = useState<Record<PhotoScratchLayerType, string>>(() => ({
     bikini: defaultPhotoScratchPrompt("bikini", theme),
     clothes: defaultPhotoScratchPrompt("clothes", theme),
@@ -1181,20 +1479,72 @@ function CardPhotosPanel({
   }));
   const prevThemeRef = useRef(theme);
   const prevHasBgRef = useRef(false);
+  // The default top prompt names a themed costume; send it blank so the backend can swap
+  // in the clothes-reference caption (it falls back to the same themed wording otherwise).
+  function requestPrompt(layer: PhotoScratchLayerType): string {
+    const value = prompts[layer];
+    if (layer === "clothes" && value.trim() === defaultPhotoScratchPrompt("clothes", theme).trim()) {
+      return "";
+    }
+    return value;
+  }
+  const [clothesRefDraft, setClothesRefDraft] = useState("");
+  const [clothesRefBusy, setClothesRefBusy] = useState(false);
+  const clothesRefPrefilledRef = useRef(false);
 
-  // Keep the provider dropdown honest: show the default for the next generatable layer
-  // (bikini → WaveSpeed/Seedream; background/top → x.ai) until the user overrides.
   useEffect(() => {
-    if (psProviderTouched) return;
-    const focus =
-      PHOTO_SCRATCH_LAYER_ORDER.find((layer) => {
-        if (slotsEligibleForLayer(slots, layer).length > 0) return true;
-        return slots.some((s) => Boolean(s[PENDING_FIELD[layer]]));
-      }) ?? "background";
-    const next = defaultProviderForLayer(focus);
-    setPsProvider((prev) => (prev === next.provider ? prev : next.provider));
-    setPsImageModel((prev) => (prev === next.imageModel ? prev : next.imageModel));
-  }, [slots, psProviderTouched]);
+    clothesRefPrefilledRef.current = false;
+    setClothesRefDraft("");
+    setSlotConfig([]);
+    setSlots([]);
+  }, [setId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchPhotoScratchVariationCatalog()
+      .then((next) => {
+        if (!cancelled) setCatalog(next);
+      })
+      .catch((caught: unknown) => {
+        if (!cancelled) onError(caught instanceof Error ? caught.message : String(caught));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [onError]);
+
+  useEffect(() => {
+    if (!catalog || slots.length === 0) return;
+    setSlotConfig((prev) => {
+      const same =
+        prev.length === slots.length &&
+        prev.every((row, index) => row.slotId === slots[index]?.id);
+      if (same) {
+        const changed = prev.some((row) => {
+          const slot = slots.find((entry) => entry.id === row.slotId);
+          return Boolean(
+            slot && (slot.label !== row.label || Boolean(slot.clothes_ref) !== row.hasClothesRef),
+          );
+        });
+        if (!changed) return prev;
+        return prev.map((row) => {
+          const slot = slots.find((entry) => entry.id === row.slotId);
+          return slot
+            ? { ...row, label: slot.label, hasClothesRef: Boolean(slot.clothes_ref) }
+            : row;
+        });
+      }
+      return variationRows(slots, catalog);
+    });
+  }, [catalog, slots]);
+
+  // Show the card's existing reference in the "apply to all" picker after load.
+  useEffect(() => {
+    if (clothesRefPrefilledRef.current || slots.length === 0) return;
+    clothesRefPrefilledRef.current = true;
+    const existing = slots.find((s) => s.clothes_ref)?.clothes_ref ?? "";
+    if (existing) setClothesRefDraft(existing);
+  }, [slots]);
 
   // When theme changes, refresh prompts that still match the previous defaults.
   useEffect(() => {
@@ -1234,11 +1584,30 @@ function CardPhotosPanel({
     });
   }, [slots, theme]);
 
-  // Per-layer job tracking (independent generate buttons)
-  const [genJobs, setGenJobs] = useState<
-    Partial<Record<PhotoScratchLayerType, { id: string; logs: string[] }>>
-  >({});
-  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // One photo at a time. The grid refreshes after each image instead of waiting for all 10.
+  type PhotoGenRun = {
+    id: string;
+    index: number;
+    total: number;
+    slotId: string;
+    done: number;
+  };
+  const [genJobs, setGenJobs] = useState<Partial<Record<PhotoScratchLayerType, PhotoGenRun>>>({});
+  const genTokenRef = useRef<Partial<Record<PhotoScratchLayerType, number>>>({});
+  const genLayerRef = useRef<Partial<Record<PhotoScratchLayerType, boolean>>>({});
+
+  useEffect(() => {
+    return () => {
+      const current = genTokenRef.current;
+      genTokenRef.current = {
+        background: (current.background ?? 0) + 1,
+        bikini: (current.bikini ?? 0) + 1,
+        clothes: (current.clothes ?? 0) + 1,
+      };
+      genLayerRef.current = {};
+      setGenJobs({});
+    };
+  }, [setId]);
 
   const PENDING_KEY: Record<PhotoScratchLayerType, keyof PhotoScratchSlot> = {
     background: "pending_bg",
@@ -1252,21 +1621,8 @@ function CardPhotosPanel({
     background: "backgrounds",
   };
 
-  function resolvePsAi(layer: PhotoScratchLayerType): {
-    provider: AiProvider;
-    imageModel: SourceImageModel;
-  } {
-    if (psProviderTouched) {
-      return {
-        provider: psProvider,
-        imageModel: psProvider === "wavespeed" ? psImageModel : "grok-imagine",
-      };
-    }
-    return defaultProviderForLayer(layer);
-  }
-
   const refreshSlots = async (silent = false) => {
-    const id = cardId.trim();
+    const id = setId.trim();
     if (!id) {
       setSlots([]);
       return;
@@ -1274,76 +1630,53 @@ function CardPhotosPanel({
     if (!silent) setLoading(true);
     try {
       const next = await fetchPhotoScratchSlots(id, theme);
+      if (id !== setId.trim()) return;
       setSlots(next);
     } catch (caught) {
+      if (id !== setId.trim()) return;
       onError(caught instanceof Error ? caught.message : String(caught));
     } finally {
-      if (!silent) setLoading(false);
+      if (!silent && id === setId.trim()) setLoading(false);
     }
   };
 
   useEffect(() => {
+    setSlots([]);
     void refreshSlots();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- refresh when card changes
-  }, [cardId]);
+  }, [setId]);
 
-  // Poll all active generation jobs.
-  useEffect(() => {
-    const activeIds = Object.values(genJobs)
-      .map((job) => job?.id)
-      .filter(Boolean) as string[];
-    if (activeIds.length === 0) {
-      if (pollRef.current) {
-        clearInterval(pollRef.current);
-        pollRef.current = null;
-      }
-      return;
-    }
-    pollRef.current = setInterval(() => {
-      void (async () => {
-        let anyFinished = false;
-        for (const [layer, job] of Object.entries(genJobs) as [
-          PhotoScratchLayerType,
-          { id: string; logs: string[] } | undefined,
-        ][]) {
-          if (!job?.id) continue;
-          try {
-            const next = await api<{ id: string; status: string; logs: string[] }>(
-              `/api/jobs/${encodeURIComponent(job.id)}`,
-            );
-            setGenJobs((prev) => ({
-              ...prev,
-              [layer]: { id: job.id, logs: next.logs ?? [] },
-            }));
-            if (
-              next.status === "succeeded" ||
-              next.status === "failed" ||
-              next.status === "cancelled"
-            ) {
-              anyFinished = true;
-              setGenJobs((prev) => {
-                const copy = { ...prev };
-                delete copy[layer];
-                return copy;
-              });
-              if (next.status === "failed" || next.status === "cancelled") {
-                setPanelError(
-                  `Generate ${LAYER_LABEL[layer]} ${next.status}: ${next.logs?.[next.logs.length - 1] ?? "check Jobs tab"}`,
-                );
-              }
-            }
-          } catch {
-            /* ignore transient poll errors */
-          }
+  function sleep(ms: number) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  async function waitForPhotoJob(
+    jobId: string,
+    layer: PhotoScratchLayerType,
+    token: number,
+  ): Promise<{ status: string; detail: string }> {
+    let misses = 0;
+    while (genTokenRef.current[layer] === token) {
+      try {
+        const next = await api<{ status: string; logs: string[] }>(
+          `/api/jobs/${encodeURIComponent(jobId)}`,
+        );
+        misses = 0;
+        if (next.status === "succeeded" || next.status === "failed" || next.status === "cancelled") {
+          const logs = next.logs ?? [];
+          return { status: next.status, detail: logs[logs.length - 1] ?? next.status };
         }
-        if (anyFinished) await refreshSlots();
-      })();
-    }, 3000);
-    return () => {
-      if (pollRef.current) clearInterval(pollRef.current);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- poll when jobs change
-  }, [JSON.stringify(Object.keys(genJobs)), cardId]);
+      } catch (caught) {
+        misses += 1;
+        if (misses >= PHOTO_JOB_POLL_GIVE_UP) {
+          const detail = caught instanceof Error ? caught.message : String(caught);
+          return { status: "failed", detail };
+        }
+      }
+      await sleep(PHOTO_JOB_POLL_MS);
+    }
+    return { status: "cancelled", detail: "stopped" };
+  }
 
   function reportError(caught: unknown) {
     const msg = caught instanceof Error ? caught.message : String(caught);
@@ -1351,25 +1684,161 @@ function CardPhotosPanel({
     onError(msg);
   }
 
-  async function handleGenerate(layer: PhotoScratchLayerType) {
-    const id = cardId.trim();
-    if (!id || genJobs[layer]) return;
+  function slotsForPlan(layer: PhotoScratchLayerType, onlySlotId: string): PhotoScratchSlot[] {
+    if (onlySlotId) {
+      const slot = slots.find((entry) => entry.id === onlySlotId);
+      return slot ? [slot] : [];
+    }
+    const hasPending = pendingByLayer(layer).length > 0;
+    if (!hasPending) return slotsEligibleForLayer(slots, layer);
+    return slots.filter((slot) => {
+      if (layer === "bikini") return Boolean(slot.background);
+      if (layer === "clothes") return Boolean(slot.bikini);
+      return true;
+    });
+  }
+
+  function updateSlotConfig(
+    slotId: string,
+    field: "pose" | "scene" | "placement",
+    value: string,
+  ) {
+    setSlotConfig((current) =>
+      current.map((row) => (row.slotId === slotId ? { ...row, [field]: value } : row)),
+    );
+  }
+
+  function shuffleSlotPoses() {
+    if (!catalog || slotConfig.length === 0) return;
+    const nextPoses = shuffledTake(
+      catalog.poses.map((option) => option.text),
+      slotConfig.length,
+    );
+    setSlotConfig((current) =>
+      current.map((row, index) => ({ ...row, pose: nextPoses[index] ?? row.pose })),
+    );
+  }
+
+  function editVariationOption(
+    group: keyof PhotoScratchVariationCatalog,
+    index: number,
+    field: "label" | "text",
+    value: string,
+  ) {
+    const current = catalogRef.current;
+    if (!current) return;
+    const previous = current[group][index];
+    if (!previous) return;
+    const next: PhotoScratchVariationCatalog = {
+      ...current,
+      [group]: current[group].map((row, rowIndex) =>
+        rowIndex === index ? { ...row, [field]: value } : row,
+      ),
+    };
+    catalogRef.current = next;
+    setCatalog(next);
+    if (field !== "text" || previous.text === value) return;
+    setSlotConfig((rows) =>
+      rows.map((row) => {
+        if (group === "poses" && row.pose === previous.text) return { ...row, pose: value };
+        if (group === "scenes" && row.scene === previous.text) return { ...row, scene: value };
+        if (group === "placements" && row.placement === previous.text) {
+          return { ...row, placement: value };
+        }
+        return row;
+      }),
+    );
+  }
+
+  async function persistVariationCatalog(next: PhotoScratchVariationCatalog) {
+    catalogSaveQueued.current = next;
+    if (catalogSaveFlight.current) return;
+    const run = (async () => {
+      while (catalogSaveQueued.current) {
+        const snapshot = catalogSaveQueued.current;
+        catalogSaveQueued.current = null;
+        try {
+          const saved = await savePhotoScratchVariationCatalog(snapshot);
+          if (catalogSaveQueued.current || catalogRef.current !== snapshot) continue;
+          catalogRef.current = saved;
+          setCatalog(saved);
+        } catch (caught) {
+          if (catalogSaveQueued.current) continue;
+          reportError(caught);
+        }
+      }
+    })();
+    catalogSaveFlight.current = run;
+    try {
+      await run;
+    } finally {
+      catalogSaveFlight.current = null;
+      const pending = catalogSaveQueued.current;
+      if (pending) void persistVariationCatalog(pending);
+    }
+  }
+
+  function addVariationOption(group: keyof PhotoScratchVariationCatalog) {
+    const current = catalogRef.current;
+    if (!current) return;
+    const count = current[group].length + 1;
+    const next: PhotoScratchVariationCatalog = {
+      ...current,
+      [group]: [
+        ...current[group],
+        { label: `New ${count}`, text: `Custom ${group} option ${count}` },
+      ],
+    };
+    catalogRef.current = next;
+    setCatalog(next);
+    void persistVariationCatalog(next);
+  }
+
+  function deleteVariationOption(group: keyof PhotoScratchVariationCatalog, index: number) {
+    const current = catalogRef.current;
+    if (!current) return;
+    if (current[group].length <= 1) {
+      reportError("Keep at least one option.");
+      return;
+    }
+    const next: PhotoScratchVariationCatalog = {
+      ...current,
+      [group]: current[group].filter((_, rowIndex) => rowIndex !== index),
+    };
+    catalogRef.current = next;
+    setCatalog(next);
+    void persistVariationCatalog(next);
+  }
+
+  async function startGenerate(layer: PhotoScratchLayerType, onlySlotId = "") {
+    const id = setId.trim();
+    if (!id || genJobs[layer] || genLayerRef.current[layer]) return;
+    if (slotConfig.length === 0) {
+      reportError("Configure the slots first.");
+      return;
+    }
     if ((layer === "bikini" || layer === "clothes") && !image.trim()) {
       reportError("Set the Flow source image in Setup first — bikini/top must match that girl.");
       return;
     }
-    if (layer === "bikini" && !slots.some((s) => s.background)) {
+    if (!onlySlotId && layer === "bikini" && !slots.some((slot) => slot.background)) {
       reportError("Generate and approve backgrounds first, then bikinis.");
       return;
     }
-    if (layer === "clothes" && !slots.some((s) => s.bikini)) {
+    if (!onlySlotId && layer === "clothes" && !slots.some((slot) => slot.bikini)) {
       reportError("Approve bikinis first so the top matches the same pose and girl.");
       return;
     }
+    if (onlySlotId && layer === "clothes") {
+      const slot = slots.find((entry) => entry.id === onlySlotId);
+      if (slot && !slot.bikini) {
+        reportError("Generate/approve bikini on this card first.");
+        return;
+      }
+    }
     const hasPending = pendingByLayer(layer).length > 0;
-    const eligible = slotsEligibleForLayer(slots, layer);
-    // Top up eligible empty slots only. Pending review may regenerate those pending slots.
-    if (!hasPending && eligible.length === 0) {
+    const targets = slotsForPlan(layer, onlySlotId);
+    if (!onlySlotId && !hasPending && targets.length === 0) {
       reportError(
         layer === "clothes"
           ? "No tops to generate — approve bikinis on empty slots first (or delete tops to refill)."
@@ -1379,33 +1848,117 @@ function CardPhotosPanel({
       );
       return;
     }
-    const fillEmptyOnly = !hasPending;
-    const count = hasPending ? PHOTO_SCRATCH_SLOT_COUNT : eligible.length;
-    const { provider, imageModel } = resolvePsAi(layer);
+    if (targets.length === 0) {
+      reportError("No photos to generate.");
+      return;
+    }
+    const choices: PhotoScratchVariationChoice[] = targets.map((slot) => {
+      const row = slotConfig.find((entry) => entry.slotId === slot.id);
+      return {
+        slot_id: slot.id,
+        pose: row?.pose ?? "",
+        scene: row?.scene ?? "",
+        placement: row?.placement ?? "",
+      };
+    });
+    const token = (genTokenRef.current[layer] ?? 0) + 1;
+    genTokenRef.current[layer] = token;
+    const single = Boolean(onlySlotId);
+    genLayerRef.current[layer] = true;
     setPanelError("");
+    setGenJobs((prev) => ({
+      ...prev,
+      [layer]: {
+        id: "",
+        index: 1,
+        total: targets.length,
+        slotId: targets[0].id,
+        done: 0,
+      },
+    }));
+    const failures: string[] = [];
     try {
-      const job = await generatePhotoScratchLayer(
-        id,
-        layer,
-        theme,
-        provider,
-        imageModel,
-        image.trim(),
-        "",
-        prompts[layer],
-        count,
-        fillEmptyOnly,
-      );
-      setGenJobs((prev) => ({ ...prev, [layer]: { id: job.id, logs: [] } }));
-    } catch (caught) {
-      reportError(caught);
+      for (let index = 0; index < targets.length; index += 1) {
+        if (genTokenRef.current[layer] !== token) return;
+        const slot = targets[index];
+        setGenJobs((prev) => ({
+          ...prev,
+          [layer]: {
+            id: "",
+            index: index + 1,
+            total: targets.length,
+            slotId: slot.id,
+            done: index,
+          },
+        }));
+        try {
+          const choice = choices.filter((entry) => entry.slot_id === slot.id);
+          const job = await generatePhotoScratchLayer(
+            id,
+            layer,
+            theme,
+            "xai",
+            "grok-imagine",
+            image.trim(),
+            slot.id,
+            requestPrompt(layer),
+            1,
+            false,
+            choice,
+            single,
+          );
+          if (genTokenRef.current[layer] !== token) return;
+          setGenJobs((prev) => ({
+            ...prev,
+            [layer]: {
+              id: job.id,
+              index: index + 1,
+              total: targets.length,
+              slotId: slot.id,
+              done: index,
+            },
+          }));
+          const result = await waitForPhotoJob(job.id, layer, token);
+          if (genTokenRef.current[layer] !== token) return;
+          if (result.status !== "succeeded") {
+            failures.push(`${slot.label}: ${result.detail}`);
+          }
+        } catch (caught) {
+          if (genTokenRef.current[layer] !== token) return;
+          failures.push(
+            `${slot.label}: ${caught instanceof Error ? caught.message : String(caught)}`,
+          );
+        }
+        try {
+          await refreshSlots(true);
+        } catch {
+          /* the pictures stay on disk; the next refresh can pick them up */
+        }
+      }
+    } finally {
+      if (genTokenRef.current[layer] === token) {
+        genLayerRef.current[layer] = false;
+        setGenJobs((prev) => {
+          const copy = { ...prev };
+          delete copy[layer];
+          return copy;
+        });
+      }
+    }
+    if (genTokenRef.current[layer] !== token) return;
+    if (failures.length > 0) {
+      reportError(`Some ${LAYER_LABEL[layer]} failed. ${failures.join(" ")}`);
     }
   }
 
-  async function handleApprove(slotId: string, layer: PhotoScratchLayerType) {
+  async function handleGenerate(layer: PhotoScratchLayerType) {
+    await startGenerate(layer);
+  }
+
+  async function handleApprove(slotId: string, layer: PhotoScratchLayerType, model = "") {
     setPanelError("");
     try {
-      const updated = await approvePhotoScratchLayer(cardId.trim(), slotId, layer, theme);
+      const updated = await approvePhotoScratchLayer(setId.trim(), slotId, layer, theme, model);
       setSlots((prev) => prev.map((s) => (s.id === slotId ? updated : s)));
     } catch (caught) {
       reportError(caught);
@@ -1415,7 +1968,7 @@ function CardPhotosPanel({
   async function handleReject(slotId: string, layer: PhotoScratchLayerType) {
     setPanelError("");
     try {
-      const updated = await rejectPhotoScratchLayer(cardId.trim(), slotId, layer, theme);
+      const updated = await rejectPhotoScratchLayer(setId.trim(), slotId, layer, theme);
       setSlots((prev) => prev.map((s) => (s.id === slotId ? updated : s)));
     } catch (caught) {
       reportError(caught);
@@ -1438,7 +1991,7 @@ function CardPhotosPanel({
     setPanelError("");
     try {
       const updated = await setPhotoScratchSlotPrompt(
-        cardId.trim(),
+        setId.trim(),
         slotId,
         layer,
         next,
@@ -1450,8 +2003,47 @@ function CardPhotosPanel({
     }
   }
 
+  /** Empty `slotId` applies to every slot; empty `image` clears. */
+  async function handleClothesRefChange(image: string, slotId = "") {
+    setPanelError("");
+    try {
+      const updated = await setPhotoScratchClothesRef(setId.trim(), image, slotId, theme);
+      const byId = new Map(updated.map((s) => [s.id, s]));
+      setSlots((prev) => prev.map((s) => byId.get(s.id) ?? s));
+    } catch (caught) {
+      reportError(caught);
+    }
+  }
+
+  async function handleClothesRefAll(image: string) {
+    setClothesRefBusy(true);
+    try {
+      await handleClothesRefChange(image);
+    } finally {
+      setClothesRefBusy(false);
+    }
+  }
+
+  async function handleSlotPriceCommit(slotId: string, next: number | null): Promise<boolean> {
+    setPanelError("");
+    try {
+      const updated = await setPhotoScratchSlotPrice(setId.trim(), slotId, next, theme);
+      handleSlotUpdate(updated);
+      return true;
+    } catch (caught) {
+      reportError(caught);
+      return false;
+    }
+  }
+
+  function handleSlotStatusSaved(slotId: string, status: CardStatus) {
+    setSlots((prev) =>
+      prev.map((slot) => (slot.id === slotId ? { ...slot, status } : slot)),
+    );
+  }
+
   const pendingByLayer = (layer: PhotoScratchLayerType) =>
-    slots.filter((s) => Boolean(s[PENDING_KEY[layer]]));
+    slots.filter((s) => pendingChoices(s, layer).length > 0);
 
   const hasAnyPending =
     pendingByLayer("background").length > 0 ||
@@ -1464,10 +2056,11 @@ function CardPhotosPanel({
     (s) => Boolean(s.background && s.bikini && s.clothes),
   ).length;
   const photoScratchDoneCount = slots.filter((s) => photoScratchSlotIsDone(s)).length;
+  const clothesRefCount = slots.filter((s) => Boolean(s.clothes_ref)).length;
   const anyGenBusy = Object.keys(genJobs).length > 0;
   const hasSourceImage = Boolean(image.trim());
-  const pictureFlowHref = cardId.trim()
-    ? `/dashboard/picture-flow?card=${encodeURIComponent(cardId.trim())}`
+  const pictureFlowHref = setId.trim()
+    ? `/dashboard/picture-flow?set=${encodeURIComponent(setId.trim())}`
     : "/dashboard/picture-flow";
 
   function generateButton(layer: PhotoScratchLayerType, label: string) {
@@ -1478,9 +2071,10 @@ function CardPhotosPanel({
     const needsBackground = layer === "bikini" && !hasApprovedBackground;
     const needsBikini = layer === "clothes" && !hasApprovedBikini;
     const nothingToFill = !hasPending && eligible.length === 0;
-    const blocked = needsSource || needsBackground || needsBikini || nothingToFill;
+    const blocked = needsSource || needsBackground || needsBikini || nothingToFill || slotConfig.length === 0;
     let title = "";
-    if (needsSource) title = "Set Flow source image in Setup first";
+    if (slotConfig.length === 0) title = "Configure the slots first";
+    else if (needsSource) title = "Set Flow source image in Setup first";
     else if (needsBackground) title = "Approve backgrounds first, then bikinis";
     else if (needsBikini) title = "Approve bikinis first so top matches";
     else if (nothingToFill) {
@@ -1493,14 +2087,16 @@ function CardPhotosPanel({
       }
     }
     let buttonLabel: string;
-    if (busy) buttonLabel = `Generating ${label}…`;
+    const run = genJobs[layer];
+    if (busy && run) buttonLabel = `Generating ${run.index}/${run.total}…`;
+    else if (busy) buttonLabel = `Generating ${label}…`;
     else if (hasPending) buttonLabel = `Regenerate ${label}`;
     else if (eligible.length === 0) buttonLabel = `Generate ${label}`;
     else buttonLabel = `Generate ${eligible.length} ${label}`;
     return (
       <Button
         key={layer}
-        disabled={!cardId.trim() || busy || blocked}
+        disabled={!setId.trim() || busy || blocked}
         size="2"
         type="button"
         title={title || undefined}
@@ -1518,84 +2114,83 @@ function CardPhotosPanel({
     const pendingKey = PENDING_KEY[layer];
     const approvedKey = layer as keyof PhotoScratchSlot;
     const pendingSlots = slots.filter((s) => Boolean(s[pendingKey]));
-    if (pendingSlots.length === 0 && !genJobs[layer]) return null;
+    const run = genJobs[layer];
+    if (pendingSlots.length === 0 && !run) return null;
+    const current = run ? slots.find((slot) => slot.id === run.slotId) : undefined;
 
     return (
       <Flex key={layer} direction="column" gap="3">
-        {genJobs[layer] ? (
+        {run ? (
           <Callout.Root color="blue">
             <Callout.Text weight="bold">
-              Generating {LAYER_LABEL[layer]} — this can take a few minutes.
+              {title} {run.index} of {run.total}
+              {current ? ` — ${current.label}` : ""}
             </Callout.Text>
-            {(genJobs[layer]?.logs.length ?? 0) > 0 ? (
-              <Box
-                asChild
-                mt="2"
-                style={{
-                  maxHeight: 120,
-                  overflow: "auto",
-                  fontFamily: "ui-monospace, monospace",
-                  fontSize: 12,
-                  whiteSpace: "pre-wrap",
-                }}
-              >
-                <pre>{(genJobs[layer]?.logs ?? []).slice(-8).join("\n")}</pre>
-              </Box>
-            ) : null}
+            <Callout.Text>
+              {run.done} finished. Each picture shows up here as soon as it is ready.
+            </Callout.Text>
           </Callout.Root>
         ) : null}
 
-        {pendingSlots.length > 0 ? (
+        {pendingSlots.length > 0 || run ? (
           <>
-            <Callout.Root color="amber">
-              <Callout.Text weight="bold">
-                {title} — approve or skip each one.
-              </Callout.Text>
-            </Callout.Root>
+            {pendingSlots.length > 0 ? (
+              <Callout.Root color="amber">
+                <Callout.Text weight="bold">
+                  {title} — approve or skip each one.
+                </Callout.Text>
+              </Callout.Root>
+            ) : null}
             <Grid columns={{ initial: "2", sm: "3", md: "5" }} gap="3">
               {slots.map((slot) => {
-                const pendingSrc = slot[pendingKey] as string | undefined;
+                const choices = pendingChoices(slot, layer);
                 const approvedSrc = slot[approvedKey] as string | undefined;
-                if (pendingSrc) {
+                if (choices.length > 0) {
                   return (
                     <Box key={`${layer}-${slot.id}`}>
-                      <Box style={{ position: "relative", borderRadius: 8, overflow: "hidden" }}>
-                        <img
-                          alt={slot.label}
-                          src={pendingSrc}
-                          style={{
-                            width: "100%",
-                            display: "block",
-                            aspectRatio: "9/16",
-                            objectFit: "cover",
-                          }}
-                        />
-                      </Box>
-                      <Text as="div" size="1" color="gray" mt="1" mb="1">
-                        {slot.label}
-                      </Text>
-                      <Flex gap="1">
-                        <Button
-                          size="1"
-                          type="button"
-                          style={{ flex: 1 }}
-                          onClick={() => void handleApprove(slot.id, layer)}
-                        >
-                          <Check {...iconProps} />
-                          Use
-                        </Button>
-                        <Button
-                          color="red"
-                          size="1"
-                          type="button"
-                          variant="soft"
-                          style={{ flex: 1 }}
-                          onClick={() => void handleReject(slot.id, layer)}
-                        >
-                          <X {...iconProps} />
-                          Skip
-                        </Button>
-                      </Flex>
+                      <Grid columns={choices.length > 1 ? "2" : "1"} gap="1">
+                        {choices.map((choice) => (
+                          <Box key={choice.model || choice.src}>
+                            <Box style={{ position: "relative", borderRadius: 8, overflow: "hidden" }}>
+                              <img
+                                alt={choice.label || slot.label}
+                                src={choice.src}
+                                style={{
+                                  width: "100%",
+                                  display: "block",
+                                  aspectRatio: "9/16",
+                                  objectFit: "cover",
+                                }}
+                              />
+                            </Box>
+                            <Text as="div" size="1" color="gray" mt="1" mb="1">
+                              {slot.label}
+                              {choice.label ? ` · ${choice.label}` : ""}
+                            </Text>
+                            <Button
+                              size="1"
+                              type="button"
+                              style={{ width: "100%" }}
+                              onClick={() => void handleApprove(slot.id, layer, choice.model)}
+                            >
+                              <Check {...iconProps} />
+                              Use
+                            </Button>
+                          </Box>
+                        ))}
+                      </Grid>
+                      <Button
+                        color="red"
+                        mt="1"
+                        size="1"
+                        type="button"
+                        variant="soft"
+                        style={{ width: "100%" }}
+                        onClick={() => void handleReject(slot.id, layer)}
+                      >
+                        <X {...iconProps} />
+                        Skip
+                      </Button>
                     </Box>
                   );
                 }
@@ -1630,10 +2225,15 @@ function CardPhotosPanel({
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "center",
+                      flexDirection: "column",
+                      gap: 8,
                     }}
                   >
+                    {run?.slotId === slot.id ? (
+                      <Loader2 size={22} strokeWidth={1.5} className="spin" color="var(--accent-9)" />
+                    ) : null}
                     <Text color="gray" size="1">
-                      {slot.label}
+                      {run?.slotId === slot.id ? "Generating…" : slot.label}
                     </Text>
                   </Box>
                 );
@@ -1651,8 +2251,8 @@ function CardPhotosPanel({
         <Box>
           <Heading size="3">Photo Scratch cards</Heading>
           <Text color="gray" size="2">
-            Order: Background → Bikini → Top. Bikini puts the girl into each card&apos;s background
-            with a different pose; Top keeps that same pose (needed for scratch alignment).
+            Order: configure each slot, then generate. Background → Bikini → Top. The top keeps
+            the bikini pose so scratch holes stay aligned.
           </Text>
           <Flex align="center" gap="2" mt="2" wrap="wrap">
             <Badge color={layersCompleteCount > 0 ? "green" : "gray"} variant="soft">
@@ -1664,6 +2264,9 @@ function CardPhotosPanel({
             >
               Done: {photoScratchDoneCount}/10
             </Badge>
+            <Badge color={clothesRefCount > 0 ? "blue" : "gray"} variant="soft">
+              Clothes ref: {clothesRefCount}/10
+            </Badge>
             <Text color="gray" size="1">
               Upload 3 layers per card, then Create game → Picture Flow (cutout / mesh /
               symbols). Done = match + cutout + mesh + symbols.
@@ -1671,9 +2274,6 @@ function CardPhotosPanel({
           </Flex>
         </Box>
         <Flex gap="2" wrap="wrap">
-          {generateButton("background", "backgrounds")}
-          {generateButton("bikini", "bikinis")}
-          {generateButton("clothes", "tops")}
           <Button
             color="gray"
             size="2"
@@ -1706,50 +2306,242 @@ function CardPhotosPanel({
         </Flex>
       </Flex>
 
-      <Flex align="end" gap="3" mb="4" wrap="wrap">
-        <Box style={{ minWidth: 160 }}>
-          <Text as="div" size="1" weight="medium" mb="1">
-            AI provider
-          </Text>
-          <Select.Root
-            value={psProvider}
-            onValueChange={(value) => {
-              const next = value as AiProvider;
-              setPsProviderTouched(true);
-              setPsProvider(next);
-              if (next === "wavespeed") setPsImageModel("seedream-v5-lite");
+      {catalog ? (
+        <Dialog.Root open={optionsOpen} onOpenChange={setOptionsOpen}>
+          <Dialog.Content
+            style={{
+              maxWidth: 880,
+              maxHeight: "calc(100vh - 32px)",
+              overflow: "auto",
             }}
           >
-            <Select.Trigger />
-            <Select.Content>
-              <Select.Item value="xai">x.ai</Select.Item>
-              <Select.Item value="wavespeed">WaveSpeed</Select.Item>
-            </Select.Content>
-          </Select.Root>
-        </Box>
-        {psProvider === "wavespeed" ? (
-          <Box style={{ minWidth: 200 }}>
-            <Text as="div" size="1" weight="medium" mb="1">
-              Image model
+            <Dialog.Title>Pose, lighting, and position options</Dialog.Title>
+            <Dialog.Description size="2" mb="3">
+              Add, edit, or delete choices. Changes are saved when you leave a field.
+            </Dialog.Description>
+            <Grid columns={{ initial: "1", md: "3" }} gap="3">
+              {(
+                [
+                  ["poses", "Poses"],
+                  ["scenes", "Lighting"],
+                  ["placements", "Positions"],
+                ] as const
+              ).map(([group, title]) => (
+                <Box key={group}>
+                  <Flex align="center" justify="between" gap="2" mb="2">
+                    <Text size="2" weight="bold">
+                      {title}
+                    </Text>
+                    <Button
+                      color="gray"
+                      size="1"
+                      type="button"
+                      variant="soft"
+                      onClick={() => addVariationOption(group)}
+                    >
+                      Add
+                    </Button>
+                  </Flex>
+                  <Flex direction="column" gap="2">
+                    {catalog[group].map((option, index) => (
+                      <Flex key={`${group}-${index}`} align="center" gap="1">
+                        <TextField.Root
+                          style={{ flex: "0 0 110px" }}
+                          value={option.label}
+                          onChange={(event) =>
+                            editVariationOption(group, index, "label", event.currentTarget.value)
+                          }
+                          onBlur={() => {
+                            const next = catalogRef.current;
+                            if (next) void persistVariationCatalog(next);
+                          }}
+                        />
+                        <TextField.Root
+                          style={{ flex: "1 1 auto" }}
+                          value={option.text}
+                          onChange={(event) =>
+                            editVariationOption(group, index, "text", event.currentTarget.value)
+                          }
+                          onBlur={() => {
+                            const next = catalogRef.current;
+                            if (next) void persistVariationCatalog(next);
+                          }}
+                        />
+                        <Button
+                          color="gray"
+                          size="1"
+                          type="button"
+                          variant="ghost"
+                          onClick={() => deleteVariationOption(group, index)}
+                        >
+                          <X {...iconProps} />
+                        </Button>
+                      </Flex>
+                    ))}
+                  </Flex>
+                </Box>
+              ))}
+            </Grid>
+          </Dialog.Content>
+        </Dialog.Root>
+      ) : null}
+
+      {catalog && slotConfig.length > 0 ? (
+        <Box mb="4" style={{ overflowX: "auto" }}>
+          <Flex align="center" justify="between" gap="2" mb="2" wrap="wrap">
+            <Box>
+              <Text as="div" size="2" weight="bold">
+                Slots
+              </Text>
+              <Text as="div" color="gray" size="1">
+                Set pose, lighting, and position first. Generate uses this list.
+              </Text>
+            </Box>
+            <Flex gap="2" wrap="wrap">
+              <Button
+                color="gray"
+                size="1"
+                type="button"
+                variant="soft"
+                onClick={() => setOptionsOpen(true)}
+              >
+                Edit options
+              </Button>
+              <Button color="gray" size="1" type="button" variant="soft" onClick={shuffleSlotPoses}>
+                <Shuffle {...iconProps} />
+                Shuffle poses
+              </Button>
+            </Flex>
+          </Flex>
+          <Flex align="center" gap="2" mb="1">
+            <Text size="1" style={{ width: 28 }} weight="bold">
+              #
             </Text>
-            <Select.Root
-              value={psImageModel}
-              onValueChange={(value) => {
-                setPsProviderTouched(true);
-                setPsImageModel(value as SourceImageModel);
-              }}
-            >
-              <Select.Trigger />
-              <Select.Content>
-                <Select.Item value="grok-imagine">Grok Imagine</Select.Item>
-                <Select.Item value="seedream-v5-lite">Seedream v5.0 Lite</Select.Item>
-              </Select.Content>
-            </Select.Root>
+            <Text size="1" style={{ flex: "0 0 200px" }} weight="bold">
+              Pose
+            </Text>
+            <Text size="1" style={{ flex: "1 1 auto" }} weight="bold">
+              Pose text
+            </Text>
+            <Text size="1" style={{ flex: "0 0 180px" }} weight="bold">
+              Lighting
+            </Text>
+            <Text size="1" style={{ flex: "0 0 180px" }} weight="bold">
+              Position
+            </Text>
+          </Flex>
+          <Flex direction="column" gap="1" mb="3">
+            {slotConfig.map((row) => (
+              <Flex key={row.slotId} align="center" gap="2">
+                <Text size="2" style={{ width: 28 }} weight="bold">
+                  {photoNumber(row.slotId)}
+                </Text>
+                <VariationSelect
+                  compact
+                  label="Pose"
+                  options={catalog.poses}
+                  value={row.pose}
+                  onChange={(next) => updateSlotConfig(row.slotId, "pose", next)}
+                />
+                <TextField.Root
+                  style={{ flex: "1 1 auto" }}
+                  value={row.pose}
+                  onChange={(event) => updateSlotConfig(row.slotId, "pose", event.currentTarget.value)}
+                />
+                <Box style={{ flex: "0 0 180px", minWidth: 0 }}>
+                  <VariationSelect
+                    compact
+                    fill
+                    label="Lighting"
+                    options={catalog.scenes}
+                    value={row.scene}
+                    onChange={(next) => updateSlotConfig(row.slotId, "scene", next)}
+                  />
+                </Box>
+                <Box style={{ flex: "0 0 180px", minWidth: 0 }}>
+                  <VariationSelect
+                    compact
+                    fill
+                    label="Position"
+                    options={catalog.placements}
+                    value={row.placement}
+                    onChange={(next) => updateSlotConfig(row.slotId, "placement", next)}
+                  />
+                </Box>
+              </Flex>
+            ))}
+          </Flex>
+          <Flex gap="2" wrap="wrap">
+            {generateButton("background", "backgrounds")}
+            {generateButton("bikini", "bikinis")}
+            {generateButton("clothes", "tops")}
+          </Flex>
+          <Box mt="4">
+            <Flex direction="column" gap="5">
+              {reviewSection("background", "Background")}
+              {reviewSection("bikini", "Bikini")}
+              {reviewSection("clothes", "Top")}
+            </Flex>
           </Box>
-        ) : null}
+        </Box>
+      ) : null}
+
+      <Text color="gray" size="1" mb="3" as="p">
+        Each picture is made twice: Grok and Seedream. Pick one. {IMAGE_TOKEN_HELP}{" "}
+        Main photo {image.trim() ? "is set" : "is missing — add it in Setup"}. Bikini{" "}
+        {bikiniImage.trim() || slots.some((slot) => slot.bikini) ? "is set" : "is not set yet"}.
+        Theme uniform{" "}
+        {uniformImage.trim() || slots.some((slot) => slot.clothes_ref)
+          ? "is set"
+          : "is not set yet"}
+        .
+      </Text>
+
+      <Flex align="end" gap="3" mb="4" wrap="wrap">
+        <Box style={{ flex: "1 1 320px", minWidth: 0 }}>
+          <Text as="div" size="1" weight="medium" mb="1">
+            Theme uniform
+          </Text>
+          <FilePathPicker
+            accept="image/*"
+            placeholder="Upload a uniform photo or paste a path"
+            preview="image"
+            previewLabel="Theme uniform"
+            previewSize="compact"
+            value={clothesRefDraft}
+            onChange={setClothesRefDraft}
+            onError={(msg) => {
+              setPanelError(msg);
+              if (msg) onError(msg);
+            }}
+          />
+        </Box>
+        <Flex gap="2" wrap="wrap">
+          <Button
+            disabled={!setId.trim() || !clothesRefDraft.trim() || clothesRefBusy}
+            size="2"
+            type="button"
+            onClick={() => void handleClothesRefAll(clothesRefDraft)}
+          >
+            {clothesRefBusy ? <Loader2 {...iconProps} className="spin" /> : <Check {...iconProps} />}
+            Apply to all cards
+          </Button>
+          <Button
+            color="gray"
+            disabled={!setId.trim() || clothesRefCount === 0 || clothesRefBusy}
+            size="2"
+            type="button"
+            variant="soft"
+            onClick={() => void handleClothesRefAll("")}
+          >
+            <X {...iconProps} />
+            Clear all
+          </Button>
+        </Flex>
         <Text color="gray" size="1" style={{ maxWidth: 400 }}>
-          Dropdown follows the next step (bikini → WaveSpeed + Seedream; backgrounds & tops →
-          x.ai). Change it to override all layers. If x.ai blocks, switch to WaveSpeed.
+          Tops copy this outfit (captioned by Grok vision, needs XAI_API_KEY). Use{" "}
+          <strong>Ref</strong> on a card&apos;s Top tile to set one card only. No reference =
+          random themed costume per card.
         </Text>
       </Flex>
 
@@ -1803,7 +2595,10 @@ function CardPhotosPanel({
                     ? "Bikini (place girl onto approved background)"
                     : "Bikini (studio; uses background once you approve one)",
                 ],
-                ["clothes", "Top (dress over bikini — keep same scene)"],
+                [
+                  "clothes",
+                  "Top (dress over bikini — keep same scene; a clothes reference replaces the costume wording)",
+                ],
               ] as const
             ).map(([layer, label]) => (
               <label key={layer}>
@@ -1814,9 +2609,12 @@ function CardPhotosPanel({
                   className="dashboard-textarea"
                   rows={3}
                   value={prompts[layer]}
-                  onChange={(event) =>
-                    setPrompts((prev) => ({ ...prev, [layer]: event.currentTarget.value }))
-                  }
+                  onChange={(event) => {
+                    // Read the value now. React applies this update during the
+                    // next render, after currentTarget has been cleared.
+                    const value = event.currentTarget.value;
+                    setPrompts((prev) => ({ ...prev, [layer]: value }));
+                  }}
                 />
               </label>
             ))}
@@ -1845,11 +2643,6 @@ function CardPhotosPanel({
         </Text>
       ) : (
         <Flex direction="column" gap="5">
-          {reviewSection("bikini", "Bikini review")}
-          {reviewSection("clothes", "Top review")}
-          {reviewSection("background", "Background review")}
-
-          {/* Keep approved slots visible even while another layer is generating / pending review. */}
           {hasAnyLayer ? (
             <Flex direction="column" gap="4">
               <Text size="2" weight="bold">
@@ -1877,6 +2670,18 @@ function CardPhotosPanel({
                       {index + 1}. {slot.label}
                     </Text>
                     <Flex align="center" gap="2" wrap="wrap">
+                      <SlotPriceInput
+                        value={slot.card_price}
+                        onCommit={(next) => handleSlotPriceCommit(slot.id, next)}
+                      />
+                      {slot.status ? (
+                        <SlotStatusControl
+                          setId={setId.trim()}
+                          slotId={slot.id}
+                          status={slot.status}
+                          onSaved={(next) => handleSlotStatusSaved(slot.id, next)}
+                        />
+                      ) : null}
                       <Badge color={status.color} variant="soft">
                         {status.label}
                       </Badge>
@@ -1905,30 +2710,32 @@ function CardPhotosPanel({
                       } else if (layer === "clothes" && !slot.bikini) {
                         aiBlockedReason = "Generate/approve bikini on this card first";
                       }
-                      const layerAi = resolvePsAi(layer);
                       return (
                         <SlotLayerUpload
                           key={layer}
-                          cardId={cardId.trim()}
+                          setId={setId.trim()}
                           slotId={slot.id}
                           layer={layer}
                           src={slot[layer]}
                           theme={theme}
-                          sourceImage={image.trim()}
-                          aiProvider={layerAi.provider}
-                          sourceImageModel={layerAi.imageModel}
-                          prompt={slotLayerPrompt(slot, layer) || prompts[layer]}
                           slotPrompt={slotLayerPrompt(slot, layer)}
                           aiBlockedReason={aiBlockedReason}
-                          busy={layerBusy}
+                          busy={layerBusy || Boolean(genJobs[layer])}
+                          generating={genJobs[layer]?.slotId === slot.id}
                           onUpdate={handleSlotUpdate}
                           onError={(msg) => {
                             setPanelError(msg);
                             onError(msg);
                           }}
-                          onSlotAiDone={() => void refreshSlots(true)}
+                          onAskGenerate={() => void startGenerate(layer, slot.id)}
                           onSlotPromptBlur={(id, layerType, value) =>
                             void handleSlotPromptBlur(id, layerType, value)
+                          }
+                          clothesRef={layer === "clothes" ? slot.clothes_ref : undefined}
+                          onClothesRefChange={
+                            layer === "clothes"
+                              ? (id, nextImage) => handleClothesRefChange(nextImage, id)
+                              : undefined
                           }
                         />
                       );
@@ -1942,10 +2749,8 @@ function CardPhotosPanel({
 
           {!hasAnyPending && !anyGenBusy && !hasAnyLayer ? (
             <Text color="gray" size="2">
-              Start with <strong>Generate backgrounds</strong> (empty scene), approve, then{" "}
-              <strong>Generate bikinis</strong> (girl onto that scene), then{" "}
-              <strong>Generate tops</strong>. Delete any you dislike — the button shows how many
-              empty slots will be filled.
+              Configure the slots above, then <strong>Generate backgrounds</strong>. Approve those,
+              then generate bikinis, then tops.
             </Text>
           ) : null}
         </Flex>
@@ -1954,20 +2759,58 @@ function CardPhotosPanel({
   );
 }
 
+function PromptSaveRow({
+  dirty,
+  saving,
+  onSave,
+}: {
+  dirty: boolean;
+  saving: boolean;
+  onSave: () => Promise<void>;
+}) {
+  return (
+    <Flex align="center" gap="2" wrap="wrap">
+      <Button
+        disabled={saving}
+        size="1"
+        type="button"
+        variant={dirty ? "solid" : "soft"}
+        onClick={() => void onSave().catch(() => undefined)}
+      >
+        {saving ? "Saving…" : "Save prompts"}
+      </Button>
+      <Text color={dirty ? "orange" : "gray"} size="1">
+        {dirty
+          ? "Unsaved — Save or Re-run so the next generation uses this text."
+          : "Prompts saved on this card."}
+      </Text>
+    </Flex>
+  );
+}
+
 export function RunMode(props: RunModeProps) {
+  const { models } = useGenerationCatalog();
   const {
     flow,
     jobs,
     canUseGrok,
     canUseSourceAi,
     canUseWavespeed,
+    kleinReady,
     aiProvider,
     sourceImageModel,
+    onSourceImageModelChange,
     backgroundVideoModel,
     dressVideoModel,
+    overlapPrompt,
+    overlapPromptEnabled,
     enhancePrompt,
     image,
     theme,
+    picturePrompts,
+    pictureVariationCount,
+    pictureCompareMode,
+    pictureModels,
     backgroundMotionPrompt,
     dressPrompt,
     dressReferenceImage,
@@ -1979,33 +2822,33 @@ export function RunMode(props: RunModeProps) {
     resolution,
     tracker,
     meshTune,
-    sourceMode,
-    sourcePrompt,
     faceImage,
-    baseImage,
+    bikiniImage,
     onImageChange,
     onThemeChange,
     onApplyThemeToPrompts,
+    onPicturePromptsChange,
+    onPictureVariationCountChange,
+    onPictureCompareModeChange,
+    onPictureModelsChange,
     onBackgroundMotionPromptChange,
     onDressPromptChange,
     onDressReferenceImageChange,
     onCardIdChange,
     onCardLabelChange,
-    onWriteWebmChange,
-    onCompressPresetChange,
     onTrackerChange,
     onMeshTuneChange,
     onResolutionChange,
-    onSourceModeChange,
-    onSourcePromptChange,
     onFaceImageChange,
-    onBaseImageChange,
-    onAiProviderChange,
-    onSourceImageModelChange,
+    onBikiniImageChange,
     onBackgroundVideoModelChange,
     onDressVideoModelChange,
+    onOverlapPromptChange,
+    onOverlapPromptEnabledChange,
     onEnhancePromptChange,
-    onApplyDraft,
+    promptsDirty,
+    draftSaving,
+    onSaveDraft,
     onRefreshJobs,
     onRefreshAssets,
     onError,
@@ -2021,11 +2864,37 @@ export function RunMode(props: RunModeProps) {
   const [manualBackground, setManualBackground] = useState("");
   const [manualForeground, setManualForeground] = useState("");
   const [importBusy, setImportBusy] = useState(false);
-  const [showFaceSwapPrompt, setShowFaceSwapPrompt] = useState(false);
+  const [cardMediaRevision, setCardMediaRevision] = useState(0);
+  const [manualDress, setManualDress] = useState("");
+  const [manualPicture, setManualPicture] = useState("");
+  const [useOwnPicture, setUseOwnPicture] = useState(false);
+  const [pictureImportNote, setPictureImportNote] = useState<{ ok: boolean; text: string } | null>(
+    null,
+  );
   const [showMeshAdvanced, setShowMeshAdvanced] = useState(false);
-  const [sourceJobHandledId, setSourceJobHandledId] = useState("");
   const [compareTracker, setCompareTracker] = useState<MeshTracker>("cotracker");
   const [themes, setThemes] = useState<ThemeInfo[]>([]);
+
+  useEffect(() => {
+    const tokens = pictureImageTokens(image, bikiniImage);
+    const next = normalizePicturePrompts(picturePrompts, theme).map((text) =>
+      ensureImageTokens(text, tokens),
+    ) as PicturePrompts;
+    if (next.some((text, index) => text !== picturePrompts[index])) {
+      onPicturePromptsChange(next);
+    }
+  }, [bikiniImage, image, onPicturePromptsChange, picturePrompts, theme]);
+
+  const picturePicked = Boolean(
+    flowState?.picture_choice || flowState?.approved?.includes("picture"),
+  );
+  useEffect(() => {
+    const tokens = pictureImageTokens(image, bikiniImage);
+    if (picturePicked) tokens.push("@image3");
+    if (dressReferenceImage.trim()) tokens.push("@image4");
+    const next = ensureImageTokens(dressPrompt, tokens);
+    if (next !== dressPrompt) onDressPromptChange(next);
+  }, [bikiniImage, dressPrompt, dressReferenceImage, image, onDressPromptChange, picturePicked]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2040,20 +2909,6 @@ export function RunMode(props: RunModeProps) {
       cancelled = true;
     };
   }, []);
-
-  const sourceImageJob = useMemo(() => {
-    const scoped = jobs.filter(
-      (job) => job.kind === "generate-source-image" && job.command[1] === cardId.trim(),
-    );
-    return (
-      scoped.find((job) => job.status === "running" || job.status === "queued") ??
-      scoped[0] ??
-      null
-    );
-  }, [jobs, cardId]);
-
-  const sourceImageBusy =
-    sourceImageJob?.status === "running" || sourceImageJob?.status === "queued";
 
   const stepJob = useMemo(() => {
     const scoped = jobs.filter(
@@ -2084,7 +2939,7 @@ export function RunMode(props: RunModeProps) {
   const meshStepApproved = flowState?.steps.mesh?.status === "approved";
   const meshInReview = flowState?.steps.mesh?.status === "review";
   // Only pin while the user still needs to pick a tracker. After approve, let
-  // the pipeline advance to Place symbols / Compress.
+  // the pipeline advance to Finalize / Place symbols.
   const meshComparePin = meshInReview && meshCompareCount >= 1;
 
   const [meshFocusOverride, setMeshFocusOverride] = useState(false);
@@ -2094,6 +2949,11 @@ export function RunMode(props: RunModeProps) {
   const handledMeshJobId = useRef("");
   // Tracks which card async flow-state fetches belong to.
   const desiredFlowCardIdRef = useRef(cardId.trim());
+  const ownPictureManualRef = useRef(false);
+  const syncedPictureUploadedRef = useRef<boolean | null>(null);
+  // Bumped when the operator approves or rejects, so an older state fetch
+  // cannot paint the clip as still waiting and ask for a second approval.
+  const flowStateEpochRef = useRef(0);
 
   const runningStep = useMemo(() => {
     if (!stepJob || stepJob.status === "queued" || stepJob.status === "running") {
@@ -2119,19 +2979,27 @@ export function RunMode(props: RunModeProps) {
     return null;
   }, [stepJob]);
 
+  const applyFlowState = (next: VideoFlowState) => {
+    flowStateEpochRef.current += 1;
+    setFlowState(next);
+  };
+
   const refreshFlowState = async () => {
     const id = cardId.trim();
     if (!id) {
       setFlowState(null);
       return;
     }
+    const epoch = flowStateEpochRef.current;
     try {
       const data = await api<VideoFlowState>(`/api/video-flow/${encodeURIComponent(id)}/state`);
-      // Ignore late responses from a previous card.
+      // Ignore late responses from a previous card or from before an approve.
       if (desiredFlowCardIdRef.current !== id) return;
+      if (flowStateEpochRef.current !== epoch) return;
       setFlowState(data);
     } catch (caught) {
       if (desiredFlowCardIdRef.current !== id) return;
+      if (flowStateEpochRef.current !== epoch) return;
       setFlowState(null);
       onError(caught instanceof Error ? caught.message : String(caught));
     }
@@ -2199,37 +3067,12 @@ export function RunMode(props: RunModeProps) {
   }, [meshCandidateJob?.id, meshCandidateJob?.status, stepJob?.id, stepToNodeMap]);
 
   useEffect(() => {
-    if (activeRunningStep !== "mesh" && !meshCandidateRunning) return;
+    if (!activeRunningStep && !meshCandidateRunning) return;
     const timer = window.setInterval(() => {
       void refreshFlowState();
     }, 4000);
     return () => window.clearInterval(timer);
   }, [activeRunningStep, meshCandidateRunning, cardId]);
-
-  useEffect(() => {
-    if (!sourceImageJob || sourceImageJob.status !== "succeeded") return;
-    if (sourceJobHandledId === sourceImageJob.id) return;
-    const id = cardId.trim();
-    if (!id) return;
-    setSourceJobHandledId(sourceImageJob.id);
-    void (async () => {
-      try {
-        const data = await api<{ draft: NonNullable<Parameters<typeof storedDraftFromApi>[0]> }>(
-          `/api/video-flow/${encodeURIComponent(id)}/draft`,
-        );
-        if (desiredFlowCardIdRef.current !== id) return;
-        const parsed = storedDraftFromApi(data.draft);
-        if (parsed && parsed.cardId === id) onApplyDraft(parsed);
-        if (desiredFlowCardIdRef.current !== id) return;
-        const stateData = await api<VideoFlowState>(`/api/video-flow/${encodeURIComponent(id)}/state`);
-        if (desiredFlowCardIdRef.current !== id) return;
-        setFlowState(stateData);
-      } catch (caught) {
-        if (desiredFlowCardIdRef.current !== id) return;
-        onError(caught instanceof Error ? caught.message : String(caught));
-      }
-    })();
-  }, [cardId, onApplyDraft, onError, sourceImageJob, sourceJobHandledId]);
 
   // Intentionally no auto-reject on image change. Draft loads / card switches
   // used to look like edits and wipe published cards. Use Remake step instead.
@@ -2243,6 +3086,23 @@ export function RunMode(props: RunModeProps) {
       setActiveNode(stepToNodeMap.mesh);
     }
   }, [failedStep, shouldPinMesh, stepToNodeMap]);
+
+  // Mesh just became approved (job auto-approve or tracker pick): leave the mesh
+  // panel for Place symbols. Only on a live transition, so reopening an approved
+  // card or revisiting the mesh node doesn't bounce.
+  const prevMeshStatusRef = useRef({ card: "", status: "" });
+  useEffect(() => {
+    const card = cardId.trim();
+    const status = flowState?.steps.mesh?.status ?? "";
+    const prev = prevMeshStatusRef.current;
+    prevMeshStatusRef.current = { card, status };
+    if (prev.card !== card || !prev.status || status !== "approved" || prev.status === status) return;
+    const meshNode = stepToNodeMap.mesh;
+    const symbolsNode = stepToNodeMap.symbols;
+    if (!meshNode || !symbolsNode || flowState?.steps.symbols?.status !== "ready") return;
+    setMeshFocusOverride(true);
+    setActiveNode((current) => (current === meshNode ? symbolsNode : current));
+  }, [flowState, cardId, stepToNodeMap]);
 
   useEffect(() => {
     if (!staleRunningStep || !stepJob) return;
@@ -2275,6 +3135,7 @@ export function RunMode(props: RunModeProps) {
     ((stepJob?.status === "running" || stepJob?.status === "queued") && !staleRunningStep) ||
     meshCandidateRunning ||
     flowBusy;
+  const ownPictureControlsDisabled = jobBusy || effectiveRunningStep === "picture";
 
   const firstActionStep = useMemo(() => {
     if (!flowState) return flow.pipeline[0] ?? null;
@@ -2296,17 +3157,27 @@ export function RunMode(props: RunModeProps) {
           : null;
   const actionStepState = actionStep ? flowState?.steps[actionStep] : undefined;
   const actionPreviewArtifacts = actionStepState?.artifacts ?? [];
+  const backgroundModel = findGenerationModel(models, "background_video", backgroundVideoModel);
+  const dressModel = findGenerationModel(models, "dress_video", dressVideoModel);
+  const sourceImageSpec = findGenerationModel(models, "source_image", sourceImageModel);
+  const kleinSource = sourceImageSpec?.adapter === "flux_klein_image";
+  const sourceImageLabel = sourceImageSpec?.label || "the selected model";
+  const backgroundOnWavespeed = backgroundModel
+    ? backgroundModel.provider === "wavespeed"
+    : backgroundVideoModel === "wan-2.2-spicy";
+  const dressOnWavespeed = dressModel
+    ? dressModel.provider === "wavespeed"
+    : isWavespeedDressVideoModel(dressVideoModel);
   const actionNeedsGrok =
-    (actionStep === "dress" && dressVideoModel === "grok-imagine") ||
-    (actionStep === "background" && backgroundVideoModel === "grok-imagine");
+    (actionStep === "dress" && !dressOnWavespeed) ||
+    (actionStep === "background" && !backgroundOnWavespeed);
   const actionNeedsWavespeed =
-    (actionStep === "dress" && dressVideoModel === "wan-2.2-video-edit") ||
-    (actionStep === "background" && backgroundVideoModel === "wan-2.2-spicy");
-  const canUseBackgroundVideo =
-    backgroundVideoModel === "wan-2.2-spicy" ? canUseWavespeed : canUseGrok;
-  const canUseDressVideo =
-    dressVideoModel === "wan-2.2-video-edit" ? canUseWavespeed : canUseGrok;
-  const actionIsInteractive = actionStep === "symbols" || actionStep === "trim";
+    (actionStep === "dress" && dressOnWavespeed) ||
+    (actionStep === "background" && backgroundOnWavespeed);
+  const canUseBackgroundVideo = backgroundOnWavespeed ? canUseWavespeed : canUseGrok;
+  const canUseDressVideo = dressOnWavespeed ? canUseWavespeed : canUseGrok;
+  const actionIsInteractive =
+    actionStep === "symbols" || actionStep === "boomerang";
 
   const meshCompareArtifacts = useMemo((): MeshCompareEntry[] => {
     if (flowState?.mesh_compare?.length) {
@@ -2340,81 +3211,90 @@ export function RunMode(props: RunModeProps) {
       (stepJob?.status === "running" || stepJob?.status === "queued")) ||
     meshCandidateRunning;
 
-  const stepPayload = {
+  const showStepLoading = Boolean(
+    activeStep && LOADING_PANEL_STEPS.has(activeStep) && effectiveRunningStep === activeStep,
+  );
+  const runningTiming =
+    showStepLoading && activeStep ? flowState?.timings?.steps?.[activeStep] : undefined;
+  // A finished run still has started_at. Ignore it until this run's stamp replaces it.
+  const runningStartedAt =
+    runningTiming && typeof runningTiming.started_at === "number" && !runningTiming.ended_at
+      ? runningTiming.started_at
+      : null;
+
+  const stepPayload = flowStepBody({
     image,
     theme,
-    background_motion_prompt: backgroundMotionPrompt,
-    foreground_motion_prompt: backgroundMotionPrompt,
-    dress_prompt: dressPrompt,
-    dress_reference_image: dressReferenceImage,
-    card_id: cardId.trim(),
-    card_label: cardLabel.trim(),
-    model_id: modelId.trim(),
+    picturePrompts,
+    backgroundMotionPrompt,
+    dressPrompt,
+    dressReferenceImage,
+    cardId: cardId.trim(),
+    cardLabel: cardLabel.trim(),
+    modelId: modelId.trim(),
     resolution,
-    enhance_dress_prompt: enhancePrompt,
+    enhanceDressPrompt: enhancePrompt,
     tracker,
-    write_webm: writeWebm,
-    compress_preset: compressPreset,
-    mesh_tune: meshTuneToApi(meshTune),
-    source_mode: sourceMode,
-    source_prompt: sourcePrompt,
-    face_image: faceImage,
-    base_image: baseImage,
+    writeWebm,
+    compressPreset,
+    meshTune,
+    faceImage,
+    bikiniImage,
+    picturePicked,
     provider: aiProvider,
-    image_model: sourceImageModel,
-    background_video_model: backgroundVideoModel,
-    dress_video_model: dressVideoModel,
-  };
+    imageModel: sourceImageModel,
+    backgroundVideoModel,
+    dressVideoModel,
+    overlapPrompt,
+    overlapPromptEnabled,
+  });
 
-  const stepApiReady =
-    actionStep === "background"
-      ? canUseBackgroundVideo
-      : actionStep === "dress"
-        ? canUseDressVideo
-        : true;
-
-  const canGeneratePromptImage = Boolean(cardId.trim() && canUseSourceAi && !sourceImageBusy);
-  const canGenerateFaceSwap = Boolean(
-    cardId.trim() && baseImage.trim() && faceImage.trim() && canUseSourceAi && !sourceImageBusy,
-  );
-
-  async function generateSourceImage(mode: "prompt" | "face_swap") {
+  const flowStateForCard =
+    flowState && flowState.card_id === cardId.trim() ? flowState : null;
+  useEffect(() => {
+    ownPictureManualRef.current = false;
+    syncedPictureUploadedRef.current = null;
+    setPictureImportNote(null);
+  }, [cardId]);
+  useEffect(() => {
     const id = cardId.trim();
-    if (!id) return;
-    setFlowBusy(true);
-    onError("");
-    try {
-      await api<JobInfo>("/api/jobs/generate-source-image", {
-        method: "POST",
-        body: JSON.stringify({
-          mode,
-          card_id: id,
-          prompt:
-            mode === "face_swap" && !showFaceSwapPrompt
-              ? ""
-              : mode === "face_swap" && isStockPortraitPrompt(sourcePrompt)
-                ? ""
-                : sourcePrompt.trim(),
-          face_image: faceImage.trim(),
-          base_image: baseImage.trim(),
-          aspect_ratio: "9:16",
-          provider: aiProvider,
-          image_model: sourceImageModel,
-        }),
-      });
-      await onRefreshJobs();
-    } catch (caught) {
-      onError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setFlowBusy(false);
+    if (!flowState || flowState.card_id !== id) {
+      // Stale or not-yet-loaded state: keep AI picture off until we know this card.
+      syncedPictureUploadedRef.current = null;
+      setUseOwnPicture(true);
+      return;
     }
-  }
+    const uploaded = Boolean(flowState.picture_uploaded);
+    const prevUploaded = syncedPictureUploadedRef.current;
+    if (prevUploaded !== uploaded) {
+      syncedPictureUploadedRef.current = uploaded;
+      ownPictureManualRef.current = false;
+      setUseOwnPicture(uploaded);
+      return;
+    }
+    if (!ownPictureManualRef.current) {
+      setUseOwnPicture(uploaded);
+    }
+  }, [cardId, flowState?.card_id, flowState?.picture_uploaded]);
+
+  const pictureApiReady = kleinSource ? kleinReady : canUseSourceAi;
+  const stepApiReady =
+    actionStep === "picture"
+      ? pictureApiReady && !useOwnPicture
+      : actionStep === "background"
+        ? canUseBackgroundVideo
+        : actionStep === "dress"
+          ? canUseDressVideo
+          : true;
 
   const cardApproved = Boolean(flowState?.approved?.includes("card"));
   const cardArtifactsReady = Boolean(
     flowState?.steps.card?.artifacts?.filter(Boolean).length === 2,
   );
-  const needsSourceImage = actionStep === "background" || actionStep === "dress";
+  const needsSourceImage =
+    actionStep === "picture" || actionStep === "background" || actionStep === "dress";
+
+  const needsUniform = actionStep === "dress";
 
   const canRunActionStep = Boolean(
     actionStep &&
@@ -2422,10 +3302,24 @@ export function RunMode(props: RunModeProps) {
       cardId.trim() &&
       cardLabel.trim() &&
       (!needsSourceImage || image) &&
+      (!needsUniform || dressReferenceImage.trim()) &&
       (!actionNeedsGrok || canUseGrok) &&
       (!actionNeedsWavespeed || canUseWavespeed) &&
       stepApiReady &&
       actionStatus === "ready" &&
+      !jobBusy,
+  );
+
+  const canRegenerateActionStep = Boolean(
+    actionStep &&
+      !actionIsInteractive &&
+      cardId.trim() &&
+      cardLabel.trim() &&
+      (!needsSourceImage || image) &&
+      (!needsUniform || dressReferenceImage.trim()) &&
+      (!actionNeedsWavespeed || canUseWavespeed) &&
+      stepApiReady &&
+      !flowBusy &&
       !jobBusy,
   );
 
@@ -2434,12 +3328,21 @@ export function RunMode(props: RunModeProps) {
       cardId.trim() &&
       cardLabel.trim() &&
       (!needsSourceImage || image) &&
+      (!needsUniform || dressReferenceImage.trim()) &&
       (!actionNeedsGrok || canUseGrok) &&
       (!actionNeedsWavespeed || canUseWavespeed) &&
       stepApiReady &&
       actionStatus === "approved" &&
       !jobBusy,
   );
+
+  const setupPictureStatus = flowState?.steps.picture?.status;
+  const setupBackgroundStatus = flowState?.steps.background?.status;
+  const pictureAlreadyRan =
+    setupPictureStatus === "approved" ||
+    setupPictureStatus === "review" ||
+    setupBackgroundStatus === "approved" ||
+    setupBackgroundStatus === "review";
 
   const canImportManualClips = Boolean(
     cardId.trim() &&
@@ -2468,7 +3371,7 @@ export function RunMode(props: RunModeProps) {
           }),
         },
       );
-      setFlowState(next);
+      applyFlowState(next);
       setManualBackground("");
       setManualForeground("");
       await onRefreshAssets();
@@ -2480,13 +3383,93 @@ export function RunMode(props: RunModeProps) {
     }
   }
 
-  async function runStep(step: VideoFlowStepKey, force = false) {
+  const canImportManualPicture = Boolean(
+    cardId.trim() && manualPicture.trim() && !importBusy && !jobBusy,
+  );
+
+  async function importManualPicture() {
+    const id = cardId.trim();
+    if (!id || !canImportManualPicture) return;
+    setImportBusy(true);
+    onError("");
+    setPictureImportNote(null);
+    try {
+      const next = await api<VideoFlowState>(
+        `/api/video-flow/${encodeURIComponent(id)}/import-picture`,
+        {
+          method: "POST",
+          body: JSON.stringify({ image: manualPicture.trim() }),
+        },
+      );
+      applyFlowState(next);
+      ownPictureManualRef.current = false;
+      syncedPictureUploadedRef.current = true;
+      setUseOwnPicture(true);
+      setManualPicture("");
+      setCardMediaRevision(Date.now());
+      setPictureImportNote({
+        ok: true,
+        text: "Picture added. Click Use this picture on it below to approve it.",
+      });
+      await onRefreshAssets();
+    } catch (caught) {
+      const message = caught instanceof Error ? caught.message : String(caught);
+      onError(message);
+      setPictureImportNote({ ok: false, text: apiErrorText(message) });
+      ownPictureManualRef.current = false;
+      setUseOwnPicture(Boolean(flowStateForCard?.picture_uploaded));
+    } finally {
+      setImportBusy(false);
+    }
+  }
+
+  const dressUnlocked = Boolean(
+    flowState?.steps.dress && flowState.steps.dress.status !== "locked",
+  );
+  const canImportManualDress = Boolean(
+    cardId.trim() && manualDress.trim() && dressUnlocked && !importBusy && !jobBusy,
+  );
+
+  async function importManualDress() {
+    const id = cardId.trim();
+    if (!id || !canImportManualDress) return;
+    setImportBusy(true);
+    onError("");
+    try {
+      const next = await api<VideoFlowState>(
+        `/api/video-flow/${encodeURIComponent(id)}/import-dress`,
+        {
+          method: "POST",
+          body: JSON.stringify({ foreground: manualDress.trim() }),
+        },
+      );
+      applyFlowState(next);
+      setManualDress("");
+      await onRefreshAssets();
+    } catch (caught) {
+      onError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setImportBusy(false);
+    }
+  }
+
+  async function runStep(
+    step: VideoFlowStepKey,
+    force = false,
+    pictureCount?: PictureVariationCount,
+  ) {
     setFlowBusy(true);
     onError("");
     try {
+      await onSaveDraft();
       await api<JobInfo>("/api/jobs/video-flow/step", {
         method: "POST",
-        body: JSON.stringify({ ...stepPayload, step, force }),
+        body: JSON.stringify({
+          ...stepPayload,
+          ...(pictureCount ? { picture_variation_count: pictureCount } : {}),
+          step,
+          force,
+        }),
       });
       await onRefreshJobs();
     } catch (caught) {
@@ -2520,7 +3503,11 @@ export function RunMode(props: RunModeProps) {
     }
   }
 
-  async function approveStep(step: VideoFlowStepKey, meshTracker?: MeshTracker) {
+  async function approveStep(
+    step: VideoFlowStepKey,
+    meshTracker?: MeshTracker,
+    pictureChoice?: number,
+  ) {
     if (!cardId.trim()) return;
     setFlowBusy(true);
     onError("");
@@ -2532,10 +3519,11 @@ export function RunMode(props: RunModeProps) {
           body: JSON.stringify({
             step,
             ...(meshTracker ? { mesh_tracker: meshTracker } : {}),
+            ...(pictureChoice ? { picture_choice: pictureChoice } : {}),
           }),
         },
       );
-      setFlowState(data);
+      applyFlowState(data);
       const next = nextPipelineStep(flow, step);
       if (next && data.steps[next]?.status === "ready") {
         const nodeId = stepToNodeMap[next];
@@ -2566,17 +3554,12 @@ export function RunMode(props: RunModeProps) {
         `/api/video-flow/${encodeURIComponent(cardId.trim())}/reject`,
         { method: "POST", body: JSON.stringify({ step }) },
       );
-      setFlowState(data);
+      applyFlowState(data);
     } catch (caught) {
       onError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setFlowBusy(false);
     }
-  }
-
-  async function rejectFocusClip() {
-    if (!actionStep) return;
-    await rejectStep(actionStep);
   }
 
   function stepListStatus(step: VideoFlowStepKey): FlowNodeRuntime {
@@ -2690,34 +3673,53 @@ export function RunMode(props: RunModeProps) {
               </Callout.Text>
             </Callout.Root>
           ) : null}
-          {actionStatus === "review" && actionStep && reviewSteps.has(actionStep) ? (
+          {actionStatus === "review" &&
+          actionStep &&
+          reviewSteps.has(actionStep) &&
+          actionStep !== "boomerang" ? (
             <Callout.Root color="amber" className="flow-review-panel" mb="4">
-              <Callout.Text weight="bold">Approve this clip before the next step runs.</Callout.Text>
+              <Callout.Text weight="bold">
+                {actionStep === "picture"
+                  ? "Pick one picture."
+                  : "Approve this clip before the next step runs."}
+              </Callout.Text>
               <Flex direction="column" gap="3" mt="3">
-                {(actionPreviewArtifacts.length > 0
+                {actionStep === "picture" &&
+                (actionPreviewArtifacts.length > 0
                   ? actionPreviewArtifacts
-                  : flowState?.steps[actionStep]?.artifacts ?? []
-                ).map((artifact) => (
-                  <MediaPreview
-                    key={artifact}
-                    label={artifact.split("/").pop() ?? "Generated clip"}
-                    type="video"
-                    value={artifact}
-                  />
-                ))}
+                  : flowState?.steps.picture?.artifacts ?? []
+                ).some((artifact) => pictureChoiceFromArtifact(artifact) != null) ? null : (
+                  (actionPreviewArtifacts.length > 0
+                    ? actionPreviewArtifacts
+                    : flowState?.steps[actionStep]?.artifacts ?? []
+                  ).map((artifact) => (
+                    <MediaPreview
+                      key={artifact}
+                      label={artifact.split("/").pop() ?? "Generated clip"}
+                      type={previewMediaType(artifact)}
+                      value={artifact}
+                      zoomable={previewMediaType(artifact) === "image"}
+                    />
+                  ))
+                )}
                 <Flex align="center" gap="2" wrap="wrap">
-                  <Button disabled={jobBusy} type="button" onClick={() => void approveFocusClip()}>
-                    <Check {...iconProps} />
-                    Use this clip
-                  </Button>
+                  {actionStep === "picture" &&
+                  (flowState?.steps.picture?.artifacts ?? []).some(
+                    (artifact) => pictureChoiceFromArtifact(artifact) != null,
+                  ) ? null : (
+                    <Button disabled={flowBusy} type="button" onClick={() => void approveFocusClip()}>
+                      <Check {...iconProps} />
+                      {actionStep === "picture" ? "Use this picture" : "Use this clip"}
+                    </Button>
+                  )}
                   <Button
-                    disabled={jobBusy}
+                    disabled={!canRegenerateActionStep}
                     type="button"
                     color="red"
                     variant="soft"
-                    onClick={() => void rejectFocusClip()}
+                    onClick={() => actionStep && void runStep(actionStep, true)}
                   >
-                    Re-run step
+                    {actionStep === "picture" ? "Generate again" : "Re-run step"}
                   </Button>
                 </Flex>
               </Flex>
@@ -2752,224 +3754,97 @@ export function RunMode(props: RunModeProps) {
               </Text>
             </div>
 
-        {activeStep && flowState?.steps[activeStep]?.status === "approved" ? (
+        {!showStepLoading && activeStep && flowState?.steps[activeStep]?.status === "approved" ? (
           <Callout.Root color="blue" mb="4">
             <Callout.Text>
-              This step is finished. Edit the prompt above if you want a different result, then click{" "}
-              <strong>Remake step</strong>. Steps after this one will need to run again.
+              {activeStep === "boomerang" ? (
+                <>
+                  This step is finished. Use the controls below to make a boomerang or keep the clips
+                  as-is.
+                  {cardApproved ? " Changing the clips means you should run Finalize again." : null}
+                </>
+              ) : activeStep === "picture" ? (
+                flowState?.picture_uploaded ? (
+                  <>
+                    This still was added by you. Add another picture below to replace it. Later
+                    steps will need to run again.
+                  </>
+                ) : (
+                  <>
+                    Pick one of the pictures below. Each card has <strong>Use this picture</strong>.
+                    Remake only if you want a new set.
+                  </>
+                )
+              ) : (
+                <>
+                  This step is finished. Edit the prompt above if you want a different result, then
+                  click <strong>Remake step</strong>. Steps after this one will need to run again.
+                </>
+              )}
             </Callout.Text>
           </Callout.Root>
         ) : null}
 
+        {showStepLoading && activeStep ? (
+          <StepRunningPanel
+            hint={STEP_RUNNING_HINT[activeStep] ?? "This step is running."}
+            label={flowState?.steps[activeStep]?.label ?? activeMeta.title}
+            logs={stepJob?.logs ?? []}
+            startedAt={runningStartedAt}
+          />
+        ) : null}
+
         {activeNode === "source" ? (
           <Flex direction="column" gap="4">
-            <Tabs.Root value={sourceMode} onValueChange={(value) => onSourceModeChange(value as SourceImageMode)}>
-              <Tabs.List className="dashboard-tabs">
-                <Tabs.Trigger value="upload">Upload</Tabs.Trigger>
-                <Tabs.Trigger value="prompt">Generate from prompt</Tabs.Trigger>
-                <Tabs.Trigger value="face_swap">Face swap</Tabs.Trigger>
-              </Tabs.List>
+            <InfluencerPositionGuide />
+            <Field label="Main image (@image1)">
+              <FilePathPicker
+                accept="image/*"
+                placeholder="Pick an image or paste a path/URL"
+                preview="image"
+                previewLabel="Source image"
+                previewSize="compact"
+                previewZoomable
+                value={image}
+                onChange={onImageChange}
+                onError={onError}
+              />
+            </Field>
+            <DressGalleryPicker
+              hint="Click a bikini still to use it as her photo."
+              kind="bikini"
+              autoPick={!image.trim()}
+              modelId={modelId.trim()}
+              selectedPath={image}
+              onPick={onImageChange}
+            />
 
-              <Box pt="4">
-                <Tabs.Content value="upload">
-                  <Field label="Source image path or URL">
-                    <FilePathPicker
-                      accept="image/*"
-                      placeholder="Pick an image or paste a path/URL"
-                      preview="image"
-                      previewLabel="Source image"
-                      previewSize="compact"
-                      previewZoomable
-                      value={image}
-                      onChange={onImageChange}
-                      onError={onError}
-                    />
-                  </Field>
-                </Tabs.Content>
-
-                <Tabs.Content value="prompt">
-                  <Flex direction="column" gap="4">
-                    <SourceImageProviderFields
-                      aiProvider={aiProvider}
-                      sourceImageModel={sourceImageModel}
-                      backgroundVideoModel={backgroundVideoModel}
-                      onAiProviderChange={onAiProviderChange}
-                      onSourceImageModelChange={onSourceImageModelChange}
-                      onBackgroundVideoModelChange={onBackgroundVideoModelChange}
-                    />
-                    <Field label="Portrait prompt">
-                      <TextArea
-                        className="dashboard-textarea"
-                        value={sourcePrompt}
-                        onChange={(event) => onSourcePromptChange(event.currentTarget.value)}
-                      />
-                    </Field>
-                    <Field label="Optional face reference (steers identity)">
-                      <FilePathPicker
-                        accept="image/*"
-                        placeholder="Pick a face photo or paste a path/URL"
-                        preview="image"
-                        previewLabel="Face reference"
-                        previewSize="compact"
-                        value={faceImage}
-                        onChange={onFaceImageChange}
-                        onError={onError}
-                      />
-                    </Field>
-                    <Flex align="center" gap="3" wrap="wrap">
-                      <Button
-                        disabled={!canGeneratePromptImage}
-                        type="button"
-                        onClick={() => void generateSourceImage("prompt")}
-                      >
-                        {sourceImageBusy ? <Loader2 {...iconProps} className="spin" /> : <Play {...iconProps} />}
-                        Generate source image
-                      </Button>
-                      {!canUseSourceAi ? (
-                        <Text color="gray" size="2">
-                          {aiProvider === "xai"
-                            ? "Add XAI_API_KEY to .env first."
-                            : "Add WAVESPEED_API_KEY to .env first."}
-                        </Text>
-                      ) : null}
-                    </Flex>
-                    {sourceImageJob ? (
-                      <Callout.Root
-                        color={
-                          sourceImageJob.status === "failed" || sourceImageJob.status === "cancelled"
-                            ? "red"
-                            : sourceImageJob.status === "succeeded"
-                              ? "green"
-                              : "blue"
-                        }
-                      >
-                        <Callout.Text>
-                          Source image job {sourceImageJob.status}
-                          {sourceImageJob.status === "failed"
-                            ? ` — ${formatSourceImageJobError(sourceImageJob.logs[sourceImageJob.logs.length - 1])}`
-                            : ""}
-                        </Callout.Text>
-                      </Callout.Root>
-                    ) : null}
-                    {image ? (
-                      <MediaPreview
-                        label="Resolved source image"
-                        size="compact"
-                        type="image"
-                        value={image}
-                        zoomable
-                        onDelete={() => onImageChange("")}
-                      />
-                    ) : null}
-                  </Flex>
-                </Tabs.Content>
-
-                <Tabs.Content value="face_swap">
-                  <Flex direction="column" gap="4">
-                    <SourceImageProviderFields
-                      aiProvider={aiProvider}
-                      sourceImageModel={sourceImageModel}
-                      backgroundVideoModel={backgroundVideoModel}
-                      onAiProviderChange={onAiProviderChange}
-                      onSourceImageModelChange={onSourceImageModelChange}
-                      onBackgroundVideoModelChange={onBackgroundVideoModelChange}
-                    />
-                    <Field label="Base image (body / scene to keep)">
-                      <FilePathPicker
-                        accept="image/*"
-                        placeholder="Pick a body or scene photo"
-                        preview="image"
-                        previewLabel="Base image"
-                        previewSize="compact"
-                        value={baseImage}
-                        onChange={onBaseImageChange}
-                        onError={onError}
-                      />
-                    </Field>
-                    <Field label="Face image">
-                      <FilePathPicker
-                        accept="image/*"
-                        placeholder="Pick a face photo"
-                        preview="image"
-                        previewLabel="Face image"
-                        previewSize="compact"
-                        value={faceImage}
-                        onChange={onFaceImageChange}
-                        onError={onError}
-                      />
-                    </Field>
-                    <label className="checkbox-label">
-                      <Checkbox
-                        checked={showFaceSwapPrompt}
-                        onCheckedChange={(checked) => setShowFaceSwapPrompt(checked === true)}
-                      />
-                      Custom swap prompt (advanced)
-                    </label>
-                    {showFaceSwapPrompt ? (
-                      <Field label="Face swap prompt">
-                        <TextArea
-                          className="dashboard-textarea"
-                          placeholder="Leave empty for the default swap instruction"
-                          value={sourcePrompt}
-                          onChange={(event) => onSourcePromptChange(event.currentTarget.value)}
-                        />
-                      </Field>
-                    ) : null}
-                    <Callout.Root color="orange">
-                      <Callout.Text>
-                        Face swap can be rejected by xAI moderation depending on the photos. Try
-                        neutral studio portraits, or upload a finished source image instead.
-                      </Callout.Text>
-                    </Callout.Root>
-                    <Flex align="center" gap="3" wrap="wrap">
-                      <Button
-                        disabled={!canGenerateFaceSwap}
-                        type="button"
-                        onClick={() => void generateSourceImage("face_swap")}
-                      >
-                        {sourceImageBusy ? <Loader2 {...iconProps} className="spin" /> : <Play {...iconProps} />}
-                        Apply face swap
-                      </Button>
-                      {!canUseSourceAi ? (
-                        <Text color="gray" size="2">
-                          {aiProvider === "xai"
-                            ? "Add XAI_API_KEY to .env first."
-                            : "Add WAVESPEED_API_KEY to .env first."}
-                        </Text>
-                      ) : null}
-                    </Flex>
-                    {sourceImageJob ? (
-                      <Callout.Root
-                        color={
-                          sourceImageJob.status === "failed" || sourceImageJob.status === "cancelled"
-                            ? "red"
-                            : sourceImageJob.status === "succeeded"
-                              ? "green"
-                              : "blue"
-                        }
-                      >
-                        <Callout.Text>
-                          Source image job {sourceImageJob.status}
-                          {sourceImageJob.status === "failed"
-                            ? ` — ${formatSourceImageJobError(sourceImageJob.logs[sourceImageJob.logs.length - 1])}`
-                            : ""}
-                        </Callout.Text>
-                      </Callout.Root>
-                    ) : null}
-                    {image ? (
-                      <MediaPreview
-                        label="Resolved source image"
-                        size="compact"
-                        type="image"
-                        value={image}
-                        zoomable
-                        onDelete={() => onImageChange("")}
-                      />
-                    ) : null}
-                  </Flex>
-                </Tabs.Content>
-              </Box>
-            </Tabs.Root>
+            <Field label="Bikini (@image2, optional — dress her in this swimsuit)">
+              <Flex direction="column" gap="1">
+                <FilePathPicker
+                  accept="image/*"
+                  placeholder="Pick a bikini photo or paste a path/URL"
+                  preview="image"
+                  previewLabel="Bikini model"
+                  previewSize="compact"
+                  previewZoomable
+                  value={bikiniImage}
+                  onChange={onBikiniImageChange}
+                  onError={onError}
+                />
+                <Text color="gray" size="1">
+                  If the source photo is already the bikini you want, leave this empty. Otherwise
+                  Create picture dresses her in this swimsuit before you approve it, and
+                  photo-scratch bikinis use it too.
+                </Text>
+                <DressGalleryPicker
+                  hint="Or click a bikini still from Dress."
+                  kind="bikini"
+                  modelId={modelId.trim()}
+                  onPick={onBikiniImageChange}
+                />
+              </Flex>
+            </Field>
 
             <Field label="Her face — identity reference (used by all AI generations)">
               <Flex direction="column" gap="1">
@@ -2985,11 +3860,21 @@ export function RunMode(props: RunModeProps) {
                   onError={onError}
                 />
                 <Text color="gray" size="1">
-                  Every photo-scratch generation sends this photo as a face reference and
-                  face-locks the result, so her face stays the same across all cards and slots.
+                  Create picture and every photo-scratch generation send this photo as a face
+                  reference and face-lock the result, so her face stays the same across all cards
+                  and slots.
                 </Text>
               </Flex>
             </Field>
+
+            {pictureAlreadyRan ? (
+              <Callout.Root color="blue">
+                <Callout.Text>
+                  A picture already exists. Open Create picture to change the variations, then
+                  remake it and approve it before image-to-video runs again.
+                </Callout.Text>
+              </Callout.Root>
+            ) : null}
 
             <Grid columns={{ initial: "1", md: "2" }} gap="3">
               <Field label="Card id (work folder)">
@@ -3007,6 +3892,20 @@ export function RunMode(props: RunModeProps) {
                 />
               </Field>
             </Grid>
+            <Field label="Source image model">
+              <GenerationModelSelect
+                role="source_image"
+                value={sourceImageModel}
+                models={models}
+                onValueChange={onSourceImageModelChange}
+              />
+            </Field>
+            {findGenerationModel(models, "source_image", sourceImageModel)?.adapter ===
+              "flux_klein_image" && !kleinReady ? (
+              <Text color="gray" size="2">
+                Set FLUX_KLEIN_URL (the public tunnel also needs FLUX_KLEIN_TOKEN) or BFL_API_KEY before using FLUX 3 Image Klein.
+              </Text>
+            ) : null}
             <Field label="Theme (scenery + dress-up costume)">
               {themes.length > 0 ? (
                 <ThemeSelect themes={themes} value={theme} onChange={onThemeChange} />
@@ -3022,36 +3921,167 @@ export function RunMode(props: RunModeProps) {
                 Apply theme to prompts
               </Button>
               <Text color="gray" size="2">
-                Rewrites background scenery + dress costume from the theme. With a dress
-                reference image attached, the dress prompt matches that reference. Hand-edited
-                prompts stay until you click Apply.
+                Rewrites the picture prompt, background scenery, and dress costume from the theme.
+                With a dress reference image attached, the dress prompt matches that reference.
+                Hand-edited prompts stay until you click Apply.
               </Text>
+            </Flex>
+            <Flex>
+              <Button
+                disabled={!cardId.trim() || !image.trim()}
+                title={
+                  !cardId.trim()
+                    ? "Set a card id first"
+                    : !image.trim()
+                      ? "Pick a bikini still first"
+                      : "Open Create picture"
+                }
+                type="button"
+                onClick={() => {
+                  const nodeId = stepToNodeMap.picture;
+                  if (nodeId) setActiveNode(nodeId);
+                }}
+              >
+                Create picture
+              </Button>
             </Flex>
           </Flex>
         ) : null}
 
-        {activeNode === "background" ? (
+        {!showStepLoading && activeNode === "picture" ? (
           <Flex direction="column" gap="4">
-            {image ? (
+            <InfluencerPositionGuide />
+            <Text color="gray" size="2">
+              Makes one picture with {sourceImageLabel} from the prompt below. {IMAGE_TOKEN_HELP}{" "}
+              {overlapPromptEnabled && overlapPrompt.trim()
+                ? "Overlap prompt is on, so only that text is sent."
+                : "Use it as soon as it appears. The still keeps the influencer position."}
+            </Text>
+            {effectiveRunningStep === "picture" ? (
+              <Callout.Root color="blue">
+                <Callout.Text>Making 1 picture with {sourceImageLabel}.</Callout.Text>
+              </Callout.Root>
+            ) : null}
+            <PicturePromptFields
+              prompts={picturePrompts}
+              modelLabel={sourceImageLabel}
+              overlapPrompt={overlapPrompt}
+              overlapEnabled={overlapPromptEnabled}
+              disabled={useOwnPicture}
+              onPromptsChange={onPicturePromptsChange}
+              onOverlapPromptChange={onOverlapPromptChange}
+              onOverlapEnabledChange={onOverlapPromptEnabledChange}
+            />
+            {useOwnPicture && !promptsDirty ? (
+              <Text color="orange" size="2">
+                AI picture is off because you chose your own picture. Untick{" "}
+                <strong>Use my own picture</strong> below to make one with {sourceImageLabel}.
+              </Text>
+            ) : null}
+            {(!useOwnPicture || promptsDirty) ? (
+              <PromptSaveRow dirty={promptsDirty} saving={draftSaving} onSave={onSaveDraft} />
+            ) : null}
+            <Separator size="4" />
+            <Heading as="h3" size="3">
+              Or add your own picture
+            </Heading>
+            <label className="checkbox-label">
+              <Checkbox
+                checked={useOwnPicture}
+                disabled={ownPictureControlsDisabled}
+                onCheckedChange={(checked) => {
+                  ownPictureManualRef.current = true;
+                  setUseOwnPicture(checked === true);
+                }}
+              />
+              Use my own picture (turns off the AI picture)
+            </label>
+            <Text color="gray" size="2">
+              Use a still you already have instead of generating one. It shows up
+              below — click <strong>Use this picture</strong> to approve it. Adding a picture
+              replaces the current set and resets the later steps.
+            </Text>
+            <Field label="Picture">
+              <FilePathPicker
+                accept="image/*"
+                disabled={ownPictureControlsDisabled}
+                placeholder="Pick a picture or paste a path"
+                preview="image"
+                previewLabel="Your picture"
+                previewSize="compact"
+                previewZoomable
+                value={manualPicture}
+                onChange={(next) => {
+                  setManualPicture(next);
+                  if (next.trim()) {
+                    ownPictureManualRef.current = true;
+                    setUseOwnPicture(true);
+                    return;
+                  }
+                  ownPictureManualRef.current = false;
+                  setUseOwnPicture(Boolean(flowStateForCard?.picture_uploaded));
+                }}
+                onError={onError}
+              />
+            </Field>
+            <Flex align="center" gap="3" wrap="wrap">
+              <Button
+                disabled={!canImportManualPicture}
+                type="button"
+                variant="soft"
+                onClick={() => void importManualPicture()}
+              >
+                {importBusy ? <Loader2 {...iconProps} className="spin" /> : <ImagePlus {...iconProps} />}
+                Add this picture
+              </Button>
+              {!cardId.trim() ? (
+                <Text color="gray" size="2">
+                  Set a card id in Setup first.
+                </Text>
+              ) : null}
+            </Flex>
+            {pictureImportNote ? (
+              <Callout.Root color={pictureImportNote.ok ? "green" : "red"}>
+                <Callout.Text>{pictureImportNote.text}</Callout.Text>
+              </Callout.Root>
+            ) : null}
+            {flowState?.steps.picture?.status === "approved" &&
+            !(flowState.steps.picture.artifacts ?? []).some(Boolean) ? (
               <Callout.Root color="blue">
                 <Callout.Text>
-                  Step 1 uses the current source image above. If you changed it, click{" "}
-                  <strong>Run step</strong> or <strong>Remake step</strong> — old clips are cleared
-                  automatically.
+                  This card was animated before the picture step existed. Remake to generate the two
+                  stills, pick one, then run image-to-video again.
                 </Callout.Text>
               </Callout.Root>
             ) : null}
-            <Field label="Step 1 video model">
-              <Select.Root
+            {kleinSource && !kleinReady ? (
+              <Text color="gray" size="2">
+                Set FLUX_KLEIN_URL (the public tunnel also needs FLUX_KLEIN_TOKEN) or BFL_API_KEY
+                before generating this picture.
+              </Text>
+            ) : !kleinSource && !canUseSourceAi ? (
+              <Text color="gray" size="2">
+                Add XAI_API_KEY or WAVESPEED_API_KEY to .env before generating the picture.
+              </Text>
+            ) : null}
+          </Flex>
+        ) : null}
+
+        {!showStepLoading && activeNode === "background" ? (
+          <Flex direction="column" gap="4">
+            <Callout.Root color="blue">
+              <Callout.Text>
+                Image to video animates the approved picture. To change bikini, face, or scenery,
+                remake <strong>Create picture</strong> and approve it first.
+              </Callout.Text>
+            </Callout.Root>
+            <Field label="Video model">
+              <GenerationModelSelect
+                role="background_video"
                 value={backgroundVideoModel}
-                onValueChange={(value) => onBackgroundVideoModelChange(value as BackgroundVideoModel)}
-              >
-                <Select.Trigger />
-                <Select.Content>
-                  <Select.Item value="grok-imagine">x.ai Grok Imagine</Select.Item>
-                  <Select.Item value="wan-2.2-spicy">WaveSpeed WAN 2.2 Spicy</Select.Item>
-                </Select.Content>
-              </Select.Root>
+                models={models}
+                onValueChange={onBackgroundVideoModelChange}
+              />
             </Field>
             <Field label="Video resolution">
               <Select.Root
@@ -3062,64 +4092,53 @@ export function RunMode(props: RunModeProps) {
                 <Select.Content>
                   <Select.Item value="720p">720p</Select.Item>
                   <Select.Item value="480p">480p</Select.Item>
-                  {backgroundVideoModel === "grok-imagine" ? (
+                  {!backgroundOnWavespeed ? (
                     <Select.Item value="default">Default</Select.Item>
                   ) : null}
                 </Select.Content>
               </Select.Root>
             </Field>
-            <Field label="Bikini background prompt (image to video — approve before fix frames)">
+            <Field label="Bikini background prompt (animates the approved picture)">
               <TextArea
                 className="dashboard-textarea"
                 value={backgroundMotionPrompt}
                 onChange={(event) => onBackgroundMotionPromptChange(event.currentTarget.value)}
               />
             </Field>
+            <PromptSaveRow dirty={promptsDirty} saving={draftSaving} onSave={onSaveDraft} />
             <Text color="gray" size="2">
-              Theme scenery is baked into a still first (image edit), then animated — image-to-video
-              alone keeps city/balcony/outdoor backdrops. Locked camera + skin continuity are
-              enhanced when XAI_API_KEY is set. Click Apply theme on Setup if the prompt still looks
-              like the old blank-wall wording.
+              Theme scenery is baked in Create picture. This step only animates that approved
+              still. @image3 is that picture. Locked camera + skin continuity are enhanced when
+              XAI_API_KEY is set. Click Apply theme on Setup if the prompt still looks like the
+              old blank-wall wording.
             </Text>
           </Flex>
         ) : null}
 
-        {activeNode === "trim" ? (
-          <TrimFramesPanel
-            cardId={cardId.trim()}
-            busy={jobBusy}
-            onBusy={setFlowBusy}
-            onError={onError}
-            onState={setFlowState}
-          />
-        ) : null}
-
-        {activeNode === "dress" ? (
+        {!showStepLoading && activeNode === "dress" ? (
           <Flex direction="column" gap="4">
             <Callout.Root color="orange">
               <Callout.Text size="2">
-                Step 3 edits your approved (trimmed) bikini clip in place. x.ai Grok scans every
-                frame of that video for moderation — a modest dress prompt can still fail. Use{" "}
-                <strong>WaveSpeed WAN 2.2 Video Edit</strong> to avoid that scan.
+                Step 3 edits your approved bikini clip in place. x.ai Grok scans every
+                frame of that video for moderation — a modest dress prompt can still fail. Use a{" "}
+                <strong>WaveSpeed</strong> video edit model to avoid that scan, or upload your own
+                dress video below.
               </Callout.Text>
             </Callout.Root>
             <Field label="Step 3 video model">
-              <Select.Root
+              <GenerationModelSelect
+                role="dress_video"
                 value={dressVideoModel}
-                onValueChange={(value) => onDressVideoModelChange(value as DressVideoModel)}
-              >
-                <Select.Trigger />
-                <Select.Content>
-                  <Select.Item value="grok-imagine">x.ai Grok Imagine</Select.Item>
-                  <Select.Item value="wan-2.2-video-edit">
-                    WaveSpeed WAN 2.2 Video Edit
-                  </Select.Item>
-                </Select.Content>
-              </Select.Root>
+                models={models}
+                onValueChange={onDressVideoModelChange}
+              />
             </Field>
+            <Text color="gray" size="1">
+              <a href="/dashboard/ai-models">Manage AI models</a> to rename one or add a provider model.
+            </Text>
             {!canUseDressVideo ? (
               <Text color="gray" size="2">
-                {dressVideoModel === "wan-2.2-video-edit"
+                {dressOnWavespeed
                   ? "Add WAVESPEED_API_KEY to .env first."
                   : "Add XAI_API_KEY to .env first."}
               </Text>
@@ -3130,32 +4149,35 @@ export function RunMode(props: RunModeProps) {
                 value={dressPrompt}
                 onChange={(event) => onDressPromptChange(event.currentTarget.value)}
               />
+              <Text color="gray" size="1">
+                {IMAGE_TOKEN_HELP}
+              </Text>
             </Field>
+            <PromptSaveRow dirty={promptsDirty} saving={draftSaving} onSave={onSaveDraft} />
             <Button type="button" size="1" variant="soft" onClick={onApplyThemeToPrompts}>
               Apply theme to dress prompt
             </Button>
-            <Field label="Dress reference image (optional — captioned into prompt for WAN & Grok)">
+            <Field label="Theme uniform (@image4)">
               <FilePathPicker
                 accept="image/*"
                 placeholder="Pick a dress photo or paste a path/URL"
                 preview="image"
-                previewLabel="Dress reference"
+                previewLabel="Theme uniform"
                 previewSize="compact"
                 value={dressReferenceImage}
                 onChange={onDressReferenceImageChange}
                 onError={onError}
               />
             </Field>
-            {dressReferenceImage.trim() ? (
-              <Text color="gray" size="2">
-                Reference is captioned and appended after prompt enhance so the outfit match
-                wins. Click Apply theme if the dress prompt still looks generic.
-              </Text>
-            ) : null}
+            <Text color={dressReferenceImage.trim() ? "gray" : "orange"} size="2">
+              {dressReferenceImage.trim()
+                ? "Required. The dress prompt names this photo @image4."
+                : "Required. Upload the theme uniform (@image4) before running this step."}
+            </Text>
             <label className="checkbox-label">
               <Checkbox
                 checked={enhancePrompt}
-                disabled={dressVideoModel === "wan-2.2-video-edit" && !canUseGrok}
+                disabled={dressOnWavespeed && !canUseGrok}
                 onCheckedChange={(checked) => onEnhancePromptChange(checked === true)}
               />
               Enhance dress prompt with Grok chat before video edit
@@ -3163,53 +4185,82 @@ export function RunMode(props: RunModeProps) {
             <Text color="gray" size="2">
               Edits the approved background clip frame-for-frame — same scenery, motion, and
               subject scale; only the outfit changes.
-              {dressVideoModel === "wan-2.2-video-edit"
+              {dressOnWavespeed
                 ? enhancePrompt && canUseGrok
-                  ? " WAN edit uses a Grok-enhanced prompt (locked framing) when XAI_API_KEY is set."
-                  : " WAN edit uses your prompt as written unless Grok enhancement is on with XAI_API_KEY."
+                  ? " The WaveSpeed edit uses a Grok-enhanced prompt (locked framing)."
+                  : " The WaveSpeed edit uses your prompt as written unless Grok enhancement is on with XAI_API_KEY."
                 : ` Prompt enhancement is ${enhancePrompt ? "on" : "off"}.`}
             </Text>
+
+            <Separator size="4" />
+            <Heading as="h3" size="3">
+              Or upload your own dress video
+            </Heading>
+            <Text color="gray" size="2">
+              Use a hand-made foreground clip instead of an AI edit. It is aligned to the approved
+              bikini clip (size and duration), then lands in review — approve it like an AI result.
+              Uploading replaces any current step 3 result and resets the later steps.
+            </Text>
+            <Field label="Foreground video (dress / scratch layer)">
+              <FilePathPicker
+                accept="video/*"
+                placeholder="Pick a dress video or paste a path"
+                preview="video"
+                previewLabel="foreground"
+                previewSize="compact"
+                value={manualDress}
+                onChange={setManualDress}
+                onError={onError}
+              />
+            </Field>
+            <Flex align="center" gap="3" wrap="wrap">
+              <Button
+                disabled={!canImportManualDress}
+                type="button"
+                variant="soft"
+                onClick={() => void importManualDress()}
+              >
+                {importBusy ? <Loader2 {...iconProps} className="spin" /> : <Play {...iconProps} />}
+                Use this video for step 3
+              </Button>
+              {!dressUnlocked ? (
+                <Text color="gray" size="2">
+                  Approve the bikini clip first.
+                </Text>
+              ) : null}
+            </Flex>
           </Flex>
         ) : null}
 
-        {activeNode === "compress" ? (
+        {activeNode === "boomerang" ? (
+          <BoomerangPanel
+            cardId={cardId.trim()}
+            cardLabel={cardLabel.trim()}
+            report={flowState?.boomerang ?? null}
+            cardApproved={cardApproved}
+            busy={importBusy || jobBusy}
+            onBusy={setImportBusy}
+            onError={onError}
+            onState={applyFlowState}
+            onClipsChanged={() => setCardMediaRevision(Date.now())}
+          />
+        ) : null}
+
+        {!showStepLoading && activeNode === "compress" ? (
           <Flex direction="column" gap="4">
             <Callout.Root color="blue">
               <Callout.Text size="2">
                 Finalize aligns foreground timing to the bikini motion clip, backs up the raw card
-                videos, then <strong>cover-crops both clips to a fixed 390∶672 canvas</strong> (same
-                aspect as the scratch prototype). Every card gets the same frame size — no more
-                540×822 vs 540×706 mismatches.
+                videos, then sends both clips to <strong>VideoSquash</strong> (HandBrake HD then
+                SD). Presets come from <Code>~/Movies/VideoSquash/presets/HD.json</Code> and{" "}
+                <Code>SD.json</Code> on the encode Mac.
               </Callout.Text>
             </Callout.Root>
-            <Field label="Delivery preset">
-              <Select.Root
-                value={compressPreset}
-                onValueChange={(value) => onCompressPresetChange(value as CompressPreset)}
-              >
-                <Select.Trigger />
-                <Select.Content>
-                  {COMPRESS_PRESETS.map((entry) => (
-                    <Select.Item key={entry.id} value={entry.id}>
-                      {entry.label}
-                    </Select.Item>
-                  ))}
-                </Select.Content>
-              </Select.Root>
-            </Field>
             <Text color="gray" size="2">
-              {COMPRESS_PRESETS.find((entry) => entry.id === compressPreset)?.detail}
-            </Text>
-            <label className="checkbox-label">
-              <Checkbox
-                checked={writeWebm}
-                onCheckedChange={(checked) => onWriteWebmChange(checked === true)}
-              />
-              Also write VP9 WebM sidecars (better browser fallback)
-            </label>
-            <Text color="gray" size="2">
-              Originals are copied to <Code>.video-backups/</Code> before overwrite. A size report is
-              saved under the project work folder after each run.
+              SD replaces <Code>background.mp4</Code> and <Code>foreground.mp4</Code>. HD is written
+              beside them as <Code>background.hd.mp4</Code> and <Code>foreground.hd.mp4</Code>.
+              Originals are copied to <Code>.video-backups/</Code> before overwrite. A size report
+              is saved under the project work folder after each run.
             </Text>
             {flowState?.compress_report ? (
               <CompressReportPanel report={flowState.compress_report} />
@@ -3217,7 +4268,7 @@ export function RunMode(props: RunModeProps) {
           </Flex>
         ) : null}
 
-        {activeNode === "card" ? (
+        {!showStepLoading && activeNode === "card" ? (
           <Flex direction="column" gap="4">
             <Text size="2">
               Skip Setup through Create card by uploading both clips yourself. They are copied to{" "}
@@ -3271,9 +4322,12 @@ export function RunMode(props: RunModeProps) {
               ) : null}
             </Flex>
             {cardApproved && cardArtifactsReady ? (
-              <Text color="gray" size="2">
-                Card already published. Re-importing replaces both videos and keeps mesh ready.
-              </Text>
+              <>
+                <Text color="gray" size="2">
+                  Card already published. Re-importing replaces both videos and keeps mesh ready.
+                  Change the loop on the Boomerang step.
+                </Text>
+              </>
             ) : cardApproved && !cardArtifactsReady ? (
               <Callout.Root color="amber">
                 <Callout.Text>
@@ -3284,7 +4338,9 @@ export function RunMode(props: RunModeProps) {
               </Callout.Root>
             ) : (
               <Text color="gray" size="2">
-                Or run the AI pipeline (Setup → image to video → dress → Create card) instead.
+                Or run the AI pipeline (Setup → Create picture → image to video → dress →
+                Boomerang → Create card)
+                instead.
               </Text>
             )}
           </Flex>
@@ -3416,8 +4472,9 @@ export function RunMode(props: RunModeProps) {
             flowState?.steps.mesh?.status !== "approved" ? (
               <Callout.Root color="blue">
                 <Callout.Text>
-                  Choose <strong>All (compare &amp; pick)</strong>, then generate the mesh — it
-                  usually takes several minutes and logs will appear here.
+                  Generate the mesh with the tracker selected above (<strong>Blend</strong> by
+                  default; choose <strong>All (compare &amp; pick)</strong> to compare) — it usually
+                  takes several minutes and logs will appear here.
                 </Callout.Text>
                 <Flex mt="3">
                   <Button
@@ -3440,7 +4497,7 @@ export function RunMode(props: RunModeProps) {
             foregroundVideo={`/cards/${encodeURIComponent(cardId.trim())}/foreground.mp4`}
             meshJsonPath={`/mesh/${encodeURIComponent(cardId.trim())}.json`}
             onSaved={(nextState) => {
-              setFlowState(nextState as VideoFlowState);
+              applyFlowState(nextState as VideoFlowState);
               const next = nextPipelineStep(flow, "symbols");
               if (next && (nextState.steps[next]?.status === "ready" || nextState.steps[next]?.status === "approved")) {
                 const nodeId = stepToNodeMap[next];
@@ -3452,7 +4509,10 @@ export function RunMode(props: RunModeProps) {
         ) : null}
 
         {(() => {
-          if (!activeStep || activeStep === "symbols" || activeStep === "mesh") return null;
+          if (showStepLoading) return null;
+          if (!activeStep || activeStep === "symbols" || activeStep === "mesh") {
+            return null;
+          }
           const stepStatus = flowState?.steps[activeStep]?.status;
           const fromState = (flowState?.steps[activeStep]?.artifacts ?? []).filter(Boolean);
           const id = cardId.trim();
@@ -3476,9 +4536,61 @@ export function RunMode(props: RunModeProps) {
               : [];
           const artifacts = fromState.length ? fromState : fallback;
           if (!artifacts.length) return null;
+          const pictureLabel = (artifact: string) => {
+            const choice = pictureChoiceFromArtifact(artifact);
+            if (choice == null) return artifact.split("/").pop() ?? "Result";
+            if (flowState?.picture_uploaded && choice === 1) return "Your picture";
+            if (choice === 1) return sourceImageLabel;
+            return `Picture ${choice}`;
+          };
+          const pictureChoices =
+            activeStep === "picture"
+              ? artifacts.filter((artifact) => pictureChoiceFromArtifact(artifact) != null)
+              : [];
+          const otherArtifacts =
+            activeStep === "picture"
+              ? artifacts.filter((artifact) => pictureChoiceFromArtifact(artifact) == null)
+              : artifacts;
+          const preview = (artifact: string) => (
+            <MediaPreview
+              key={`${artifact}:${cardMediaRevision}`}
+              label={activeStep === "picture" ? pictureLabel(artifact) : (artifact.split("/").pop() ?? "Result")}
+              type={previewMediaType(artifact)}
+              value={artifact}
+              zoomable={previewMediaType(artifact) === "image"}
+              cacheBust={cardMediaRevision || flowState?.boomerang?.applied_at}
+              headerAction={
+                activeStep === "picture" && pictureChoiceFromArtifact(artifact) != null ? (
+                  <Button
+                    disabled={flowBusy || flowState?.picture_choice === pictureChoiceFromArtifact(artifact)}
+                    size="1"
+                    type="button"
+                    onClick={() => {
+                      const choice = pictureChoiceFromArtifact(artifact);
+                      if (choice) void approveStep("picture", undefined, choice);
+                    }}
+                  >
+                    <Check {...iconProps} />
+                    {flowState?.picture_choice === pictureChoiceFromArtifact(artifact)
+                      ? "In use"
+                      : "Use this picture"}
+                  </Button>
+                ) : null
+              }
+            />
+          );
           return (
             <Flex direction="column" gap="3" mt="3">
-              {artifacts.map((artifact) =>
+              {pictureChoices.length ? (
+                <div className="picture-pick-grid">
+                  {pictureChoices.map((artifact) => (
+                    <div className="picture-pick-card" key={artifact}>
+                      {preview(artifact)}
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+              {otherArtifacts.map((artifact) =>
                 artifact.endsWith("compress-report.json") ? (
                   <Text key={artifact} size="2">
                     Delivery report: <Code className="dashboard-code">{artifact}</Code>
@@ -3488,12 +4600,7 @@ export function RunMode(props: RunModeProps) {
                     Mesh written to <Code className="dashboard-code">{artifact}</Code>
                   </Text>
                 ) : (
-                  <MediaPreview
-                    key={artifact}
-                    label={artifact.split("/").pop() ?? "Result"}
-                    type="video"
-                    value={artifact}
-                  />
+                  preview(artifact)
                 ),
               )}
             </Flex>
@@ -3503,28 +4610,43 @@ export function RunMode(props: RunModeProps) {
 
       <div className="flow-run-bar">
         <Flex direction="column" gap="3" style={{ flex: 1 }}>
-          {actionStep && flowState ? (
+          {activeNode === "source" ? (
+            <Text size="2">
+              {image.trim()
+                ? `Setup — open Create picture. It makes one ${sourceImageLabel} still.`
+                : "Pick a bikini still for the main image, then open Create picture."}
+            </Text>
+          ) : actionStep && flowState ? (
             <Text size="2" weight="medium">
               {flowState.steps[actionStep].label}
               {actionStatus === "review" && reviewSteps.has(actionStep)
-                ? " — watch the clip, then continue"
+                ? actionStep === "picture"
+                  ? flowState.picture_uploaded
+                    ? " — use the picture you added"
+                    : " — use this picture"
+                  : actionStep === "boomerang"
+                    ? " — make a boomerang or keep the clips, then continue"
+                    : " — watch the clip, then continue"
                 : actionStatus === "review" && actionStep === "mesh"
                   ? " — compare trackers and pick one"
                   : actionStatus === "ready"
-                  ? actionIsInteractive
-                    ? " — place points on the mesh, then save"
-                    : " — ready to run"
+                  ? actionStep === "boomerang"
+                    ? " — make a boomerang or keep the clips as-is"
+                    : actionIsInteractive
+                      ? " — place points on the mesh, then save"
+                      : " — ready to run"
                   : actionStatus === "approved"
-                    ? " — done (remake to regenerate)"
+                    ? actionStep === "boomerang"
+                      ? " — done"
+                      : " — done (remake to regenerate)"
                     : actionStatus === "running" || jobBusy
                       ? " — running…"
                       : ""}
             </Text>
-          ) : activeNode === "source" ? (
-            <Text size="2">Setup — source image and card id.</Text>
           ) : activeNode === "card" ? (
             <Text size="2">
-              Create card — upload both videos to skip the AI steps, or run after dress is approved.
+              Create card — upload both videos to skip the AI steps, or run after Boomerang is
+              approved.
             </Text>
           ) : (
             <Text size="2">Select a pipeline step to run or remake.</Text>
@@ -3532,31 +4654,17 @@ export function RunMode(props: RunModeProps) {
         </Flex>
 
         <Flex align="center" gap="2" wrap="wrap">
-          {actionStatus === "review" && actionStep && !reviewSteps.has(actionStep) ? (
-            <Button disabled={jobBusy} type="button" onClick={() => void approveFocusClip()}>
+          {actionStatus === "review" &&
+          actionStep &&
+          (!reviewSteps.has(actionStep) || actionStep === "boomerang") ? (
+            <Button disabled={flowBusy} type="button" onClick={() => void approveFocusClip()}>
+              {actionStep === "boomerang" ? <Check {...iconProps} /> : null}
               Continue
             </Button>
           ) : null}
 
-          {actionStatus === "review" && actionStep && reviewSteps.has(actionStep) ? (
-            <>
-              <Button disabled={jobBusy} type="button" onClick={() => void approveFocusClip()}>
-                <Check {...iconProps} />
-                Use this clip
-              </Button>
-              <Button
-                disabled={jobBusy}
-                type="button"
-                color="red"
-                variant="soft"
-                onClick={() => void rejectFocusClip()}
-              >
-                Re-run
-              </Button>
-            </>
-          ) : null}
-
-          {actionStatus === "ready" &&
+          {activeNode !== "source" &&
+          actionStatus === "ready" &&
           actionStep === "compress" &&
           flowState?.compress_report ? (
             <Button disabled={jobBusy} type="button" onClick={() => void approveFocusClip()}>
@@ -3565,18 +4673,49 @@ export function RunMode(props: RunModeProps) {
             </Button>
           ) : null}
 
-          {actionStatus === "ready" ? (
+          {activeNode !== "source" && actionStatus === "ready" && actionIsInteractive && actionStep ? (
+            activeStep === actionStep ? null : (
+              <Button
+                disabled={jobBusy}
+                type="button"
+                onClick={() => {
+                  const nodeId = stepToNodeMap[actionStep];
+                  if (nodeId) setActiveNode(nodeId);
+                }}
+              >
+                Open {flowState?.steps[actionStep]?.label ?? actionStep}
+              </Button>
+            )
+          ) : actionStatus === "ready" && activeNode !== "source" ? (
             <Button
               disabled={!canRunActionStep}
               type="button"
               onClick={() => actionStep && void runStep(actionStep, false)}
             >
               <Play {...iconProps} />
-              {actionStep === "compress" && flowState?.compress_report ? "Re-run finalize" : "Run step"}
+              {actionStep === "picture"
+                ? "Make picture"
+                : actionStep === "compress" && flowState?.compress_report
+                  ? "Re-run finalize"
+                  : "Run step"}
             </Button>
           ) : null}
 
-          {actionStatus === "approved" && actionStep ? (
+          {activeNode !== "source" && actionStatus === "approved" && actionStep
+            ? (() => {
+                const next = nextPipelineStep(flow, actionStep);
+                const nextStatus = next ? flowState?.steps[next]?.status : undefined;
+                if (!next || nextStatus === "locked") return null;
+                return (
+                  <Button disabled={flowBusy} type="button" onClick={() => selectStep(next)}>
+                    <Check {...iconProps} />
+                    Continue
+                  </Button>
+                );
+              })()
+            : null}
+
+          {activeNode !== "source" && actionStatus === "approved" && actionStep && actionStep !== "boomerang" ? (
             <Button
               disabled={!canRemakeActionStep}
               type="button"
@@ -3587,28 +4726,22 @@ export function RunMode(props: RunModeProps) {
             </Button>
           ) : null}
 
-          {actionStatus === "failed" && actionStep ? (
-            <Button disabled={jobBusy} type="button" onClick={() => void runStep(actionStep, true)}>
+          {activeNode !== "source" && actionStatus === "failed" && actionStep ? (
+            <Button
+              disabled={jobBusy || (actionStep === "picture" && useOwnPicture)}
+              type="button"
+              onClick={() => void runStep(actionStep, true)}
+            >
               Retry
             </Button>
           ) : null}
 
           {flowState?.complete ? <Badge color="green">Flow complete</Badge> : null}
+
         </Flex>
       </div>
         </section>
       </div>
-
-      {cardId.trim() ? (
-        <CardPhotosPanel
-          cardId={cardId.trim()}
-          theme={theme}
-          image={image}
-          aiProvider={aiProvider}
-          sourceImageModel={sourceImageModel}
-          onError={onError}
-        />
-      ) : null}
     </Flex>
   );
 }

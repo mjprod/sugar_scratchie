@@ -1,4 +1,4 @@
-import { ExternalLink, Gamepad2, Loader2, Play, Sparkles, Square } from "lucide-react";
+import { Check, ExternalLink, Gamepad2, Loader2, Play, Sparkles, Square } from "lucide-react";
 import {
   Badge,
   Button,
@@ -6,6 +6,7 @@ import {
   Card,
   Flex,
   Heading,
+  Select,
   Text,
   TextField,
 } from "@radix-ui/themes";
@@ -14,12 +15,17 @@ import {
   parseTrackedMesh,
   randomSymbolPoints,
   sampleTrackedMesh,
-  SYMBOL_POINT_COUNT,
+  PHOTO_SYMBOL_MIN_DISTANCES_PX,
+  PHOTO_SYMBOL_POINT_COUNT,
 } from "../meshGeometry";
 import { api } from "../shared/api";
 import {
+  createPhotoSet,
   cutoutPhotoScratchSlot,
+  deletePhotoSet,
+  fetchModelMainPicturePath,
   fetchPhotoScratchSlots,
+  fetchPhotoSets,
   generatePhotoScratchSlotMesh,
   matchPhotoScratchSlot,
   photoScratchSlotIsDone,
@@ -28,10 +34,14 @@ import {
   savePhotoScratchSlotSymbols,
   zoomPhotoScratchSlot,
   type PhotoScratchSlot,
+  type PhotoSet,
 } from "../shared/models";
+import { fetchThemes, type ThemeInfo } from "../shared/themes";
 import { MaskEditor } from "../videoFlow/MaskEditor";
 import { PhotoScratchSymbolPicker } from "../videoFlow/PhotoScratchSymbolPicker";
-import { iconProps, MediaPreview } from "../videoFlow/ui";
+import { CardPhotosPanel } from "../videoFlow/runMode";
+import { iconProps, MediaPreview, previewSource } from "../videoFlow/ui";
+import { useVideoFlowState } from "../videoFlow/useVideoFlowState";
 import { VideoFlowShell } from "../videoFlow/VideoFlowShell";
 
 type StepId =
@@ -64,6 +74,15 @@ const AUTO_STEP_LABEL: Record<AutoStepId, string> = {
   done: "Done",
 };
 
+/** Generic chip title — Photo 1…N, not theme-prefixed (Nurse – 1). */
+function photoSlotChipLabel(slot: { id: string; label?: string }): string {
+  const match = /^slot_0*(\d+)$/i.exec(slot.id.trim());
+  if (match) return `Photo ${Number(match[1])}`;
+  const legacy = /^.+\s+[–-]\s*(\d+)$/.exec((slot.label || "").trim());
+  if (legacy) return `Photo ${Number(legacy[1])}`;
+  return slot.label?.trim() || slot.id;
+}
+
 type StepDef = {
   id: StepId;
   label: string;
@@ -76,7 +95,7 @@ const STEPS: StepDef[] = [
     id: "layers",
     label: "Layers",
     subtitle: "Background + bikini + top",
-    blurb: "Approve background, bikini, and top in Video Flow first.",
+    blurb: "Approve background, bikini, and top in Photo Scratch cards below first.",
   },
   {
     id: "match",
@@ -108,8 +127,8 @@ const STEPS: StepDef[] = [
   {
     id: "symbols",
     label: "Symbols",
-    subtitle: "12 UV anchors",
-    blurb: "Place all 12 symbol points on the dress.",
+    subtitle: "16 UV anchors",
+    blurb: "Place all 16 symbol points on the dress.",
   },
   {
     id: "game",
@@ -122,6 +141,92 @@ const STEPS: StepDef[] = [
 function readQuery(name: string): string {
   if (typeof window === "undefined") return "";
   return new URLSearchParams(window.location.search).get(name)?.trim() || "";
+}
+
+const NO_THEME = "__none__";
+
+function PhotoSetPicker({
+  modelId,
+  sets,
+  themes,
+  selectedId,
+  busy,
+  onSelect,
+  onCreate,
+  onDelete,
+}: {
+  modelId: string;
+  sets: PhotoSet[];
+  themes: ThemeInfo[];
+  selectedId: string;
+  busy: boolean;
+  onSelect: (setId: string) => void;
+  onCreate: (themeId: string | null) => void;
+  onDelete: (set: PhotoSet) => void;
+}) {
+  const [themeId, setThemeId] = useState(NO_THEME);
+  const themeLabel = (id: string | null) =>
+    id ? themes.find((theme) => theme.id === id)?.label || id : "No theme";
+  return (
+    <fieldset className="picture-flow-photo-sets">
+      <legend>Photo sets for {modelId}</legend>
+      {sets.map((set) => (
+        <article key={set.id} className="picture-flow-photo-set">
+          {set.poster ? (
+            <img alt="" src={previewSource(set.poster)} />
+          ) : (
+            <div className="picture-flow-photo-set-empty">No photos yet</div>
+          )}
+          <label>
+            <input
+              checked={set.id === selectedId}
+              name="picture-flow-photo-set"
+              type="radio"
+              onChange={() => onSelect(set.id)}
+            />
+            {set.label}
+          </label>
+          <Flex align="center" gap="2" justify="between" wrap="wrap">
+            <Text color="gray" size="1">
+              {themeLabel(set.theme_id)} · {set.done}/10 done
+            </Text>
+            <Button
+              color="red"
+              disabled={busy}
+              size="1"
+              variant="ghost"
+              onClick={() => onDelete(set)}
+            >
+              Delete
+            </Button>
+          </Flex>
+        </article>
+      ))}
+      <article className="picture-flow-photo-set picture-flow-photo-set--new">
+        <Text size="2" weight="medium">
+          New photo set
+        </Text>
+        <Select.Root size="1" value={themeId} onValueChange={setThemeId}>
+          <Select.Trigger aria-label="Theme for the new photo set" />
+          <Select.Content>
+            <Select.Item value={NO_THEME}>No theme</Select.Item>
+            {themes.map((theme) => (
+              <Select.Item key={theme.id} value={theme.id}>
+                {theme.label}
+              </Select.Item>
+            ))}
+          </Select.Content>
+        </Select.Root>
+        <Button
+          disabled={busy}
+          size="1"
+          onClick={() => onCreate(themeId === NO_THEME ? null : themeId)}
+        >
+          Create
+        </Button>
+      </article>
+    </fieldset>
+  );
 }
 
 function layersComplete(slot: PhotoScratchSlot): boolean {
@@ -210,7 +315,7 @@ async function pollJob(
 }
 
 async function autoSaveRandomSymbols(
-  cardId: string,
+  setId: string,
   slotId: string,
   meshUrl: string,
 ) {
@@ -223,21 +328,71 @@ async function autoSaveRandomSymbols(
     throw new Error("Invalid mesh JSON");
   }
   const sample = sampleTrackedMesh(meshData, 0);
-  const points = randomSymbolPoints(sample, SYMBOL_POINT_COUNT, meshData.garment);
-  if (points.length !== SYMBOL_POINT_COUNT) {
+  const points = randomSymbolPoints(
+    sample,
+    PHOTO_SYMBOL_POINT_COUNT,
+    meshData.garment,
+    PHOTO_SYMBOL_MIN_DISTANCES_PX,
+  );
+  if (points.length !== PHOTO_SYMBOL_POINT_COUNT) {
     throw new Error(
-      `Could only place ${points.length}/${SYMBOL_POINT_COUNT} symbol points`,
+      `Could only place ${points.length}/${PHOTO_SYMBOL_POINT_COUNT} symbol points`,
     );
   }
-  await savePhotoScratchSlotSymbols(cardId, slotId, points);
+  await savePhotoScratchSlotSymbols(setId, slotId, points);
 }
 
 /** Prep screen: Video Flow pipeline boxes + detail screen on the right. */
 export function PictureFlowPage() {
-  const cardId = useMemo(() => readQuery("card"), []);
+  const flowState = useVideoFlowState({
+    disableBackgroundRefresh: true,
+    disableDraftAutosave: true,
+    preserveCardQuery: true,
+  });
+  // ?card= is the old name; Models and the gallery link sets by the same id.
+  const initialQuerySet = useMemo(() => readQuery("set") || readQuery("card"), []);
+  const flowCardId = flowState.cardId.trim();
+  const [photoSets, setPhotoSets] = useState<PhotoSet[]>([]);
+  const [themes, setThemes] = useState<ThemeInfo[]>([]);
+  const [setsLookup, setSetsLookup] = useState<"loading" | "done">("loading");
+  const [setsLookupError, setSetsLookupError] = useState("");
+  const [setBusy, setSetBusy] = useState(false);
+  const [pickedSetId, setPickedSetId] = useState(initialQuerySet);
+  const setPickerBootstrappedRef = useRef(false);
+  const setId = pickedSetId;
+  const openSet = photoSets.find((set) => set.id === setId) ?? null;
+  const modelId =
+    photoSets.find((set) => set.id === pickedSetId)?.model_id ||
+    photoSets.find((set) => set.id === initialQuerySet)?.model_id ||
+    flowState.modelId.trim() ||
+    readQuery("model");
+  const modelSets = useMemo(() => {
+    const filtered = modelId
+      ? photoSets.filter((set) => (set.model_id || "") === modelId)
+      : photoSets;
+    const seen = new Set(filtered.map((set) => set.id));
+    for (const id of [pickedSetId, initialQuerySet]) {
+      if (!id || seen.has(id)) continue;
+      const row = photoSets.find((set) => set.id === id);
+      if (row) {
+        filtered.push(row);
+        seen.add(id);
+      }
+    }
+    return filtered;
+  }, [photoSets, modelId, pickedSetId, initialQuerySet]);
+  // Sets made by Video Flow share the draft's id; reuse that draft's Setup references.
+  const flowDraftMatchesSet = Boolean(flowCardId) && flowCardId === setId;
+  const setThemeLabel = openSet?.theme_id
+    ? themes.find((theme) => theme.id === openSet.theme_id)?.label || openSet.theme_id
+    : "";
+  const panelTheme = flowDraftMatchesSet ? flowState.theme : setThemeLabel;
+  const [modelMainImage, setModelMainImage] = useState("");
+  const photosPanelRef = useRef<HTMLDivElement | null>(null);
   const focusSlot = useMemo(() => readQuery("slot"), []);
   const autoStart = useMemo(() => readQuery("auto") === "1", []);
   const detailRef = useRef<HTMLElement | null>(null);
+  const slotFetchFailedRef = useRef(false);
   const autoStartedRef = useRef(false);
   const autoCancelRef = useRef(false);
   const [slots, setSlots] = useState<PhotoScratchSlot[]>([]);
@@ -260,30 +415,148 @@ export function PictureFlowPage() {
   const [zoomTx, setZoomTx] = useState("0");
   const [zoomTy, setZoomTy] = useState("0");
 
-  async function refresh() {
-    if (!cardId) {
+  async function refresh(options?: { silent?: boolean }) {
+    const id = setId.trim();
+    const silent = options?.silent === true;
+    if (!id) {
       setSlots([]);
-      setLoading(false);
+      if (!silent) setLoading(false);
       return;
     }
-    setLoading(true);
+    if (!silent) setLoading(true);
     try {
-      const next = await fetchPhotoScratchSlots(cardId);
+      const next = await fetchPhotoScratchSlots(id, panelTheme);
+      if (id !== setId.trim()) return;
+      const recoverFromFetchError = silent && slotFetchFailedRef.current;
+      slotFetchFailedRef.current = false;
       setSlots(next);
-      setError("");
+      if (!silent || recoverFromFetchError) setError("");
     } catch (caught) {
+      if (id !== setId.trim()) return;
+      slotFetchFailedRef.current = true;
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
-      setLoading(false);
+      if (!silent && id === setId.trim()) setLoading(false);
     }
   }
 
   useEffect(() => {
     void refresh();
-  }, [cardId]);
+  }, [setId, panelTheme]);
 
-  // Always use every layer-ready teacher — ?slot= only picks the initial tab.
-  const readySlots = slots.filter(layersComplete);
+  async function loadPhotoSets() {
+    try {
+      setPhotoSets(await fetchPhotoSets());
+      setSetsLookupError("");
+    } catch (caught) {
+      setSetsLookupError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setSetsLookup("done");
+    }
+  }
+
+  useEffect(() => {
+    void loadPhotoSets();
+    void fetchThemes()
+      .then(setThemes)
+      .catch(() => setThemes([]));
+  }, []);
+
+  useEffect(() => {
+    if (setsLookup !== "done") return;
+    if (!setPickerBootstrappedRef.current) {
+      setPickerBootstrappedRef.current = true;
+      const linked = initialQuerySet.trim();
+      if (linked && photoSets.some((set) => set.id === linked)) {
+        if (pickedSetId !== linked) setPickedSetId(linked);
+        return;
+      }
+    }
+    if (pickedSetId && photoSets.some((set) => set.id === pickedSetId)) {
+      return;
+    }
+    if (modelSets.length === 0) {
+      if (!setsLookupError && pickedSetId) setPickedSetId("");
+      return;
+    }
+    setPickedSetId(modelSets[0]!.id);
+  }, [setsLookup, setsLookupError, initialQuerySet, photoSets, modelSets, pickedSetId]);
+
+  function selectSet(nextId: string) {
+    setPickedSetId(nextId);
+    const url = new URL(window.location.href);
+    url.searchParams.delete("card");
+    url.searchParams.delete("slot");
+    if (nextId) url.searchParams.set("set", nextId);
+    else url.searchParams.delete("set");
+    window.history.replaceState({}, "", `${url.pathname}${url.search}`);
+  }
+
+  async function handleCreateSet(themeId: string | null) {
+    if (!modelId) return;
+    setSetBusy(true);
+    try {
+      const created = await createPhotoSet({ model_id: modelId, theme_id: themeId });
+      await loadPhotoSets();
+      selectSet(created.id);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setSetBusy(false);
+    }
+  }
+
+  async function handleDeleteSet(set: PhotoSet) {
+    const ok = window.confirm(
+      `Delete photo set “${set.label}” (${set.id})?\n\nThis permanently removes its photo slots, files, and published photo games.`,
+    );
+    if (!ok) return;
+    setSetBusy(true);
+    try {
+      await deletePhotoSet(set.id);
+      if (set.id === setId) selectSet("");
+      await loadPhotoSets();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setSetBusy(false);
+    }
+  }
+
+  const showSetPicker = Boolean(modelId) && !focusSlot;
+
+  useEffect(() => {
+    if (flowDraftMatchesSet || !modelId.trim()) {
+      setModelMainImage("");
+      return;
+    }
+    let cancelled = false;
+    void fetchModelMainPicturePath(modelId.trim())
+      .then((path) => {
+        if (!cancelled) setModelMainImage(path || "");
+      })
+      .catch(() => {
+        if (!cancelled) setModelMainImage("");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [modelId, flowDraftMatchesSet]);
+
+  const panelImage = flowDraftMatchesSet ? flowState.image : modelMainImage;
+  const panelBikini = flowDraftMatchesSet ? flowState.bikiniImage : "";
+  const panelUniform = flowDraftMatchesSet ? flowState.dressReferenceImage : "";
+
+  // ?slot= from Models = edit one photo card. Otherwise workshop lists every ready slot.
+  const singlePhotoMode = Boolean(focusSlot);
+  const readySlots = useMemo(() => {
+    if (focusSlot) {
+      const focused = slots.find((s) => s.id === focusSlot);
+      return focused ? [focused] : [];
+    }
+    return slots.filter(layersComplete);
+  }, [slots, focusSlot]);
+  const pendingCount = readySlots.filter((s) => !photoScratchSlotIsDone(s)).length;
 
   useEffect(() => {
     if (readySlots.length === 0) {
@@ -345,13 +618,23 @@ export function PictureFlowPage() {
     });
   }
 
-  async function handleMatch(slotId: string, relock = false) {
-    if (!cardId || busy) return;
+  async function handleMatch(
+    slotId: string,
+    options: { relock?: boolean; asIs?: boolean } = {},
+  ) {
+    if (!setId || busy) return;
     setMatchBusy(slotId);
     setError("");
     try {
-      const job = await matchPhotoScratchSlot(cardId, slotId, "", { relock });
-      await pollJob(job.id, relock ? "AI re-dress top" : "Register layers");
+      const job = await matchPhotoScratchSlot(setId, slotId, "", options);
+      await pollJob(
+        job.id,
+        options.asIs
+          ? "Use layers as is"
+          : options.relock
+            ? "AI re-dress top"
+            : "Register layers",
+      );
       clearManualStep(slotId);
       await refresh();
     } catch (caught) {
@@ -375,11 +658,11 @@ export function PictureFlowPage() {
   }
 
   async function handleCutout(slotId: string) {
-    if (!cardId || busy) return;
+    if (!setId || busy) return;
     setCutoutBusy(slotId);
     setError("");
     try {
-      const job = await cutoutPhotoScratchSlot(cardId, slotId);
+      const job = await cutoutPhotoScratchSlot(setId, slotId);
       await pollJob(job.id, "Cut out girl");
       clearManualStep(slotId);
       await refresh();
@@ -391,12 +674,12 @@ export function PictureFlowPage() {
   }
 
   async function handleZoomApply(slotId: string) {
-    if (!cardId || busy) return;
+    if (!setId || busy) return;
     setZoomBusy(slotId);
     setError("");
     try {
       const { scale, tx, ty } = parseZoom();
-      await zoomPhotoScratchSlot(cardId, slotId, "", {
+      await zoomPhotoScratchSlot(setId, slotId, "", {
         scale,
         tx,
         ty,
@@ -413,13 +696,13 @@ export function PictureFlowPage() {
   }
 
   async function handleZoomConfirm(slotId: string) {
-    if (!cardId || busy) return;
+    if (!setId || busy) return;
     setZoomBusy(slotId);
     setError("");
     try {
       // Bake current form values so Mesh is built at the same scale as the preview.
       const { scale, tx, ty } = parseZoom();
-      await zoomPhotoScratchSlot(cardId, slotId, "", {
+      await zoomPhotoScratchSlot(setId, slotId, "", {
         scale,
         tx,
         ty,
@@ -436,11 +719,11 @@ export function PictureFlowPage() {
   }
 
   async function handleMesh(slotId: string) {
-    if (!cardId || busy) return;
+    if (!setId || busy) return;
     setMeshBusy(slotId);
     setError("");
     try {
-      const job = await generatePhotoScratchSlotMesh(cardId, slotId);
+      const job = await generatePhotoScratchSlotMesh(setId, slotId);
       await pollJob(job.id, "Mesh generation");
       // Stay on Mesh and open the mask editor — don't auto-advance to Symbols.
       setManualStepBySlot((prev) => ({ ...prev, [slotId]: "mesh" }));
@@ -454,12 +737,12 @@ export function PictureFlowPage() {
   }
 
   async function handleCreateGame(slotId: string) {
-    if (!cardId || busy) return;
+    if (!setId || busy) return;
     setPublishBusy(slotId);
     setError("");
     try {
-      await publishPhotoScratchGame(cardId, slotId);
-      window.open(photoScratchSlotPlayHref(cardId, slotId), "_blank", "noopener,noreferrer");
+      await publishPhotoScratchGame(setId, slotId);
+      window.open(photoScratchSlotPlayHref(setId, slotId), "_blank", "noopener,noreferrer");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -468,7 +751,7 @@ export function PictureFlowPage() {
   }
 
   async function handleAutoApprove() {
-    if (!cardId || busy) return;
+    if (!setId || busy) return;
     autoCancelRef.current = false;
     setAutoBusy(true);
     setAutoStatus("");
@@ -486,33 +769,52 @@ export function PictureFlowPage() {
       pollJob(jobId, label, { shouldStop: () => autoCancelRef.current });
 
     try {
-      let current = await fetchPhotoScratchSlots(cardId);
+      let current = await fetchPhotoScratchSlots(setId);
       setSlots(current);
       throwIfStopped();
 
-      // Always every layer-ready teacher — never only the focused ?slot=.
-      const candidates = current.filter(layersComplete);
+      // Single-photo mode (?slot=): only that card. Workshop: every layer-ready slot.
+      const candidates = focusSlot
+        ? current.filter((s) => s.id === focusSlot)
+        : current.filter(layersComplete);
+      if (candidates.length === 0) {
+        throw new Error(
+          focusSlot
+            ? `Photo ${focusSlot} not found on this card.`
+            : "No photo cards with layers ready.",
+        );
+      }
       const pending = candidates.filter((s) => !photoScratchSlotIsDone(s));
       if (pending.length === 0) {
+        const publishLabel = focusSlot
+          ? photoSlotChipLabel(candidates[0]!)
+          : "All photos";
         setAutoProgress({
-          slotId: "",
-          slotLabel: "All teachers",
+          slotId: focusSlot || "",
+          slotLabel: publishLabel,
           step: "game",
           index: candidates.length,
           total: candidates.length,
-          detail: "Publishing finished games…",
+          detail: "Publishing…",
         });
         throwIfStopped();
-        await publishPhotoScratchGame(cardId);
+        await publishPhotoScratchGame(setId, focusSlot || undefined);
         setAutoProgress({
-          slotId: "",
-          slotLabel: "All teachers",
+          slotId: focusSlot || "",
+          slotLabel: publishLabel,
           step: "done",
           index: candidates.length,
           total: candidates.length,
-          detail: `Published ${candidates.length} teacher(s).`,
+          detail:
+            candidates.length === 1
+              ? `Published ${publishLabel}.`
+              : `Published ${candidates.length} photos.`,
         });
-        setAutoStatus(`Published ${candidates.length} teacher(s).`);
+        setAutoStatus(
+          candidates.length === 1
+            ? `Published ${publishLabel}.`
+            : `Published ${candidates.length} photos.`,
+        );
         await refresh();
         return;
       }
@@ -530,7 +832,7 @@ export function PictureFlowPage() {
         const setRunning = (step: AutoStepId, detail: string) => {
           setAutoProgress({
             slotId: entry.id,
-            slotLabel: entry.label,
+            slotLabel: photoSlotChipLabel(entry),
             step,
             index: progressNum,
             total: pending.length,
@@ -542,20 +844,21 @@ export function PictureFlowPage() {
         };
 
         const reloadSlot = async () => {
-          current = await fetchPhotoScratchSlots(cardId);
+          current = await fetchPhotoScratchSlots(setId);
           setSlots(current);
           const next = current.find((s) => s.id === target.id);
           if (!next) {
-            throw new Error(`${target.label} disappeared after a step`);
+            throw new Error(`${photoSlotChipLabel(target)} disappeared after a step`);
           }
           entry = next;
         };
 
-        // Always press Register / Re-register layers (same as the red Match button).
+        // Press Register / Re-register layers (same as the red Match button),
+        // unless the operator chose to use the approved layers as is.
         throwIfStopped();
-        setRunning("match", "Re-registering bikini + top layers…");
-        {
-          const job = await matchPhotoScratchSlot(cardId, entry.id);
+        if (entry.match_method !== "as-is") {
+          setRunning("match", "Re-registering bikini + top layers…");
+          const job = await matchPhotoScratchSlot(setId, entry.id);
           await waitJob(job.id, "Register layers");
           await reloadSlot();
         }
@@ -563,7 +866,7 @@ export function PictureFlowPage() {
         if (!entry.has_cutout) {
           throwIfStopped();
           setRunning("cutout", "Cutting girl out of the scene…");
-          const job = await cutoutPhotoScratchSlot(cardId, entry.id);
+          const job = await cutoutPhotoScratchSlot(setId, entry.id);
           await waitJob(job.id, "Cut out girl");
           await reloadSlot();
         }
@@ -571,7 +874,7 @@ export function PictureFlowPage() {
         if (!entry.has_zoom) {
           throwIfStopped();
           setRunning("zooming", "Confirming zoom framing…");
-          await zoomPhotoScratchSlot(cardId, entry.id, "", {
+          await zoomPhotoScratchSlot(setId, entry.id, "", {
             scale: entry.zoom_scale ?? 1,
             tx: entry.zoom_tx ?? 0,
             ty: entry.zoom_ty ?? 0,
@@ -584,49 +887,56 @@ export function PictureFlowPage() {
         if (!entry.mesh) {
           throwIfStopped();
           setRunning("mesh", "Building scratch mesh…");
-          const job = await generatePhotoScratchSlotMesh(cardId, entry.id);
+          const job = await generatePhotoScratchSlotMesh(setId, entry.id);
           await waitJob(job.id, "Mesh generation");
           await reloadSlot();
         }
 
         if (!entry.has_symbols) {
           throwIfStopped();
-          setRunning("symbols", "Placing 12 random symbol anchors…");
+          setRunning("symbols", "Placing 16 random symbol anchors…");
           const meshUrl =
             entry.mesh ||
-            `/cards/${encodeURIComponent(cardId)}/photo-scratch/${encodeURIComponent(entry.id)}/mesh.json`;
-          await autoSaveRandomSymbols(cardId, entry.id, meshUrl);
+            `/photo-scratch/${encodeURIComponent(setId)}/${encodeURIComponent(entry.id)}/mesh.json`;
+          await autoSaveRandomSymbols(setId, entry.id, meshUrl);
           await reloadSlot();
         }
 
         throwIfStopped();
         setRunning("game", "Publishing playable game…");
-        await publishPhotoScratchGame(cardId, entry.id);
+        await publishPhotoScratchGame(setId, entry.id);
         published += 1;
         clearManualStep(entry.id);
       }
 
       setAutoProgress({
         slotId: "",
-        slotLabel: "All teachers",
+        slotLabel: singlePhotoMode ? "Photo" : "All photos",
         step: "done",
         index: published,
         total: pending.length,
-        detail: `Auto-approved and published ${published} teacher(s).`,
+        detail:
+          published === 1
+            ? "Auto-approved and published 1 photo."
+            : `Auto-approved and published ${published} photos.`,
       });
-      setAutoStatus(`Done — auto-approved and published ${published} teacher(s).`);
+      setAutoStatus(
+        published === 1
+          ? "Done — auto-approved and published 1 photo."
+          : `Done — auto-approved and published ${published} photos.`,
+      );
       await refresh();
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : String(caught);
       if (message === "AUTO_APPROVE_STOPPED") {
         setError("");
-        setAutoStatus("Stopped — finished teachers stay done; resume anytime.");
+        setAutoStatus("Stopped — finished photos stay done; resume anytime.");
         setAutoProgress((prev) =>
           prev
             ? {
                 ...prev,
                 step: "done",
-                detail: `Stopped at ${prev.slotLabel} · ${AUTO_STEP_LABEL[prev.step]}. Resume with Auto-approve all.`,
+                detail: `Stopped at ${prev.slotLabel} · ${AUTO_STEP_LABEL[prev.step]}. Resume with Auto-approve.`,
               }
             : {
                 slotId: "",
@@ -634,7 +944,7 @@ export function PictureFlowPage() {
                 step: "done",
                 index: 0,
                 total: 0,
-                detail: "Stopped. Resume with Auto-approve all.",
+                detail: "Stopped. Resume with Auto-approve.",
               },
         );
         await refresh();
@@ -661,7 +971,7 @@ export function PictureFlowPage() {
 
   // Video Flow "Auto-approve all" lands here with ?auto=1 — start once slots load.
   useEffect(() => {
-    if (!autoStart || autoStartedRef.current || loading || !cardId) return;
+    if (!autoStart || autoStartedRef.current || loading || !setId) return;
     if (readySlots.length === 0) return;
     autoStartedRef.current = true;
     const url = new URL(window.location.href);
@@ -670,37 +980,77 @@ export function PictureFlowPage() {
       window.history.replaceState({}, "", `${url.pathname}${url.search}`);
     }
     void handleAutoApprove();
-  }, [autoStart, loading, cardId, readySlots.length]);
+  }, [autoStart, loading, setId, readySlots.length]);
+
+  function scrollToPhotosPanel() {
+    photosPanelRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
 
   return (
     <VideoFlowShell
       active="picture"
-      error={error}
+      dressModelId={flowState.modelId}
+      error={error || flowState.error}
       subtitle={
-        cardId
-          ? `Card ${cardId} — layers → match → cutout → zooming → mesh → symbols → game.`
-          : "Open from Video Flow after uploading 3 layers on a photo card."
+        setId
+          ? singlePhotoMode && focusSlot
+            ? `${photoSlotChipLabel({ id: focusSlot })} — layers → match → cutout → zoom → mesh → symbols → publish.`
+            : `${openSet?.label || setId} — layers → match → cutout → zoom → mesh → symbols → publish.`
+          : modelId
+            ? `${modelId} — create a photo set to start building photo scratch cards.`
+            : "Pick a girl to build photo scratch cards."
       }
-      title="Photo scratch game"
-      onRefresh={() => void refresh()}
+      title={singlePhotoMode ? "Edit photo card" : "Photo scratch"}
+      onRefresh={() => {
+        void loadPhotoSets();
+        void refresh();
+      }}
     >
-      {!cardId ? (
-        <Text color="gray">Missing ?card= in the URL.</Text>
+      {showSetPicker ? (
+        <PhotoSetPicker
+          busy={setBusy}
+          modelId={modelId}
+          selectedId={setId}
+          sets={modelSets}
+          themes={themes}
+          onCreate={(themeId) => void handleCreateSet(themeId)}
+          onDelete={(set) => void handleDeleteSet(set)}
+          onSelect={selectSet}
+        />
+      ) : null}
+      {setsLookupError ? (
+        <Callout.Root color="red" mb="3">
+          <Callout.Text>Could not load photo sets: {setsLookupError}</Callout.Text>
+        </Callout.Root>
+      ) : null}
+      {!setId ? (
+        <Text color="gray">
+          {setsLookup === "loading" ? (
+            "Loading photo sets…"
+          ) : setsLookupError ? (
+            "Retry by refreshing the page once the server is reachable."
+          ) : modelId ? (
+            `${modelId} has no photo sets yet. Create one above.`
+          ) : (
+            <>
+              No girl selected — open one from <a href="/dashboard/models">Models</a>.
+            </>
+          )}
+        </Text>
       ) : loading ? (
         <Text color="gray">Loading photo cards…</Text>
       ) : readySlots.length === 0 ? (
         <Card size="3">
           <Heading size="4" mb="2">
-            No photo cards ready
+            {singlePhotoMode ? "Photo not found" : "No photo cards ready"}
           </Heading>
           <Text color="gray" size="2" mb="3">
-            Upload or generate background + bikini + top in Video Flow first, then open Picture
-            Flow again.
+            {singlePhotoMode
+              ? "This photo id is missing layers or is not on this card."
+              : "Upload or generate background + bikini + top in Photo Scratch cards below."}
           </Text>
-          <Button asChild>
-            <a href={`/dashboard/video-flow/run?card=${encodeURIComponent(cardId)}`}>
-              Open Video Flow
-            </a>
+          <Button type="button" onClick={scrollToPhotosPanel}>
+            Go to Photo Scratch cards
           </Button>
         </Card>
       ) : slot ? (
@@ -711,7 +1061,11 @@ export function PictureFlowPage() {
                 color="green"
                 disabled={busy || readySlots.length === 0}
                 onClick={() => void handleAutoApprove()}
-                title="Run match → cutout → zoom → mesh → random symbols → publish for every incomplete teacher — no need to open each tab"
+                title={
+                  singlePhotoMode
+                    ? "Run match → cutout → zoom → mesh → symbols → publish for this photo"
+                    : "Run the pipeline for every incomplete photo"
+                }
               >
                 {autoBusy ? (
                   <Loader2 {...iconProps} className="spin" />
@@ -720,7 +1074,13 @@ export function PictureFlowPage() {
                 )}
                 {autoBusy
                   ? "Auto-approving…"
-                  : `Auto-approve all (${readySlots.filter((s) => !photoScratchSlotIsDone(s)).length || readySlots.length})`}
+                  : singlePhotoMode
+                    ? pendingCount > 0
+                      ? "Auto-approve this photo"
+                      : "Publish this photo"
+                    : pendingCount > 0
+                      ? `Auto-approve (${pendingCount})`
+                      : `Publish all (${readySlots.length})`}
               </Button>
               {autoBusy ? (
                 <Button
@@ -736,7 +1096,9 @@ export function PictureFlowPage() {
             </Flex>
             {!autoBusy && !autoProgress ? (
               <Text color="gray" size="2">
-                One click for every teacher — match → cutout → zoom → mesh → symbols → publish.
+                {singlePhotoMode
+                  ? "Match → cutout → zoom → mesh → symbols → publish."
+                  : "Match → cutout → zoom → mesh → symbols → publish for each photo."}
               </Text>
             ) : null}
           </Flex>
@@ -785,7 +1147,7 @@ export function PictureFlowPage() {
             </Callout.Root>
           ) : null}
 
-          {readySlots.length > 1 ? (
+          {!singlePhotoMode && readySlots.length > 1 ? (
             <Flex gap="2" wrap="wrap">
               {readySlots.map((entry) => {
                 const isRunning =
@@ -808,7 +1170,7 @@ export function PictureFlowPage() {
                     {isRunning ? (
                       <Loader2 {...iconProps} className="spin" />
                     ) : null}
-                    {entry.label}
+                    {photoSlotChipLabel(entry)}
                     {isRunning ? (
                       <Badge color="blue" ml="2" size="1" variant="solid">
                         {AUTO_STEP_LABEL[autoProgress.step]}…
@@ -834,7 +1196,7 @@ export function PictureFlowPage() {
                 Pipeline
               </Text>
               <Text color="gray" size="1" mb="2">
-                {slot.label}
+                {photoSlotChipLabel(slot)}
                 {autoBusy && autoProgress?.slotId === slot.id
                   ? ` — running ${AUTO_STEP_LABEL[autoProgress.step]}`
                   : ""}
@@ -880,10 +1242,10 @@ export function PictureFlowPage() {
                   </button>
                 );
               })}
-              {cardId ? (
+              {setId ? (
                 <div className="video-flow-run-total-time">
                   <Button asChild color="gray" size="1" variant="soft">
-                    <a href={`/dashboard/video-flow/run?card=${encodeURIComponent(cardId)}`}>
+                    <a href={`/dashboard/video-flow/run?card=${encodeURIComponent(setId)}`}>
                       <ExternalLink {...iconProps} />
                       Back to Video Flow
                     </a>
@@ -928,8 +1290,8 @@ export function PictureFlowPage() {
                   <Flex direction="column" gap="4">
                     <Callout.Root color="blue">
                       <Callout.Text>
-                        Layers are managed in Video Flow. Come back here after background, bikini,
-                        and top are approved.
+                        Layers are managed in Photo Scratch cards below. Come back here after
+                        background, bikini, and top are approved.
                       </Callout.Text>
                     </Callout.Root>
                     <Flex gap="2" wrap="wrap">
@@ -1013,7 +1375,19 @@ export function PictureFlowPage() {
                         />
                       ) : null}
                     </Flex>
-                    {slot.has_match && slot.match_pose_ok === false ? (
+                    {slot.has_match && slot.match_method === "as-is" ? (
+                      <Callout.Root color="green">
+                        <Callout.Text>
+                          Using approved layers untouched — no alignment or re-dress.
+                          {slot.has_cutout
+                            ? " Cutout is done from the transparent PNGs; proceed to Zooming."
+                            : " Sources aren't transparent, so run Cutout next."}
+                        </Callout.Text>
+                      </Callout.Root>
+                    ) : null}
+                    {slot.has_match &&
+                    slot.match_method !== "as-is" &&
+                    slot.match_pose_ok === false ? (
                       <Callout.Root color="orange">
                         <Callout.Text>
                           Arms/stance look different between bikini and top. Re-generate the
@@ -1023,7 +1397,9 @@ export function PictureFlowPage() {
                         </Callout.Text>
                       </Callout.Root>
                     ) : null}
-                    {slot.has_match && slot.match_pose_ok ? (
+                    {slot.has_match &&
+                    slot.match_method !== "as-is" &&
+                    slot.match_pose_ok ? (
                       <Callout.Root color="green">
                         <Callout.Text>
                           Judge <strong>Top (matched)</strong> only — that is the game
@@ -1042,7 +1418,7 @@ export function PictureFlowPage() {
                         </Callout.Text>
                       </Callout.Root>
                     ) : null}
-                    {slot.has_match ? (
+                    {slot.has_match && slot.match_method !== "as-is" ? (
                       <Callout.Root color="blue">
                         <Callout.Text>
                           Next: <strong>Cutout</strong> when the matched top looks
@@ -1226,11 +1602,11 @@ export function PictureFlowPage() {
 
                 {activeStep === "mesh" ? (
                   <Flex direction="column" gap="4">
-                    {fixMeshOpen && slot.mesh && previewClothes && cardId ? (
+                    {fixMeshOpen && slot.mesh && previewClothes && setId ? (
                       <MaskEditor
                         imageSrc={previewClothes}
-                        meshFile={`public/cards/${cardId}/photo-scratch/${slot.id}/mesh.json`}
-                        meshSavePath={`public/cards/${cardId}/photo-scratch/${slot.id}/mesh.json`}
+                        meshFile={`public/photo-scratch/${setId}/${slot.id}/mesh.json`}
+                        meshSavePath={`public/photo-scratch/${setId}/${slot.id}/mesh.json`}
                         meshUrl={slot.mesh}
                         title="Photo scratch mask"
                         onError={setError}
@@ -1269,9 +1645,9 @@ export function PictureFlowPage() {
 
                 {activeStep === "symbols" ? (
                   <Flex direction="column" gap="4">
-                    {slot.mesh && previewClothes && cardId ? (
+                    {slot.mesh && previewClothes && setId ? (
                       <PhotoScratchSymbolPicker
-                        cardId={cardId}
+                        setId={setId}
                         imageSrc={previewClothes}
                         meshUrl={slot.mesh}
                         slotId={slot.id}
@@ -1343,12 +1719,8 @@ export function PictureFlowPage() {
                 </Flex>
                 <Flex gap="2" wrap="wrap">
                   {activeStep === "layers" ? (
-                    <Button asChild>
-                      <a
-                        href={`/dashboard/video-flow/run?card=${encodeURIComponent(cardId)}`}
-                      >
-                        Open Video Flow
-                      </a>
+                    <Button type="button" onClick={scrollToPhotosPanel}>
+                      Go to Photo Scratch cards
                     </Button>
                   ) : null}
 
@@ -1356,9 +1728,27 @@ export function PictureFlowPage() {
                     <Flex direction="column" gap="3" style={{ width: "100%" }}>
                       <Flex direction="column" gap="1" style={{ maxWidth: 420 }}>
                         <Button
+                          color="green"
+                          disabled={busy || !slot.bikini || !slot.clothes}
+                          onClick={() => void handleMatch(slot.id, { asIs: true })}
+                        >
+                          {matchBusy === slot.id ? (
+                            <Loader2 {...iconProps} className="spin" />
+                          ) : (
+                            <Check {...iconProps} />
+                          )}
+                          Use layers as is
+                        </Button>
+                        <Text color="gray" size="1">
+                          Dress Flow layers already line up — use them untouched
+                          (skips Cutout when both are transparent PNGs).
+                        </Text>
+                      </Flex>
+                      <Flex direction="column" gap="1" style={{ maxWidth: 420 }}>
+                        <Button
                           color="red"
                           disabled={busy || !slot.bikini || !slot.clothes}
-                          onClick={() => void handleMatch(slot.id, false)}
+                          onClick={() => void handleMatch(slot.id)}
                         >
                           {matchBusy === slot.id ? (
                             <Loader2 {...iconProps} className="spin" />
@@ -1377,7 +1767,7 @@ export function PictureFlowPage() {
                         <Button
                           variant="soft"
                           disabled={busy || !slot.bikini || !slot.clothes}
-                          onClick={() => void handleMatch(slot.id, true)}
+                          onClick={() => void handleMatch(slot.id, { relock: true })}
                         >
                           AI re-dress
                         </Button>
@@ -1495,7 +1885,7 @@ export function PictureFlowPage() {
                         variant="soft"
                         onClick={() =>
                           window.open(
-                            photoScratchSlotPlayHref(cardId, slot.id),
+                            photoScratchSlotPlayHref(setId, slot.id),
                             "_blank",
                             "noopener,noreferrer",
                           )
@@ -1511,6 +1901,20 @@ export function PictureFlowPage() {
             </section>
           </div>
         </Flex>
+      ) : null}
+
+      {setId ? (
+        <div ref={photosPanelRef} style={{ marginTop: "var(--space-4)" }}>
+          <CardPhotosPanel
+            bikiniImage={panelBikini}
+            setId={setId}
+            image={panelImage}
+            theme={panelTheme}
+            uniformImage={panelUniform}
+            onError={setError}
+            onSlotsDirty={() => void refresh({ silent: true })}
+          />
+        </div>
       ) : null}
     </VideoFlowShell>
   );

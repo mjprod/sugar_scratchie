@@ -1,19 +1,34 @@
 from __future__ import annotations
 
+import logging
+import uuid
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, Header, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from backend.auth.sessions import current_user
 from backend.db.engine import get_session
 from backend.db.models import StoreProduct, StorePurchase, User, utcnow
-from backend.db.wallet import apply_delta, ensure_wallet
+from backend.db.wallet import InsufficientFunds, apply_delta, ensure_wallet
+from backend.services.promoter import configured as promoter_configured
+from backend.services.promoter import track_sale
 
 router = APIRouter(prefix="/api/store", tags=["store"])
+logger = logging.getLogger("sugar.promoter")
 
 GatewayOutcome = Literal["completed", "cancelled", "closed", "failed", "pending"]
+
+# Coins -> Diamonds tiers (mirrors COIN_EXCHANGE_OPTIONS in the player app).
+# Higher tiers are intentionally a worse Coin/Diamond rate than cash (GD-AC22).
+COIN_EXCHANGE_OPTIONS: dict[str, dict[str, int]] = {
+    "x100": {"diamonds": 100, "coins": 100},
+    "x500": {"diamonds": 500, "coins": 780},
+    "x1200": {"diamonds": 1200, "coins": 2400},
+    "x2500": {"diamonds": 2500, "coins": 5800},
+    "x5000": {"diamonds": 5000, "coins": 13000},
+}
 
 
 class CreatePurchaseBody(BaseModel):
@@ -22,6 +37,13 @@ class CreatePurchaseBody(BaseModel):
 
 class VerifyBody(BaseModel):
     outcome: GatewayOutcome = "completed"
+
+
+class ExchangeBody(BaseModel):
+    optionId: str = Field(min_length=1, max_length=32)
+    # Amounts the client displayed; a mismatch means the rate changed under it.
+    diamonds: int | None = None
+    coins: int | None = None
 
 
 def _product_public(p: StoreProduct) -> dict:
@@ -61,6 +83,60 @@ def list_products(db: Annotated[Session, Depends(get_session)]):
     return {"products": [_product_public(p) for p in rows]}
 
 
+@router.get("/exchange/options")
+def list_exchange_options():
+    return {"options": [{"id": option_id, **amounts} for option_id, amounts in COIN_EXCHANGE_OPTIONS.items()]}
+
+
+@router.post("/exchange")
+def exchange_coins(
+    body: ExchangeBody,
+    db: Annotated[Session, Depends(get_session)],
+    user: Annotated[User, Depends(current_user)],
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+):
+    """Spend Coins for Diamonds at a fixed server-side tier. Both legs commit together."""
+    option = COIN_EXCHANGE_OPTIONS.get(body.optionId)
+    if option is None:
+        raise HTTPException(status_code=404, detail="Exchange option not found.")
+    if (body.diamonds is not None and body.diamonds != option["diamonds"]) or (
+        body.coins is not None and body.coins != option["coins"]
+    ):
+        raise HTTPException(status_code=409, detail="exchange_rate_changed")
+
+    key = f"exchange:{user.id}:{idempotency_key or uuid.uuid4().hex}"
+    try:
+        apply_delta(
+            db,
+            user_id=user.id,
+            currency="coins",
+            delta=-option["coins"],
+            reason="coin_exchange",
+            idempotency_key=f"{key}:coins",
+            ref_type="coin_exchange",
+            ref_id=body.optionId,
+        )
+    except InsufficientFunds:
+        raise HTTPException(status_code=400, detail="insufficient")
+    wallet = apply_delta(
+        db,
+        user_id=user.id,
+        currency="diamonds",
+        delta=option["diamonds"],
+        reason="coin_exchange",
+        idempotency_key=f"{key}:diamonds",
+        ref_type="coin_exchange",
+        ref_id=body.optionId,
+    )
+    return {
+        "status": "success",
+        "optionId": body.optionId,
+        "diamonds": option["diamonds"],
+        "coins": option["coins"],
+        "wallet": {"diamonds": wallet.diamonds, "coins": wallet.coins},
+    }
+
+
 @router.post("/purchases")
 def create_purchase(
     body: CreatePurchaseBody,
@@ -83,6 +159,31 @@ def create_purchase(
     db.add(row)
     db.flush()
     return {"session": _session_public(row, product.title)}
+
+
+def _report_promoter_sale(row: StorePurchase, user: User, product: StoreProduct | None) -> None:
+    """Tell Promoter about a confirmed diamond purchase. Never undoes the credit."""
+    if row.promoter_reported_at is not None or row.verified_status != "confirmed":
+        return
+    if not user.promoter_ref or not row.gateway or product is None:
+        return
+    cents = product.price_amount_cents
+    if cents is None or cents <= 0 or not promoter_configured():
+        return
+    try:
+        reported = track_sale(
+            event_id=f"scratchie:{row.id}",
+            amount_cents=cents,
+            email=user.email,
+            uid=str(user.id),
+            ref_id=user.promoter_ref,
+            plan=product.id,
+        )
+    except Exception:
+        logger.exception("promoter sale report failed purchase=%s", row.id)
+        return
+    if reported:
+        row.promoter_reported_at = utcnow()
 
 
 @router.post("/purchases/{purchase_id}/verify")
@@ -118,6 +219,7 @@ def verify_purchase(
 
     if row.credited_at is not None:
         row.verified_status = "confirmed"
+        _report_promoter_sale(row, user, product)
         return {"status": "confirmed", "session": _session_public(row, title), "diamonds": 0, "coins": 0}
 
     if row.diamonds:
@@ -144,6 +246,7 @@ def verify_purchase(
         )
     row.credited_at = utcnow()
     row.verified_status = "confirmed"
+    _report_promoter_sale(row, user, product)
     wallet = ensure_wallet(db, user.id)
     return {
         "status": "confirmed",
