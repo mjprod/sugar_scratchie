@@ -23,6 +23,15 @@ MAX_DRESS_BODY_BYTES = 48 * 1024 * 1024
 PROXY_TIMEOUT_S = 3600.0
 DEFAULT_UPSTREAM = "https://127.0.0.1:5080"
 LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+LOOPBACK_CLIENTS = frozenset({"127.0.0.1", "::1", "localhost"})
+PROXY_FORWARD_HEADERS = frozenset(
+    {
+        "x-forwarded-for",
+        "x-real-ip",
+        "x-forwarded-host",
+        "x-forwarded-proto",
+    }
+)
 BROWSER_TOKEN_HEADER = "x-dress-api-token"
 INTERNAL_HEADER = "x-dress-internal"
 HOP_BY_HOP = frozenset(
@@ -75,11 +84,20 @@ def observed_hosts(headers: Mapping[str, str]) -> list[str]:
     return hosts
 
 
-def dress_request_authorized(headers: Mapping[str, str]) -> bool:
-    """Localhost is open. Every other host needs DRESS_API_TOKEN."""
-    hosts = observed_hosts(headers)
-    if hosts and all(host in LOCAL_HOSTS for host in hosts):
-        return True
+def has_forwarded_proxy_headers(headers: Mapping[str, str]) -> bool:
+    for key in headers:
+        if key.lower() in PROXY_FORWARD_HEADERS and _header(headers, key).strip():
+            return True
+    return False
+
+
+def is_loopback_client(peer_host: str | None) -> bool:
+    if not peer_host:
+        return False
+    return peer_host.strip().lower() in LOOPBACK_CLIENTS
+
+
+def token_matches(headers: Mapping[str, str]) -> bool:
     expected = os.environ.get("DRESS_API_TOKEN", "").strip()
     if not expected:
         return False
@@ -87,6 +105,17 @@ def dress_request_authorized(headers: Mapping[str, str]) -> bool:
     if not got or len(got) != len(expected):
         return False
     return secrets.compare_digest(got, expected)
+
+
+def dress_request_authorized(
+    headers: Mapping[str, str], *, client_host: str | None
+) -> bool:
+    """Direct loopback connections may omit DRESS_API_TOKEN; proxied traffic may not."""
+    if has_forwarded_proxy_headers(headers):
+        return token_matches(headers)
+    if is_loopback_client(client_host):
+        return True
+    return token_matches(headers)
 
 
 def dress_upstream() -> str:
@@ -140,7 +169,8 @@ async def _capped_body(request: Request) -> bytes:
 async def proxy_dress(path: str, request: Request) -> Response:
     if request.method == "OPTIONS":
         return Response(status_code=204)
-    if not dress_request_authorized(request.headers):
+    peer = request.client.host if request.client else None
+    if not dress_request_authorized(request.headers, client_host=peer):
         raise HTTPException(status_code=401, detail="Unauthorized")
     internal = os.environ.get("DRESS_INTERNAL_TOKEN", "").strip()
     if not internal:

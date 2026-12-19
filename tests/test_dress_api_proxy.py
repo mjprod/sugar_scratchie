@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Generator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 from fastapi.testclient import TestClient
+
+from backend.routers import dress_api
 
 PUBLIC_HOST = "sugarbackend.mxjprod.work"
 PUBLIC_TOKEN = "public-test-token"
@@ -39,6 +42,14 @@ class _StubHandler(BaseHTTPRequestHandler):
 
 
 @pytest.fixture
+def loopback_client() -> Generator[TestClient, None, None]:
+    from backend.app import app
+
+    with TestClient(app, client=("127.0.0.1", 8090)) as test_client:
+        yield test_client
+
+
+@pytest.fixture
 def dress_seen(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
     server = ThreadingHTTPServer(("127.0.0.1", 0), _StubHandler)
     seen: list[dict] = []
@@ -56,10 +67,11 @@ def dress_seen(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
         server.server_close()
 
 
-def test_localhost_reaches_upstream_without_a_token(client: TestClient, dress_seen: list[dict]) -> None:
-    response = client.post(
+def test_direct_loopback_reaches_upstream_without_a_token(
+    loopback_client: TestClient, dress_seen: list[dict]
+) -> None:
+    response = loopback_client.post(
         "/api/dress-api/generate-image",
-        headers={"Host": "localhost"},
         json={"prompt": "red dress"},
     )
 
@@ -121,3 +133,61 @@ def test_public_host_rejects_when_the_token_is_unset(
 
     assert response.status_code == 401
     assert dress_seen == []
+
+
+def test_spoofed_localhost_host_behind_proxy_requires_token(
+    client: TestClient, dress_seen: list[dict]
+) -> None:
+    response = client.post(
+        "/api/dress-api/generate-image",
+        headers={
+            "Host": "localhost",
+            "X-Real-IP": "203.0.113.50",
+            "X-Forwarded-For": "203.0.113.50",
+            "X-Forwarded-Proto": "https",
+        },
+        json={"prompt": "red dress"},
+    )
+
+    assert response.status_code == 401
+    assert dress_seen == []
+
+
+def test_spoofed_forwarded_host_localhost_behind_proxy_requires_token(
+    client: TestClient, dress_seen: list[dict]
+) -> None:
+    response = client.post(
+        "/api/dress-api/generate-image",
+        headers={
+            "Host": PUBLIC_HOST,
+            "X-Forwarded-Host": "localhost",
+            "X-Real-IP": "203.0.113.50",
+            "X-Forwarded-For": "203.0.113.50",
+        },
+        json={"prompt": "red dress"},
+    )
+
+    assert response.status_code == 401
+    assert dress_seen == []
+
+
+def test_dress_request_authorized_direct_loopback_without_proxy_headers() -> None:
+    assert dress_api.dress_request_authorized(
+        {"host": "localhost"},
+        client_host="127.0.0.1",
+    )
+
+
+def test_dress_request_authorized_rejects_localhost_host_when_proxied(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DRESS_API_TOKEN", PUBLIC_TOKEN)
+    headers = {
+        "host": "localhost",
+        "x-forwarded-for": "203.0.113.50",
+        "x-dress-api-token": PUBLIC_TOKEN,
+    }
+    assert dress_api.dress_request_authorized(headers, client_host="127.0.0.1")
+    headers_bad = dict(headers)
+    headers_bad.pop("x-dress-api-token")
+    assert not dress_api.dress_request_authorized(headers_bad, client_host="127.0.0.1")
